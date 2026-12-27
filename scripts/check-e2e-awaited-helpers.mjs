@@ -2,13 +2,12 @@
 /**
  * Every async helper in the e2e support modules must have its promise consumed.
  *
- * The e2e directory is outside every lint target (oxlint runs on the three src
- * trees; each workspace eslint config is rooted in its own package), and
- * `no-floating-promises` needs type information oxlint does not carry. So a
- * dropped `await` on an assertion helper is invisible: the spec finishes
- * before the assertion settles, a real failure surfaces as an unhandled
- * rejection attributed to no test, and the journey still reports green. Eight
- * call sites had accumulated that way before this gate existed.
+ * The e2e directory has no standalone tsconfig project, so this dedicated AST
+ * gate directly verifies that every async helper exported from support modules
+ * has its promise consumed without relying on cross-file type inference. A
+ * dropped `await` on an assertion helper lets the spec finish before the
+ * assertion settles and surfaces as an unhandled rejection attributed to no
+ * test. Eight call sites had accumulated that way before this gate existed.
  *
  * Consuming the promise means awaiting it, returning it, storing it, chaining
  * it, or marking the drop deliberate with `void`. A bare call statement is the
@@ -18,10 +17,16 @@
  */
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import ts from 'typescript';
-
-const parse = (path, text) =>
-  ts.createSourceFile(path, text, ts.ScriptTarget.ESNext, true);
+import {
+  ScriptKind,
+  SyntaxKind,
+  getModifiers,
+  isCallExpression,
+  isExpressionStatement,
+  isFunctionDeclaration,
+  isIdentifier,
+  withTsApi,
+} from './lib/ts-ast.mjs';
 
 /**
  * Names exported as `export async function` from the given support sources.
@@ -31,19 +36,22 @@ const parse = (path, text) =>
  */
 export function collectAsyncHelpers(sources) {
   const helpers = new Set();
-  for (const { path, text } of sources) {
-    ts.forEachChild(parse(path, text), node => {
-      const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-      if (
-        ts.isFunctionDeclaration(node) &&
-        node.name &&
-        modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword) &&
-        modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
-      ) {
-        helpers.add(node.name.text);
-      }
-    });
-  }
+  withTsApi(session => {
+    for (const { path, text } of sources) {
+      const source = session.parseFile(path, text, ScriptKind.TS);
+      source.forEachChild(node => {
+        const modifiers = getModifiers(node);
+        if (
+          isFunctionDeclaration(node) &&
+          node.name &&
+          modifiers?.some(m => m.kind === SyntaxKind.AsyncKeyword) &&
+          modifiers?.some(m => m.kind === SyntaxKind.ExportKeyword)
+        ) {
+          helpers.add(node.name.text);
+        }
+      });
+    }
+  });
   return helpers;
 }
 
@@ -56,22 +64,24 @@ export function collectAsyncHelpers(sources) {
  */
 export function findDroppedPromises(sources, helpers) {
   const violations = [];
-  for (const { path, text } of sources) {
-    const source = parse(path, text);
-    const visit = node => {
-      if (
-        ts.isExpressionStatement(node) &&
-        ts.isCallExpression(node.expression) &&
-        ts.isIdentifier(node.expression.expression) &&
-        helpers.has(node.expression.expression.text)
-      ) {
-        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-        violations.push({ path, line: line + 1, name: node.expression.expression.text });
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
-  }
+  withTsApi(session => {
+    for (const { path, text } of sources) {
+      const source = session.parseFile(path, text, ScriptKind.TS);
+      const visit = node => {
+        if (
+          isExpressionStatement(node) &&
+          isCallExpression(node.expression) &&
+          isIdentifier(node.expression.expression) &&
+          helpers.has(node.expression.expression.text)
+        ) {
+          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+          violations.push({ path, line: line + 1, name: node.expression.expression.text });
+        }
+        node.forEachChild(visit);
+      };
+      visit(source);
+    }
+  });
   return violations;
 }
 
@@ -89,7 +99,10 @@ function walk(dir) {
 function main() {
   const root = new URL('..', import.meta.url).pathname;
   const files = walk(join(root, 'e2e'));
-  const sources = files.map(path => ({ path: relative(root, path), text: readFileSync(path, 'utf8') }));
+  const sources = files.map(path => ({
+    path: relative(root, path),
+    text: readFileSync(path, 'utf8'),
+  }));
   const helpers = collectAsyncHelpers(sources.filter(s => s.path.includes('/support/')));
 
   if (helpers.size === 0) {

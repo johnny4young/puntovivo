@@ -80,7 +80,13 @@ describe('ReceiptSharePanel', () => {
 
   it('hands the image to the share sheet on a touch device instead of downloading it', async () => {
     const share = vi.fn().mockResolvedValue(undefined);
-    vi.stubGlobal('navigator', { ...navigator, share, canShare: () => true });
+    vi.stubGlobal(
+      'navigator',
+      Object.create(navigator, {
+        share: { value: share, configurable: true },
+        canShare: { value: () => true, configurable: true },
+      })
+    );
     const matchMedia = window.matchMedia;
     window.matchMedia = (query: string) =>
       ({ matches: query === '(pointer: coarse)' }) as MediaQueryList;

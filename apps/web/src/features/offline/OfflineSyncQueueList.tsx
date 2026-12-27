@@ -25,7 +25,7 @@
  * - Retry CTA is a real `<button>` with `min-h-[44px]` per the
  * standing tap-target rule.
  */
-import { useMemo } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Loader2, RefreshCw, Inbox, AlertTriangle, Clock } from 'lucide-react';
 import { Badge, type BadgeVariant } from '@/components/ui';
@@ -141,10 +141,11 @@ export function OfflineSyncQueueList({ now }: OfflineSyncQueueListProps = {}) {
     }
   );
 
-  // Stable per-render reference so unrelated re-renders (e.g.
+  // Stable per-mount reference so unrelated re-renders (e.g.
   // `isSyncing` flipping while the operator taps Reintentar) do
   // not silently re-roll every row's elapsed-time label.
-  const referenceNow = useMemo(() => now ?? new Date(), [now]);
+  const [mountNow] = useState(() => new Date());
+  const referenceNow = now ?? mountNow;
 
   if (!canViewQueue) return null;
 

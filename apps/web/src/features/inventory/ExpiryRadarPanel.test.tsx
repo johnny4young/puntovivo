@@ -318,7 +318,9 @@ describe('ExpiryRadarPanel', () => {
     expect(screen.getByTestId('expiry-days-instant-rollover')).toBeVisible();
 
     clock = Date.parse('2026-09-26T05:00:30.000Z'); // Bogotá Sep 26 00:00
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
     expect(screen.getByTestId('expiry-days-rollover-lot')).toHaveTextContent('in 5 days');
     expect(screen.getByTestId('expiry-suggest-rollover-lot')).toHaveTextContent('Suggest -20%');
     expect(screen.queryByTestId('expiry-days-instant-rollover')).not.toBeInTheDocument();

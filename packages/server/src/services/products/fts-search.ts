@@ -66,7 +66,7 @@ function buildProductTextQuery(
     .normalize('NFC')
     .match(/[\p{L}\p{N}]+/gu)
     ?.slice(0, MAX_QUERY_TOKENS)
-    .map(token => [...token].slice(0, MAX_TOKEN_LENGTH).join(''))
+    .map(token => Array.from(token).slice(0, MAX_TOKEN_LENGTH).join(''))
     .filter(Boolean);
   if (!tokens || tokens.length === 0) return null;
 

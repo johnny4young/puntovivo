@@ -71,7 +71,11 @@ export function ProfitMarginReportPage() {
   const { t } = useTranslation('reports');
   const locale = useResolvedLocale();
 
-  const today = useMemo(() => calendarDayAt(new Date(), locale.timezone), [locale.timezone]);
+  const [mountDate] = useState(() => new Date());
+  const today = useMemo(
+    () => calendarDayAt(mountDate, locale.timezone),
+    [mountDate, locale.timezone]
+  );
   const defaultFromDate = `${today.slice(0, 7)}-01`;
   const [selectedFromDate, setSelectedFromDate] = useState<string | null>(null);
   const [selectedToDate, setSelectedToDate] = useState<string | null>(null);

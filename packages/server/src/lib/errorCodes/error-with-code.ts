@@ -15,11 +15,7 @@ export class ServerErrorWithCode extends Error {
   readonly errorCode: ServerErrorCode;
   readonly details: Record<string, unknown> | undefined;
 
-  constructor(
-    errorCode: ServerErrorCode,
-    message: string,
-    details?: Record<string, unknown> | undefined
-  ) {
+  constructor(errorCode: ServerErrorCode, message: string, details?: Record<string, unknown>) {
     super(message);
     this.name = 'ServerErrorWithCode';
     this.errorCode = errorCode;

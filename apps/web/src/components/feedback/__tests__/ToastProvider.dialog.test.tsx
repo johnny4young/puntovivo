@@ -73,7 +73,6 @@ describe('toasts raised while a dialog is open', () => {
     expect(queuedToastUpdate(open)).toBeNull();
   });
 
-
   it('render inside the dialog as an exposed alert', () => {
     renderHarness();
     fireEvent.click(screen.getByText('Open'));
@@ -127,7 +126,9 @@ describe('toasts raised while a dialog is open', () => {
     const dismiss = screen.getByRole('button', { name: /Modal error/ });
     dismiss.focus();
 
-    act(() => fireEvent.click(dismiss));
+    act(() => {
+      fireEvent.click(dismiss);
+    });
 
     expect(screen.queryByText('Modal error')).not.toBeInTheDocument();
     expect(screen.getByRole('dialog', { name: 'Confirmation' })).toContainElement(
@@ -137,7 +138,11 @@ describe('toasts raised while a dialog is open', () => {
 
   it('keep a toast action reachable inside the dialog', async () => {
     let retried = 0;
-    renderHarness({ onRetry: () => void retried++ });
+    renderHarness({
+      onRetry: () => {
+        retried++;
+      },
+    });
     fireEvent.click(screen.getByText('Open'));
     fireEvent.click(screen.getByText('Raise in modal'));
 

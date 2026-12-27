@@ -33,7 +33,23 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import {
+  ScriptKind,
+  SyntaxKind,
+  isArrayLiteralExpression,
+  isAsExpression,
+  isBinaryExpression,
+  isCallExpression,
+  isConditionalExpression,
+  isJsxOpeningElement,
+  isJsxSelfClosingElement,
+  isObjectLiteralExpression,
+  isParenthesizedExpression,
+  isStringLiteralLike,
+  isTemplateExpression,
+  withSourceFile,
+  withTsApi,
+} from './lib/ts-ast.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DEFAULT_THEME_FILE = join(REPO_ROOT, 'apps', 'web', 'src', 'styles', 'theme.css');
@@ -447,8 +463,8 @@ const combine = groups =>
  * so a selected style is never paired with the unselected one.
  */
 function classAlternatives(node, keep = relevantClasses) {
-  if (ts.isStringLiteralLike(node)) return [keep(node.text)];
-  if (ts.isTemplateExpression(node)) {
+  if (isStringLiteralLike(node)) return [keep(node.text)];
+  if (isTemplateExpression(node)) {
     return combine([
       [keep(node.head.text)],
       ...node.templateSpans.flatMap(span => [
@@ -457,29 +473,29 @@ function classAlternatives(node, keep = relevantClasses) {
       ]),
     ]);
   }
-  if (ts.isConditionalExpression(node)) {
+  if (isConditionalExpression(node)) {
     return [...classAlternatives(node.whenTrue, keep), ...classAlternatives(node.whenFalse, keep)];
   }
-  if (ts.isBinaryExpression(node)) {
-    if (node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+  if (isBinaryExpression(node)) {
+    if (node.operatorToken.kind === SyntaxKind.PlusToken) {
       return combine([classAlternatives(node.left, keep), classAlternatives(node.right, keep)]);
     }
     return ['', ...classAlternatives(node.left, keep), ...classAlternatives(node.right, keep)];
   }
-  if (ts.isCallExpression(node))
+  if (isCallExpression(node))
     return combine(node.arguments.map(arg => classAlternatives(arg, keep)));
-  if (ts.isArrayLiteralExpression(node))
+  if (isArrayLiteralExpression(node))
     return combine(node.elements.map(element => classAlternatives(element, keep)));
-  if (ts.isObjectLiteralExpression(node)) {
+  if (isObjectLiteralExpression(node)) {
     return combine(
       node.properties.map(property =>
-        property.name && ts.isStringLiteralLike(property.name)
+        property.name && isStringLiteralLike(property.name)
           ? ['', ...classAlternatives(property.name, keep)]
           : ['']
       )
     );
   }
-  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
+  if (isParenthesizedExpression(node) || isAsExpression(node)) {
     return classAlternatives(node.expression, keep);
   }
   return [''];
@@ -490,8 +506,26 @@ const isUnsafe = classes => {
   return tokens.some(t => STRONG_FILL.test(t)) && tokens.some(t => WHITE_TEXT.test(t));
 };
 
+function scanWhiteOnStrongFill(file) {
+  const lines = new Set();
+  const visit = node => {
+    const isClassCarrier =
+      isStringLiteralLike(node) ||
+      isTemplateExpression(node) ||
+      isCallExpression(node) ||
+      isBinaryExpression(node);
+    if (isClassCarrier && classAlternatives(node).some(isUnsafe)) {
+      lines.add(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
+      return;
+    }
+    node.forEachChild(visit);
+  };
+  visit(file);
+  return [...lines];
+}
+
 /** Return the 1-based lines that put white text on a strong fill. */
-export function findWhiteOnStrongFill(source, fileName) {
+export function findWhiteOnStrongFill(source, fileName, session = null) {
   if (fileName.endsWith('.css')) {
     // Blank the comments but keep their line breaks so reported lines stay exact.
     const css = source.replace(/\/\*[\s\S]*?\*\//g, text => text.replace(/[^\n]/g, ' '));
@@ -499,28 +533,9 @@ export function findWhiteOnStrongFill(source, fileName) {
       .filter(match => isUnsafe(relevantClasses(match[1])))
       .map(match => css.slice(0, match.index).split('\n').length);
   }
-  const file = ts.createSourceFile(
-    fileName,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  );
-  const lines = new Set();
-  const visit = node => {
-    const isClassCarrier =
-      ts.isStringLiteralLike(node) ||
-      ts.isTemplateExpression(node) ||
-      ts.isCallExpression(node) ||
-      ts.isBinaryExpression(node);
-    if (isClassCarrier && classAlternatives(node).some(isUnsafe)) {
-      lines.add(file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(file);
-  return [...lines];
+  const scriptKind = fileName.endsWith('.tsx') ? ScriptKind.TSX : ScriptKind.TS;
+  if (session) return scanWhiteOnStrongFill(session.parseFile(fileName, source, scriptKind));
+  return withSourceFile(fileName, source, scriptKind, scanWhiteOnStrongFill);
 }
 
 /** Tailwind's built-in palettes, which exist without a theme token. */
@@ -619,30 +634,17 @@ const isUnpairedWhite = facts => {
   return tokens.includes('white') && !tokens.includes('dark-bg') && !tokens.includes('ink');
 };
 
-/**
- * Opaque `bg-white` stays pure white in `.dark` while theme text tokens invert
- * to near-white (~1.07:1). Allow it on media frames, or when the same class
- * list carries ink that is dark in every theme or a `dark:bg-*` override.
- */
-export function findUnpairedBgWhite(source, fileName = '') {
-  if (!fileName.endsWith('.tsx') && !fileName.endsWith('.ts')) return [];
-  const file = ts.createSourceFile(
-    fileName,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    fileName.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
-  );
+function scanUnpairedBgWhite(file) {
   const lines = new Set();
   const visit = node => {
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+    if (isJsxOpeningElement(node) || isJsxSelfClosingElement(node)) {
       if (MEDIA_BACKDROP_TAGS.has(node.tagName.getText(file).toLowerCase())) return;
     }
     const isClassCarrier =
-      ts.isStringLiteralLike(node) ||
-      ts.isTemplateExpression(node) ||
-      ts.isCallExpression(node) ||
-      ts.isBinaryExpression(node);
+      isStringLiteralLike(node) ||
+      isTemplateExpression(node) ||
+      isCallExpression(node) ||
+      isBinaryExpression(node);
     if (isClassCarrier) {
       const alternatives = classAlternatives(node, whiteSurfaceFacts);
       // A carrier that names white is judged whole, so a sibling ink argument
@@ -654,10 +656,22 @@ export function findUnpairedBgWhite(source, fileName = '') {
         return;
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return [...lines];
+}
+
+/**
+ * Opaque `bg-white` stays pure white in `.dark` while theme text tokens invert
+ * to near-white (~1.07:1). Allow it on media frames, or when the same class
+ * list carries ink that is dark in every theme or a `dark:bg-*` override.
+ */
+export function findUnpairedBgWhite(source, fileName = '', session = null) {
+  if (!fileName.endsWith('.tsx') && !fileName.endsWith('.ts')) return [];
+  const scriptKind = fileName.endsWith('.tsx') ? ScriptKind.TSX : ScriptKind.TS;
+  if (session) return scanUnpairedBgWhite(session.parseFile(fileName, source, scriptKind));
+  return withSourceFile(fileName, source, scriptKind, scanUnpairedBgWhite);
 }
 
 export function runSourceCheck({
@@ -674,19 +688,27 @@ export function runSourceCheck({
     console.error(`check-contrast: no web source files found in ${sourceDir}.`);
     return 1;
   }
-  const findings = files.flatMap(file =>
-    findWhiteOnStrongFill(readFileSync(file, 'utf8'), file).map(
-      line => `  - ${relative(REPO_ROOT, file)}:${line}`
-    )
-  );
+  const sources = files.map(file => ({ file, text: readFileSync(file, 'utf8') }));
+  const { findings, unpairedWhite } = withTsApi(session => ({
+    findings: sources.flatMap(({ file, text }) =>
+      findWhiteOnStrongFill(text, file, session).map(
+        line => `  - ${relative(REPO_ROOT, file)}:${line}`
+      )
+    ),
+    unpairedWhite: sources.flatMap(({ file, text }) =>
+      findUnpairedBgWhite(text, file, session).map(
+        line => `  - ${relative(REPO_ROOT, file)}:${line}`
+      )
+    ),
+  }));
   if (findings.length > 0) {
     console.error(
       `check-contrast: white text on a strong fill fails AA in at least one theme; use the paired foreground (text-primary-foreground, text-destructive-foreground, text-secondary-50 or text-surface):\n${findings.join('\n')}`
     );
     return 1;
   }
-  const invertedDark = files.flatMap(file =>
-    findInvertedDarkPaletteOverrides(readFileSync(file, 'utf8'), file).map(
+  const invertedDark = sources.flatMap(({ file, text }) =>
+    findInvertedDarkPaletteOverrides(text, file).map(
       ({ name, line }) => `  - ${relative(REPO_ROOT, file)}:${line} ${name}`
     )
   );
@@ -696,11 +718,6 @@ export function runSourceCheck({
     );
     return 1;
   }
-  const unpairedWhite = files.flatMap(file =>
-    findUnpairedBgWhite(readFileSync(file, 'utf8'), file).map(
-      line => `  - ${relative(REPO_ROOT, file)}:${line}`
-    )
-  );
   if (unpairedWhite.length > 0) {
     console.error(
       `check-contrast: opaque bg-white without fixed dark ink or dark:bg-* turns white-on-white in dark mode; use bg-surface instead:\n${unpairedWhite.join('\n')}`
@@ -712,8 +729,8 @@ export function runSourceCheck({
     console.error(`check-contrast: no color steps found in ${themeFile}.`);
     return 1;
   }
-  const undefinedSteps = files.flatMap(file =>
-    findUndefinedColorSteps(readFileSync(file, 'utf8'), definedSteps).map(
+  const undefinedSteps = sources.flatMap(({ file, text }) =>
+    findUndefinedColorSteps(text, definedSteps).map(
       ({ name, line }) => `  - ${relative(REPO_ROOT, file)}:${line} ${name}`
     )
   );

@@ -112,7 +112,9 @@ jobs:
               # and an expired or malformed policy would land unvalidated.
               - 'config/**'
               - 'packages/shared/**'
+              - '.oxlintrc.json'
               - 'scripts/ensure-shared-build.mjs'
+              - 'scripts/lib/ts-ast.mjs'
               - 'tsconfig*.json'
               - '.npmrc'
               # Shared formatting contracts read both checkout and formatter
@@ -209,6 +211,7 @@ jobs:
               - 'scripts/electron-process-log-policy*.mjs'
               - 'scripts/ensure-migrations-bundled*.mjs'
               - 'scripts/ensure-native-runtime*.mjs'
+              - 'scripts/ensure-server-build*.mjs'
               - 'scripts/packaged-first-use-journey.test.mjs'
               - 'scripts/prune-native-prebuilds*.mjs'
               - 'scripts/verify-safe-storage-upgrade*.mjs'
@@ -237,6 +240,7 @@ jobs:
               - 'scripts/pnpm-command.test.mjs'
               - 'scripts/run-dependency-audit*.mjs'
               - 'scripts/runtime-dependency-reachability.test.mjs'
+              - 'scripts/ts-ast.test.mjs'
             release:
               - 'scripts/**'
               # The release notes test validates every curated note here, and

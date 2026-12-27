@@ -524,7 +524,7 @@ export function CopilotPage() {
   useEffect(() => {
     if (previousOwnerSiteKey.current !== ownerSiteKey) {
       previousOwnerSiteKey.current = ownerSiteKey;
-      stop();
+      void stop();
       setMessages([]);
       clearError();
       setLatestResult(null);

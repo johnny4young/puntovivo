@@ -597,298 +597,310 @@ function installApplicationMenu(): void {
   mainLog.info({ items: template.length }, 'curated application menu installed');
 }
 
-app.whenReady().then(async () => {
-  installApplicationMenu();
-  if (packagedRecoveryRequested) {
-    if (packagedRecoveryRequestError || !packagedRecoveryRequest) {
-      mainLog.error(
-        { reason: packagedRecoveryRequestError?.message ?? 'request missing' },
-        'packaged recovery rehearsal request rejected'
-      );
-      app.exit(2);
+app
+  .whenReady()
+  .then(async () => {
+    installApplicationMenu();
+    if (packagedRecoveryRequested) {
+      if (packagedRecoveryRequestError || !packagedRecoveryRequest) {
+        mainLog.error(
+          { reason: packagedRecoveryRequestError?.message ?? 'request missing' },
+          'packaged recovery rehearsal request rejected'
+        );
+        app.exit(2);
+        return;
+      }
+      try {
+        // Loaded only in this mode: it creates full servers on this thread.
+        const { runPackagedRecoveryRehearsal } = await import('./packaged-recovery/run.js');
+        const { report } = await runPackagedRecoveryRehearsal({
+          outputDirectory: packagedRecoveryRequest.outputDirectory,
+          migrationsFolder: join(process.resourcesPath, 'migrations'),
+          appVersion: app.getVersion(),
+          candidateSha: packagedRecoveryRequest.candidateSha,
+          packaged: true,
+          electronVersion: process.versions.electron ?? 'unknown',
+        });
+        process.stdout.write(
+          `PUNTOVIVO_PACKAGED_RECOVERY:${JSON.stringify({
+            outcome: report.outcome,
+            candidateSha: report.candidateSha,
+            failureCode: report.failureCode,
+          })}\n`
+        );
+        app.exit(report.outcome === 'passed' ? 0 : 1);
+      } catch (error) {
+        mainLog.error(
+          { errorName: error instanceof Error ? error.name : 'unknown' },
+          'packaged recovery rehearsal could not produce evidence'
+        );
+        app.exit(2);
+      }
       return;
     }
-    try {
-      // Loaded only in this mode: it creates full servers on this thread.
-      const { runPackagedRecoveryRehearsal } = await import('./packaged-recovery/run.js');
-      const { report } = await runPackagedRecoveryRehearsal({
-        outputDirectory: packagedRecoveryRequest.outputDirectory,
-        migrationsFolder: join(process.resourcesPath, 'migrations'),
-        appVersion: app.getVersion(),
-        candidateSha: packagedRecoveryRequest.candidateSha,
-        packaged: true,
-        electronVersion: process.versions.electron ?? 'unknown',
-      });
-      process.stdout.write(
-        `PUNTOVIVO_PACKAGED_RECOVERY:${JSON.stringify({
-          outcome: report.outcome,
-          candidateSha: report.candidateSha,
-          failureCode: report.failureCode,
-        })}\n`
-      );
-      app.exit(report.outcome === 'passed' ? 0 : 1);
-    } catch (error) {
-      mainLog.error(
-        { errorName: error instanceof Error ? error.name : 'unknown' },
-        'packaged recovery rehearsal could not produce evidence'
-      );
-      app.exit(2);
-    }
-    return;
-  }
 
-  if (emergencyRecoveryRequested) {
-    setMainLocale(normalizeMainLocale(app.getLocale()));
-    const reject = (reason: string): void => {
-      mainLog.error({ reason }, 'emergency recovery CLI request rejected');
-      failEmergencyRecovery(reason);
-      app.exit(2);
-    };
-    if (emergencyRecoveryRequestError || !emergencyRecoveryRequest) {
-      reject(emergencyRecoveryRequestError?.message ?? 'request missing');
-      return;
-    }
-    if (authorityRuntime.authorityMode === 'hub_client') {
-      reject('emergency recovery must be run on the authority computer, not a hub client terminal');
-      return;
-    }
-    if (!existsSync(encryptionSetup.dbPath)) {
-      reject(`no Puntovivo database exists at ${encryptionSetup.dbPath}`);
-      return;
-    }
-    try {
-      await runDesktopEmergencyRecovery({
-        request: emergencyRecoveryRequest,
-        startServer: () => serverLifecycle.start(),
-        stopServer: () => serverLifecycle.stop(),
-        presentation: {
-          platform: process.platform,
-          isPackaged: app.isPackaged,
-          userDataPath: app.getPath('userData'),
-          showSaved: async ({ outputPath, ttlMinutes }) => {
-            const { response } = await dialog.showMessageBox({
-              type: 'info',
-              title: t('app.name'),
-              message: t('emergencyRecovery.savedTitle'),
-              detail: t('emergencyRecovery.savedDetail', { path: outputPath, minutes: ttlMinutes }),
-              buttons: [t('emergencyRecovery.showFile'), t('emergencyRecovery.close')],
-              defaultId: 0,
-              cancelId: 1,
-              noLink: true,
-            });
-            if (response === 0) shell.showItemInFolder(outputPath);
+    if (emergencyRecoveryRequested) {
+      setMainLocale(normalizeMainLocale(app.getLocale()));
+      const reject = (reason: string): void => {
+        mainLog.error({ reason }, 'emergency recovery CLI request rejected');
+        failEmergencyRecovery(reason);
+        app.exit(2);
+      };
+      if (emergencyRecoveryRequestError || !emergencyRecoveryRequest) {
+        reject(emergencyRecoveryRequestError?.message ?? 'request missing');
+        return;
+      }
+      if (authorityRuntime.authorityMode === 'hub_client') {
+        reject(
+          'emergency recovery must be run on the authority computer, not a hub client terminal'
+        );
+        return;
+      }
+      if (!existsSync(encryptionSetup.dbPath)) {
+        reject(`no Puntovivo database exists at ${encryptionSetup.dbPath}`);
+        return;
+      }
+      try {
+        await runDesktopEmergencyRecovery({
+          request: emergencyRecoveryRequest,
+          startServer: () => serverLifecycle.start(),
+          stopServer: () => serverLifecycle.stop(),
+          presentation: {
+            platform: process.platform,
+            isPackaged: app.isPackaged,
+            userDataPath: app.getPath('userData'),
+            showSaved: async ({ outputPath, ttlMinutes }) => {
+              const { response } = await dialog.showMessageBox({
+                type: 'info',
+                title: t('app.name'),
+                message: t('emergencyRecovery.savedTitle'),
+                detail: t('emergencyRecovery.savedDetail', {
+                  path: outputPath,
+                  minutes: ttlMinutes,
+                }),
+                buttons: [t('emergencyRecovery.showFile'), t('emergencyRecovery.close')],
+                defaultId: 0,
+                cancelId: 1,
+                noLink: true,
+              });
+              if (response === 0) shell.showItemInFolder(outputPath);
+            },
           },
+        });
+        app.exit(0);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'emergency recovery failed';
+        mainLog.error({ reason }, 'emergency recovery CLI failed');
+        failEmergencyRecovery(reason);
+        app.exit(1);
+      }
+      return;
+    }
+
+    if (app.isPackaged) {
+      installPackagedRendererProtocol({
+        protocol,
+        net,
+        rendererRoot: join(process.resourcesPath, 'dist'),
+      });
+    }
+
+    setMainLocale(normalizeMainLocale(app.getLocale()));
+    refreshAutoUpdateTranslations();
+
+    // No window may open with the builtin spellchecker on; see window-config.ts.
+    disableBuiltinSpellchecker(session.defaultSession);
+    denyCameraCapture(session.defaultSession);
+
+    // baseline CSP for renderer-served responses. Fastify API responses already
+    // carry Helmet's CSP and must not receive a duplicate concatenated header.
+    const isPackagedBuild = app.isPackaged;
+    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+      const url = details.url ?? '';
+      if (isFastifyApiResponse(url, authorityRuntime)) {
+        saleActivity.observe(details.method, url, details.statusCode);
+        // omit responseHeaders rather than passing explicit undefined.
+        callback(
+          details.responseHeaders === undefined ? {} : { responseHeaders: details.responseHeaders }
+        );
+        return;
+      }
+      if (isChromiumPdfViewerUrl(url)) {
+        callback(
+          details.responseHeaders === undefined ? {} : { responseHeaders: details.responseHeaders }
+        );
+        return;
+      }
+      callback({
+        responseHeaders: {
+          ...(details.responseHeaders ?? {}),
+          ...buildRendererSecurityHeaders({
+            isPackagedBuild,
+            runtime: authorityRuntime,
+            webDevServerUrl: WEB_DEV_SERVER_URL,
+            // allow the configured renderer telemetry origin only.
+            sentryDsn: process.env.PUNTOVIVO_SENTRY_DSN,
+          }),
         },
       });
-      app.exit(0);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : 'emergency recovery failed';
-      mainLog.error({ reason }, 'emergency recovery CLI failed');
-      failEmergencyRecovery(reason);
-      app.exit(1);
-    }
-    return;
-  }
-
-  if (app.isPackaged) {
-    installPackagedRendererProtocol({
-      protocol,
-      net,
-      rendererRoot: join(process.resourcesPath, 'dist'),
-    });
-  }
-
-  setMainLocale(normalizeMainLocale(app.getLocale()));
-  refreshAutoUpdateTranslations();
-
-  // No window may open with the builtin spellchecker on; see window-config.ts.
-  disableBuiltinSpellchecker(session.defaultSession);
-  denyCameraCapture(session.defaultSession);
-
-  // baseline CSP for renderer-served responses. Fastify API responses already
-  // carry Helmet's CSP and must not receive a duplicate concatenated header.
-  const isPackagedBuild = app.isPackaged;
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    const url = details.url ?? '';
-    if (isFastifyApiResponse(url, authorityRuntime)) {
-      saleActivity.observe(details.method, url, details.statusCode);
-      // omit responseHeaders rather than passing explicit undefined.
-      callback(
-        details.responseHeaders === undefined ? {} : { responseHeaders: details.responseHeaders }
-      );
-      return;
-    }
-    if (isChromiumPdfViewerUrl(url)) {
-      callback(
-        details.responseHeaders === undefined ? {} : { responseHeaders: details.responseHeaders }
-      );
-      return;
-    }
-    callback({
-      responseHeaders: {
-        ...(details.responseHeaders ?? {}),
-        ...buildRendererSecurityHeaders({
-          isPackagedBuild,
-          runtime: authorityRuntime,
-          webDevServerUrl: WEB_DEV_SERVER_URL,
-          // allow the configured renderer telemetry origin only.
-          sentryDsn: process.env.PUNTOVIVO_SENTRY_DSN,
-        }),
-      },
-    });
-  });
-
-  // The renderer loads while the server starts and holds the app until it is up.
-  // The window shows then, or as soon as the first-launch key wait begins.
-  windowLifecycle.create({ deferReveal: true });
-  const reopenMainWindow = () => {
-    if (isQuitting) return;
-    if (BrowserWindow.getAllWindows().length === 0) {
-      windowLifecycle.create();
-      if (trayInitialized) trayController.refresh();
-      return;
-    }
-    windowLifecycle.show();
-  };
-  app.on('activate', reopenMainWindow);
-  app.on('second-instance', reopenMainWindow);
-
-  // The update floor is sealed on first launch, so it waits like the key envelopes.
-  void waitForOsKey()
-    .then(initAutoUpdater)
-    .catch(err => {
-      if (!isQuitting) mainLog.error({ err }, 'auto-updater initialization failed');
     });
 
-  // Best-effort cleanup of backup staging directories orphaned by a crash.
-  void sweepStaleBackupStaging()
-    .then(removed => {
-      if (removed.length > 0) {
-        backupLog.info({ removed }, 'swept stale backup/restore staging directories');
+    // The renderer loads while the server starts and holds the app until it is up.
+    // The window shows then, or as soon as the first-launch key wait begins.
+    windowLifecycle.create({ deferReveal: true });
+    const reopenMainWindow = () => {
+      if (isQuitting) return;
+      if (BrowserWindow.getAllWindows().length === 0) {
+        windowLifecycle.create();
+        if (trayInitialized) trayController.refresh();
+        return;
       }
-    })
-    .catch(err => {
-      backupLog.warn({ err }, 'failed to sweep stale backup staging directories');
-    });
+      windowLifecycle.show();
+    };
+    app.on('activate', reopenMainWindow);
+    app.on('second-instance', reopenMainWindow);
 
-  let initialTraySettings: TraySettings;
-  try {
-    servicesBoot = (async () => {
-      setServerHost(await serverLifecycle.start());
-      await backupScheduler.start();
-      applyThemePreference(await getThemePreference());
-      return getTraySettings();
-    })();
-    initialTraySettings = await servicesBoot;
-  } catch (err) {
-    // Closing the window during the key wait aborts the boot before anything is sealed.
-    if (isQuitting) return;
-    // Every app API depends on the embedded server; fail loud.
-    mainLog.fatal({ err }, 'embedded server failed to start');
-    const fatalCause = err instanceof Error ? classifyFatalCause(err) : null;
-    if (!emergencyRecoveryRequested && fatalCause === 'schema-downgrade') {
-      const compatibleBackup = await findCompatibleOfflinePreMigrationBackup({
-        dbPath: encryptionSetup.dbPath,
-        migrationsPath: encryptionSetup.migrationsPath,
-        resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
+    // The update floor is sealed on first launch, so it waits like the key envelopes.
+    void waitForOsKey()
+      .then(initAutoUpdater)
+      .catch(err => {
+        if (!isQuitting) mainLog.error({ err }, 'auto-updater initialization failed');
       });
-      if (compatibleBackup && !(await osAuthProvider.isSupported())) {
-        await dialog.showMessageBox({
-          type: 'warning',
-          title: t('backup.preMigrationDowngradeTitle'),
-          message: t('backup.preMigrationDowngradeTitle'),
-          detail: t('backup.preMigrationDowngradeAuthUnavailable', {
-            date: new Date(compatibleBackup.createdAt).toLocaleString(),
-          }),
-          buttons: [t('backup.preMigrationDowngradeQuitCta')],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        isQuitting = true;
-        app.quit();
-        return;
-      }
-      if (compatibleBackup) {
-        const choice = await dialog.showMessageBox({
-          type: 'warning',
-          title: t('backup.preMigrationDowngradeTitle'),
-          message: t('backup.preMigrationDowngradeTitle'),
-          detail: t('backup.preMigrationDowngradeMessage', {
-            path: compatibleBackup.path,
-            date: new Date(compatibleBackup.createdAt).toLocaleString(),
-          }),
-          buttons: [
-            t('backup.preMigrationDowngradeQuitCta'),
-            t('backup.preMigrationDowngradeRestoreCta'),
-          ],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        if (choice.response === 1) {
-          const authorization = await authorizeDowngradeRestore(
-            osAuthProvider,
-            t('backup.preMigrationDowngradeTitle')
-          );
-          if (authorization !== 'verified') {
-            isQuitting = true;
-            app.quit();
-            return;
-          }
-          try {
-            await restorePreMigrationBackupOffline({
-              backupPath: compatibleBackup.path,
-              dbPath: encryptionSetup.dbPath,
-              migrationsPath: encryptionSetup.migrationsPath,
-              auditAnchorStatePath: encryptionSetup.auditAnchorStatePath,
-              resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
-              replaceAuditAnchorState: encryptionSetup.replaceAuditAnchorState,
-            });
-            trayController.destroy();
-            stopAutoUpdater();
-            await flushServerTelemetry().catch(() => undefined);
-            app.releaseSingleInstanceLock();
-            app.relaunch();
-            isQuitting = true;
-            app.exit(0);
-            return;
-          } catch (restoreErr) {
-            const reason = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
-            mainLog.fatal({ err: restoreErr }, 'offline pre-migration backup restore failed');
-            dialog.showErrorBox(
-              t('app.name'),
-              t('backup.preMigrationDowngradeRestoreFailed', { reason })
-            );
-            isQuitting = true;
-            app.quit();
-            return;
-          }
+
+    // Best-effort cleanup of backup staging directories orphaned by a crash.
+    void sweepStaleBackupStaging()
+      .then(removed => {
+        if (removed.length > 0) {
+          backupLog.info({ removed }, 'swept stale backup/restore staging directories');
         }
-        isQuitting = true;
-        app.quit();
-        return;
+      })
+      .catch(err => {
+        backupLog.warn({ err }, 'failed to sweep stale backup staging directories');
+      });
+
+    let initialTraySettings: TraySettings;
+    try {
+      servicesBoot = (async () => {
+        setServerHost(await serverLifecycle.start());
+        await backupScheduler.start();
+        applyThemePreference(await getThemePreference());
+        return getTraySettings();
+      })();
+      initialTraySettings = await servicesBoot;
+    } catch (err) {
+      // Closing the window during the key wait aborts the boot before anything is sealed.
+      if (isQuitting) return;
+      // Every app API depends on the embedded server; fail loud.
+      mainLog.fatal({ err }, 'embedded server failed to start');
+      const fatalCause = err instanceof Error ? classifyFatalCause(err) : null;
+      if (!emergencyRecoveryRequested && fatalCause === 'schema-downgrade') {
+        const compatibleBackup = await findCompatibleOfflinePreMigrationBackup({
+          dbPath: encryptionSetup.dbPath,
+          migrationsPath: encryptionSetup.migrationsPath,
+          resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
+        });
+        if (compatibleBackup && !(await osAuthProvider.isSupported())) {
+          await dialog.showMessageBox({
+            type: 'warning',
+            title: t('backup.preMigrationDowngradeTitle'),
+            message: t('backup.preMigrationDowngradeTitle'),
+            detail: t('backup.preMigrationDowngradeAuthUnavailable', {
+              date: new Date(compatibleBackup.createdAt).toLocaleString(),
+            }),
+            buttons: [t('backup.preMigrationDowngradeQuitCta')],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          isQuitting = true;
+          app.quit();
+          return;
+        }
+        if (compatibleBackup) {
+          const choice = await dialog.showMessageBox({
+            type: 'warning',
+            title: t('backup.preMigrationDowngradeTitle'),
+            message: t('backup.preMigrationDowngradeTitle'),
+            detail: t('backup.preMigrationDowngradeMessage', {
+              path: compatibleBackup.path,
+              date: new Date(compatibleBackup.createdAt).toLocaleString(),
+            }),
+            buttons: [
+              t('backup.preMigrationDowngradeQuitCta'),
+              t('backup.preMigrationDowngradeRestoreCta'),
+            ],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (choice.response === 1) {
+            const authorization = await authorizeDowngradeRestore(
+              osAuthProvider,
+              t('backup.preMigrationDowngradeTitle')
+            );
+            if (authorization !== 'verified') {
+              isQuitting = true;
+              app.quit();
+              return;
+            }
+            try {
+              await restorePreMigrationBackupOffline({
+                backupPath: compatibleBackup.path,
+                dbPath: encryptionSetup.dbPath,
+                migrationsPath: encryptionSetup.migrationsPath,
+                auditAnchorStatePath: encryptionSetup.auditAnchorStatePath,
+                resolveDatabaseEncryptionKey: encryptionSetup.resolveDatabaseEncryptionKey,
+                replaceAuditAnchorState: encryptionSetup.replaceAuditAnchorState,
+              });
+              trayController.destroy();
+              stopAutoUpdater();
+              await flushServerTelemetry().catch(() => undefined);
+              app.releaseSingleInstanceLock();
+              app.relaunch();
+              isQuitting = true;
+              app.exit(0);
+              return;
+            } catch (restoreErr) {
+              const reason = restoreErr instanceof Error ? restoreErr.message : String(restoreErr);
+              mainLog.fatal({ err: restoreErr }, 'offline pre-migration backup restore failed');
+              dialog.showErrorBox(
+                t('app.name'),
+                t('backup.preMigrationDowngradeRestoreFailed', { reason })
+              );
+              isQuitting = true;
+              app.quit();
+              return;
+            }
+          }
+          isQuitting = true;
+          app.quit();
+          return;
+        }
       }
+      const detail = fatalCause
+        ? t(FATAL_DIALOG_KEYS[fatalCause], {
+            code: ['PV-WORKER', fatalCause.toUpperCase(), crashErrorCode(err as Error)]
+              .filter(Boolean)
+              .join('-'),
+          })
+        : err instanceof Error
+          ? err.message
+          : String(err);
+      dialog.showErrorBox(t('app.name'), detail);
+      isQuitting = true;
+      app.quit();
+      return;
     }
-    const detail = fatalCause
-      ? t(FATAL_DIALOG_KEYS[fatalCause], {
-          code: ['PV-WORKER', fatalCause.toUpperCase(), crashErrorCode(err as Error)]
-            .filter(Boolean)
-            .join('-'),
-        })
-      : err instanceof Error
-        ? err.message
-        : String(err);
-    dialog.showErrorBox(t('app.name'), detail);
+    if (isQuitting) return;
+
+    markServerReady();
+    trayController.refresh(initialTraySettings);
+    trayInitialized = true;
+    windowLifecycle.reveal();
+  })
+  .catch(err => {
+    mainLog.fatal({ err }, 'electron app bootstrap failed');
     isQuitting = true;
     app.quit();
-    return;
-  }
-  if (isQuitting) return;
-
-  markServerReady();
-  trayController.refresh(initialTraySettings);
-  trayInitialized = true;
-  windowLifecycle.reveal();
-});
+  });
 
 app.on('before-quit', () => {
   isQuitting = true;

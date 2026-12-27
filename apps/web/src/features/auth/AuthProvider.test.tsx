@@ -576,11 +576,11 @@ describe('AuthProvider — bootstrap', () => {
     );
     const { result } = renderHook(() => useAuth(), { wrapper: wrap });
     await waitFor(() => expect(meQueryMock).toHaveBeenCalled());
-    act(() =>
+    act(() => {
       window.dispatchEvent(
         new StorageEvent('storage', { key: 'puntovivo:staff-handoff', newValue: 'new-operator' })
-      )
-    );
+      );
+    });
     await act(async () => resolveMe(sessionPayload));
     expect(result.current.isAuthenticated).toBe(false);
     expect(persistSessionMock).not.toHaveBeenCalled();
@@ -614,11 +614,11 @@ describe('AuthProvider — interactive identity fences', () => {
               : result.current.logout();
       });
       await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
-      act(() =>
+      act(() => {
         window.dispatchEvent(
           new StorageEvent('storage', { key: 'puntovivo:staff-handoff', newValue: 'new-operator' })
-        )
-      );
+        );
+      });
       const tokensBefore = setAccessTokenMock.mock.calls.length;
       const persistenceBefore = persistSessionMock.mock.calls.length;
       const clearsBefore = clearSessionMock.mock.calls.length;

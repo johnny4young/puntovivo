@@ -243,7 +243,7 @@ export const idempotencyKeys = sqliteTable(
     operationKind: text('operation_kind').notNull(),
     requestHash: text('request_hash').notNull(),
     status: text('status', { enum: idempotencyKeyStatusEnum }).notNull().default('processing'),
-    resultRef: text('result_ref', { mode: 'json' }).$type<unknown | null>(),
+    resultRef: text('result_ref', { mode: 'json' }).$type<unknown>(),
     lockedAt: text('locked_at').notNull().default('1970-01-01T00:00:00.000Z'),
     completedAt: text('completed_at'),
     createdAt: text('created_at')

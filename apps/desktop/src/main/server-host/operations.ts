@@ -184,7 +184,7 @@ export function createServerOperations(server: PuntovivoServer): EmbeddedServerO
     },
     async readAppSetting(key) {
       assertMainAppSettingKey(key);
-      const row = await server.db
+      const row = server.db
         .select({ value: appSettings.value })
         .from(appSettings)
         .where(eq(appSettings.key, key))

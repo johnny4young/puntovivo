@@ -34,7 +34,7 @@ const columns: ExportColumn<Row>[] = [
   {
     key: 'name',
     header: 'Item "label"',
-    formatter: value => `>>${value}<<`,
+    formatter: value => `>>${String(value)}<<`,
   },
   { key: 'qty', header: 'Qty' },
   { key: 'active', header: 'Active' },
@@ -183,7 +183,7 @@ describe('printTable', () => {
     const fakeWindow = { opener: window, location: { replace } } as unknown as Window;
     const openSpy = vi.spyOn(window, 'open').mockReturnValue(fakeWindow);
 
-    printTable(sample, columns, { title: 'Rows <Report> "A"' });
+    await printTable(sample, columns, { title: 'Rows <Report> "A"' });
 
     expect(openSpy).toHaveBeenCalledWith('', '_blank', '');
     expect(fakeWindow.opener).toBeNull();
@@ -208,10 +208,10 @@ describe('printTable', () => {
     expect(revokedUrl).toBe('blob:print-table');
   });
 
-  it('logs a friendly error when the popup blocker returns null', () => {
+  it('logs a friendly error when the popup blocker returns null', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(window, 'open').mockReturnValue(null);
-    printTable(sample, columns);
+    await printTable(sample, columns);
     expect(consoleSpy).toHaveBeenCalledWith(
       'Failed to open print window. Please allow popups for this site.'
     );
@@ -229,7 +229,7 @@ describe('printTable', () => {
     vi.spyOn(window, 'open').mockReturnValue({
       location: { replace: vi.fn() },
     } as unknown as Window);
-    printTable(sample, columns);
+    await printTable(sample, columns);
     const html = await captured!.text();
     expect(html).toContain('<title>Print</title>');
     expect(html).not.toContain('class="title"');

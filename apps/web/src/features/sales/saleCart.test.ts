@@ -224,7 +224,7 @@ describe('saleCart fraction policy helpers', () => {
     expect(
       applyPriceTier(repeated, 2)
         .map(item => item.unitPrice)
-        .sort()
+        .sort((a, b) => a - b)
     ).toEqual([1.99, 2.49]);
   });
 

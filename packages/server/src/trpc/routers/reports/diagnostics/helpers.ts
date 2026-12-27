@@ -50,7 +50,7 @@ export const ALL_OUTBOX_NAMES = [
 
 type DiagnosticOutboxName = (typeof ALL_OUTBOX_NAMES)[number];
 
-const INCLUDE_TO_TABLE: Record<DiagnosticIncludeOutbox, DiagnosticOutboxName> = {
+export const INCLUDE_TO_TABLE: Record<DiagnosticIncludeOutbox, DiagnosticOutboxName> = {
   sync: 'sync_outbox',
   fiscal: 'fiscal_outbox',
   hardware: 'hardware_outbox',
@@ -97,5 +97,3 @@ export function projectRuntimeForManifest(runtime: RuntimeConfig): {
 
 // Re-exported for tests so the assertion threshold tracks the source.
 export const __TEST_ROW_LIMIT = ROW_LIMIT;
-// Touch INCLUDE_TO_TABLE so it isn't tree-shaken into a lint warning.
-void INCLUDE_TO_TABLE;

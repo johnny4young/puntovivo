@@ -249,7 +249,7 @@ export function useTableExport<T extends object>(
           await handleExportPDF(data);
           break;
         default:
-          setError(`Unknown export format: ${format}`);
+          setError(`Unknown export format: ${String(format)}`);
       }
     },
     [handleExportCSV, handleExportExcel, handleExportPDF]

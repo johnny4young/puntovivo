@@ -64,8 +64,8 @@ export function CompanyLogoLibraryCard({ company, canEdit }: CompanyLogoLibraryC
     }),
   });
   const selectLogoMutation = trpc.companies.setLogo.useMutation({
-    onSuccess: async companyRecord => {
-      await utils.companies.getCurrent.setData(undefined, companyRecord);
+    onSuccess: companyRecord => {
+      utils.companies.getCurrent.setData(undefined, companyRecord);
       toast.success({
         title: t('company.logo.toast.logoUpdated'),
       });

@@ -132,8 +132,7 @@ function renderBlockText(
         return value ? [`${resolvePlain(row.key, data)}: ${value}`] : [];
       });
     default: {
-      const _exhaustive: never = block;
-      void _exhaustive;
+      block satisfies never;
       return [];
     }
   }

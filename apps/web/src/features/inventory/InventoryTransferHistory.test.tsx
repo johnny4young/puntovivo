@@ -16,7 +16,7 @@ type TransferListResult = {
 let listResult: TransferListResult;
 
 interface MutationOptions {
-  onSuccess?: () => unknown | Promise<unknown>;
+  onSuccess?: () => unknown;
   onError?: (error: unknown) => unknown;
 }
 
@@ -110,7 +110,7 @@ vi.mock('@/lib/useCriticalMutation', () => ({
       capturedReceiveOpts = opts;
       return receiveMutationState;
     }
-    throw new Error(`Unexpected critical procedure mocked: ${path}`);
+    throw new Error(`Unexpected critical procedure mocked: ${String(path)}`);
   },
 }));
 

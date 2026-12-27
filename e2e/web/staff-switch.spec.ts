@@ -44,7 +44,6 @@ test.describe('shared-terminal staff PIN switching', () => {
   }) => {
     const tracker = attachClientIssueTracker(page);
     let privilegedPage: Page | null = null;
-    let privilegedTracker: ReturnType<typeof attachClientIssueTracker> | null = null;
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await loginAs(page, 'admin');
@@ -61,7 +60,7 @@ test.describe('shared-terminal staff PIN switching', () => {
       // shared workstation changes operator. This proves the storage handoff
       // in a real Chromium context rather than only through a synthetic event.
       privilegedPage = await context.newPage();
-      privilegedTracker = attachClientIssueTracker(privilegedPage);
+      const privilegedTracker = attachClientIssueTracker(privilegedPage);
       await privilegedPage.goto('/users');
       await expect(
         privilegedPage.getByRole('main').getByRole('heading', { name: 'Users', exact: true })
@@ -91,7 +90,6 @@ test.describe('shared-terminal staff PIN switching', () => {
       await expectNoClientIssues(privilegedTracker);
       await privilegedPage.close();
       privilegedPage = null;
-      privilegedTracker = null;
 
       // The adopted cashier must not retain admin-only route access from the
       // prior identity or from a stale React Query/route cache.

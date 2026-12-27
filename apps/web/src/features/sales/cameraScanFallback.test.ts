@@ -14,12 +14,18 @@ const L = [
   '0001011',
 ];
 const G = L.map(code =>
-  [...code]
+  code
+    .split('')
     .map(bit => (bit === '0' ? '1' : '0'))
     .reverse()
     .join('')
 );
-const R = L.map(code => [...code].map(bit => (bit === '0' ? '1' : '0')).join(''));
+const R = L.map(code =>
+  code
+    .split('')
+    .map(bit => (bit === '0' ? '1' : '0'))
+    .join('')
+);
 const PARITY = [
   'LLLLLL',
   'LLGLGG',
@@ -34,7 +40,7 @@ const PARITY = [
 ];
 
 function ean13Modules(code: string): string {
-  const digits = [...code].map(Number);
+  const digits = code.split('').map(Number);
   let modules = '101';
   for (let i = 1; i < 7; i += 1) {
     modules += (PARITY[digits[0]!]![i - 1] === 'L' ? L : G)[digits[i]!];

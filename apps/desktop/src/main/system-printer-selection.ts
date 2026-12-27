@@ -31,7 +31,7 @@ export function isPrinterName(value: unknown): value is string {
     typeof value === 'string' &&
     value.trim().length > 0 &&
     value.length <= 512 &&
-    ![...value].some(character => {
+    !Array.from(value).some(character => {
       const code = character.charCodeAt(0);
       return code < 32 || code === 127;
     })

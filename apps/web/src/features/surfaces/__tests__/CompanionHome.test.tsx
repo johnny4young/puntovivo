@@ -198,7 +198,9 @@ describe('CompanionHome', () => {
     channel.emit(invalidation('day_close'));
     expect(snapshotInvalidate).toHaveBeenCalledTimes(2);
 
-    act(() => vi.advanceTimersByTime(10_000));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
     expect(snapshotInvalidate).toHaveBeenCalledTimes(2);
     await act(async () => undefined);
   });
@@ -237,7 +239,9 @@ describe('CompanionHome', () => {
     expect(screen.getByTestId('companion-ticker')).toBeInTheDocument();
 
     setOnline(false);
-    act(() => window.dispatchEvent(new Event('offline')));
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
     expect(screen.getByTestId('companion-offline')).toBeInTheDocument();
     expect(screen.queryByTestId('companion-ticker')).not.toBeInTheDocument();
     expect(screen.queryByTestId('companion-revenue')).not.toBeInTheDocument();
@@ -247,7 +251,9 @@ describe('CompanionHome', () => {
     );
 
     setOnline(true);
-    act(() => window.dispatchEvent(new Event('online')));
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
     expect(screen.queryByTestId('companion-offline')).not.toBeInTheDocument();
     expect(screen.getByTestId('companion-ticker')).toBeInTheDocument();
   });
@@ -334,7 +340,9 @@ describe('CompanionHome', () => {
     channel.emit(invalidation('operations'));
     expect(owner.invalidate).toHaveBeenCalledTimes(5);
     await act(async () => undefined);
-    act(() => vi.advanceTimersByTime(10_000));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
     owner.invalidate.mockClear();
 
     channel.emit(invalidation('sales'));
@@ -345,7 +353,9 @@ describe('CompanionHome', () => {
     expect(owner.invalidate).toHaveBeenCalledTimes(4);
     owner.invalidate.mockClear();
     // The throttled sale still refreshes once its window ends.
-    act(() => vi.advanceTimersByTime(10_000));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
     expect(owner.invalidate).toHaveBeenCalledTimes(2);
     await act(async () => undefined);
   });

@@ -27,7 +27,7 @@ export const E2E_USERS = {
   viewer: { email: 'e2e.viewer@local.test', password: E2E_PASSWORD, defaultPath: '/dashboard' },
 } as const;
 
-type UserKey = keyof typeof E2E_USERS;
+export type UserKey = keyof typeof E2E_USERS;
 
 export interface LoginCredentials {
   email: string;

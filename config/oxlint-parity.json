@@ -1,58 +1,83 @@
 {
-  "schemaVersion": 1,
-  "authority": "eslint",
-  "fastGate": "oxlint",
-  "typeAware": false,
+  "schemaVersion": 2,
+  "authority": "oxlint",
+  "fastGate": null,
+  "typeAware": true,
+  "typeAwareEngine": "oxlint-tsgolint",
   "compiler": {
-    "package": "@typescript/native",
-    "version": "7.0.2"
+    "package": "typescript",
+    "version": "7.1.2"
   },
   "toolingApi": {
     "package": "typescript",
-    "source": "@typescript/typescript6",
-    "version": "6.0.2"
+    "subpaths": ["typescript/sync", "typescript/ast"],
+    "version": "7.1.2"
   },
   "coveredContracts": [
     {
       "oxlint": "correctness",
       "eslint": ["@eslint/js/recommended", "typescript-eslint/recommended"],
-      "scope": ["web", "server", "desktop"]
+      "scope": ["web", "server", "desktop", "e2e"]
     },
     {
-      "oxlint": "typescript/no-explicit-any",
-      "eslint": ["@typescript-eslint/no-explicit-any"],
-      "scope": ["web", "server", "desktop"]
+      "oxlint": [
+        "no-array-constructor",
+        "no-case-declarations",
+        "no-empty",
+        "no-fallthrough",
+        "no-prototype-builtins",
+        "no-regex-spaces",
+        "no-unexpected-multiline",
+        "no-unused-vars",
+        "no-useless-assignment",
+        "no-var",
+        "prefer-const",
+        "prefer-rest-params",
+        "prefer-spread",
+        "preserve-caught-error",
+        "typescript/ban-ts-comment",
+        "typescript/no-empty-object-type",
+        "typescript/no-explicit-any",
+        "typescript/no-namespace",
+        "typescript/no-require-imports",
+        "typescript/no-unnecessary-type-constraint",
+        "typescript/no-unsafe-function-type"
+      ],
+      "eslint": [
+        "@eslint/js/recommended (non-correctness rules)",
+        "typescript-eslint/recommended (non-correctness rules)",
+        "promoted server advisories: @typescript-eslint/ban-ts-comment, prefer-const"
+      ],
+      "scope": ["web", "server", "desktop", "e2e"]
     },
     {
-      "oxlint": "react/exhaustive-deps",
-      "eslint": ["react-hooks/exhaustive-deps"],
-      "scope": ["web", "desktop"]
+      "oxlint": "parser-strict-mode",
+      "eslint": ["no-octal"],
+      "scope": ["web", "server", "desktop", "e2e"],
+      "notes": "Oxlint's TypeScript/ESM parser rejects legacy 0-prefixed octal literals natively as syntax errors without JS-plugin overhead."
     },
     {
-      "oxlint": "react/rules-of-hooks",
-      "eslint": ["react-hooks/rules-of-hooks"],
-      "scope": ["web", "desktop"]
-    },
-    {
-      "oxlint": "react/only-export-components",
-      "eslint": ["react-refresh/only-export-components"],
-      "scope": ["web", "desktop"]
-    },
-    {
-      "oxlint": "no-console",
-      "eslint": ["no-console"],
-      "scope": ["server", "desktop-main"]
-    }
-  ],
-  "eslintOnlyContracts": [
-    {
-      "capability": "custom-ast-selectors",
-      "rules": ["no-restricted-syntax"],
-      "reason": "The web i18n attribute and mutation error funnel selectors are repository-specific policy."
-    },
-    {
-      "capability": "react-compiler-policy",
-      "rules": [
+      "oxlint": [
+        "react/rules-of-hooks",
+        "react/exhaustive-deps",
+        "react/only-export-components",
+        "react/static-components",
+        "react/use-memo",
+        "react/preserve-manual-memoization",
+        "react/incompatible-library",
+        "react/immutability",
+        "react/globals",
+        "react/refs",
+        "react/set-state-in-effect",
+        "react/error-boundaries",
+        "react/purity",
+        "react/set-state-in-render",
+        "react/unsupported-syntax"
+      ],
+      "eslint": [
+        "react-hooks/rules-of-hooks",
+        "react-hooks/exhaustive-deps",
+        "react-refresh/only-export-components",
         "react-hooks/static-components",
         "react-hooks/use-memo",
         "react-hooks/preserve-manual-memoization",
@@ -64,26 +89,53 @@
         "react-hooks/error-boundaries",
         "react-hooks/purity",
         "react-hooks/set-state-in-render",
-        "react-hooks/unsupported-syntax",
-        "react-hooks/config",
-        "react-hooks/gating"
+        "react-hooks/unsupported-syntax"
       ],
-      "reason": "Oxlint's single react-compiler rule is experimental and nursery-only; ESLint keeps the stable granular policy authoritative."
+      "scope": ["web", "desktop"]
     },
     {
-      "capability": "typescript-7-programmatic-api",
-      "rules": [],
-      "reason": "TypeScript 7.0 ships the native compiler without a stable programmatic API; ESLint tooling uses Microsoft's side-by-side TypeScript 6 compatibility package until the native API and typescript-eslint support converge."
+      "oxlint": "eslint-js/no-restricted-syntax",
+      "plugin": "oxlint-plugin-eslint",
+      "eslint": ["no-restricted-syntax"],
+      "scope": ["web-prod"],
+      "notes": "Enforces the 3 hardcoded JSX i18n attribute selectors (title, placeholder, aria-label), the mutation onErrorToast funnel, and forbids void mutation.mutateAsync(...)."
     },
     {
-      "capability": "nonblocking-server-advisories",
-      "rules": ["@typescript-eslint/ban-ts-comment", "prefer-const"],
-      "reason": "These server rules intentionally remain ESLint warnings and must not become blocking through denyWarnings."
+      "oxlint": "no-restricted-imports",
+      "eslint": ["no-restricted-imports"],
+      "scope": ["server-sequential-allocation"],
+      "notes": "Keeps packages/server/src/services/sequential-allocation.ts below ../application and ../trpc."
+    },
+    {
+      "oxlint": "no-console",
+      "eslint": ["no-console"],
+      "scope": ["server", "desktop-main"]
+    },
+    {
+      "oxlint": [
+        "typescript/no-floating-promises",
+        "typescript/await-thenable",
+        "typescript/require-array-sort-compare",
+        "typescript/restrict-template-expressions",
+        "typescript/no-misused-spread",
+        "typescript/no-meaningless-void-operator",
+        "typescript/no-redundant-type-constituents",
+        "typescript/no-duplicate-type-constituents"
+      ],
+      "eslint": [],
+      "scope": ["web", "server", "desktop", "e2e"],
+      "notes": "Type-aware rules powered by oxlint-tsgolint. Scoped exceptions: NavigateFunction from react-router allowlisted in typescript/no-floating-promises; typescript/await-thenable disabled in packages/server/src/**/*.ts (synchronous Drizzle better-sqlite3 awaits); typescript/no-floating-promises disabled in apps/desktop/src/main/**/*.test.ts (node:test registrations); typescript/no-base-to-string and typescript/unbound-method deferred as tracked follow-ups."
     }
   ],
-  "promotionCriteria": [
-    "TypeScript 7 exposes a stable programmatic API and typescript-eslint supports that API without the TypeScript 6 compatibility package.",
-    "Every repository-specific ESLint rule has an equivalent executable mutation fixture.",
-    "Cross-platform CI proves identical pass and fail decisions before any ESLint overlap is disabled."
+  "eslintOnlyContracts": [],
+  "acceptedGaps": [
+    {
+      "eslint": "react-hooks/config",
+      "reason": "Validates babel-plugin-react-compiler option pragmas; Puntovivo does not install or configure babel-plugin-react-compiler."
+    },
+    {
+      "eslint": "react-hooks/gating",
+      "reason": "Validates babel-plugin-react-compiler gating pragmas; Puntovivo does not install or configure babel-plugin-react-compiler."
+    }
   ]
 }

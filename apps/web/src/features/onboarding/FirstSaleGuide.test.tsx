@@ -144,7 +144,9 @@ describe('FirstSaleGuide', () => {
     expect(screen.getByTestId('first-sale-celebration')).toBeInTheDocument();
     expect(screen.getByText('Your first sale is complete!')).toBeInTheDocument();
 
-    act(() => vi.advanceTimersByTime(5_000));
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
     expect(screen.queryByTestId('first-sale-celebration')).not.toBeInTheDocument();
     vi.useRealTimers();
   });

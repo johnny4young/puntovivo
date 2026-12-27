@@ -139,16 +139,16 @@ release checks, and an observed pilot), and the release policy live in
 
 ## Tech stack
 
-| Layer    | Choice                                                 | Notes                                                         |
-| -------- | ------------------------------------------------------ | ------------------------------------------------------------- |
-| Desktop  | Electron 45.8.2 + electron-builder packaging           | SQLite uses one bundled Node-API binary per target platform.  |
-| Web      | React 19 + Vite 8 + TypeScript 7 (TS 6 API for ESLint) | Browser target and Electron renderer share the app code.      |
-| API      | Fastify + tRPC 11                                      | `/api/trpc` is the canonical application API.                 |
-| Database | SQLite via better-sqlite3-multiple-ciphers             | SQLCipher path is wired; dev modes can share an encrypted DB. |
-| ORM      | Drizzle                                                | Migrations are the single schema path.                        |
-| State    | TanStack Query + Zustand                               | Server state and local UI state are separated.                |
-| Styling  | Tailwind CSS v4 + CVA                                  | See [docs/STYLING.md](./docs/STYLING.md).                     |
-| Realtime | SSE                                                    | `/api/realtime/*` remains for live updates.                   |
+| Layer    | Choice                                       | Notes                                                         |
+| -------- | -------------------------------------------- | ------------------------------------------------------------- |
+| Desktop  | Electron 45.8.2 + electron-builder packaging | SQLite uses one bundled Node-API binary per target platform.  |
+| Web      | React 19 + Vite 8 + TypeScript 7             | Browser target and Electron renderer share the app code.      |
+| API      | Fastify + tRPC 11                            | `/api/trpc` is the canonical application API.                 |
+| Database | SQLite via better-sqlite3-multiple-ciphers   | SQLCipher path is wired; dev modes can share an encrypted DB. |
+| ORM      | Drizzle                                      | Migrations are the single schema path.                        |
+| State    | TanStack Query + Zustand                     | Server state and local UI state are separated.                |
+| Styling  | Tailwind CSS v4 + CVA                        | See [docs/STYLING.md](./docs/STYLING.md).                     |
+| Realtime | SSE                                          | `/api/realtime/*` remains for live updates.                   |
 
 <div align="center">
 

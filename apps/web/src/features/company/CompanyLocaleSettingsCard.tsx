@@ -124,15 +124,16 @@ export function CompanyLocaleSettingsCard() {
       return '—';
     }
   }, [previewLocale]);
+  const [previewNow] = useState(() => new Date());
   const previewDate = useMemo(() => {
     try {
       return new Intl.DateTimeFormat(previewLocale.locale, {
         dateStyle: 'medium',
-      }).format(new Date());
+      }).format(previewNow);
     } catch {
       return '—';
     }
-  }, [previewLocale]);
+  }, [previewLocale, previewNow]);
   const handleSave = () => {
     if (!effectiveCountryCode) return;
     mutation.mutate({

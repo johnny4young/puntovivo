@@ -65,6 +65,7 @@ export function GuidedDayCloseSheet({
   const queryError = signoffQuery.error ?? previewQuery.error ?? checklistQuery.error;
 
   const signature = useSignatureDraft();
+  const [mountIso] = useState(() => new Date().toISOString());
   const [discardTarget, setDiscardTarget] = useState<CloseDraft | null>(null);
 
   const refreshChecklist = () =>
@@ -171,7 +172,12 @@ export function GuidedDayCloseSheet({
           {progress && (
             <p className="text-sm text-fg3" data-testid="day-close-progress">
               {t('dayCloseGuide:subtitle', {
-                time: format.time(signoff?.signedAt ?? new Date().toISOString()),
+                time: format.time(
+                  signoff?.signedAt ??
+                    (checklistQuery.dataUpdatedAt > 0
+                      ? new Date(checklistQuery.dataUpdatedAt).toISOString()
+                      : mountIso)
+                ),
                 ready: progress.ready,
                 total: progress.total,
               })}

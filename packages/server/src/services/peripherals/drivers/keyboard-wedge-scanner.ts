@@ -70,10 +70,8 @@ export class KeyboardWedgeScannerAdapter implements BarcodeScannerAdapter {
     readonly tenantId: string,
     readonly siteId: string,
     readonly peripheralId: string,
-    private readonly _config: WedgeScannerConfig
-  ) {
-    void this._config;
-  }
+    _config: WedgeScannerConfig
+  ) {}
 
   async getStatus(): Promise<ScannerStatus> {
     // HID keyboards cannot be probed from the server. The cashier UI

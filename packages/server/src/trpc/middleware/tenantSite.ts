@@ -157,7 +157,7 @@ export function resolveWriteSiteIdOrRejectMultiSite(
   db: DatabaseInstance,
   tenantId: string,
   preferredSiteId: string | null | undefined,
-  pairedSiteId?: string | null | undefined
+  pairedSiteId?: string | null
 ): string | null {
   if (pairedSiteId) {
     if (preferredSiteId && preferredSiteId !== pairedSiteId) {

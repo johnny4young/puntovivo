@@ -32,10 +32,8 @@ export class SystemReceiptPrinterAdapter implements ReceiptPrinterAdapter {
     readonly siteId: string,
     readonly peripheralId: string,
     // Validated on register; the renderer reads the stored opt-in flag directly.
-    private readonly _config: SystemReceiptPrinterConfig
-  ) {
-    void this._config;
-  }
+    _config: SystemReceiptPrinterConfig
+  ) {}
 
   async print(_job: PrintJob): Promise<PrintResult> {
     // The renderer drives the actual print via window.electron.printReceipt.

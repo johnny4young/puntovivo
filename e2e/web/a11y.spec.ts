@@ -15,7 +15,7 @@
  * keyboard-only `/sales` end-to-end is automated separately; the manual
  * VoiceOver / NVDA screen-reader sweep remains external evidence.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import {
   attachClientIssueTracker,
   expectNoClientIssues,
@@ -35,9 +35,7 @@ interface A11yRoute {
    * action button. The locator is awaited with a 15 s timeout before
    * the scan runs.
    */
-  settled: (
-    page: Page
-  ) => ReturnType<Page['locator']> | ReturnType<Page['getByRole']> | ReturnType<Page['getByText']>;
+  settled: (page: Page) => Locator;
 }
 
 const a11yRoutes: readonly A11yRoute[] = [

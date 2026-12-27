@@ -37,7 +37,7 @@ export function ProductPricingTab({ formBundle }: ProductPricingTabProps) {
             className="pv-input"
             {...costField}
             onChange={event => {
-              costField.onChange(event);
+              void costField.onChange(event);
               syncAllTiersFromCost(parseNumber(event.target.value));
             }}
           />
@@ -134,7 +134,7 @@ function PricingTierSection({
           className="pv-input"
           {...percentField}
           onChange={event => {
-            percentField.onChange(event);
+            void percentField.onChange(event);
             onPercentChange(parseNumber(event.target.value));
           }}
         />
@@ -151,7 +151,7 @@ function PricingTierSection({
           className="pv-input"
           {...amountField}
           onChange={event => {
-            amountField.onChange(event);
+            void amountField.onChange(event);
             onAmountChange(parseNumber(event.target.value));
           }}
         />
@@ -173,7 +173,7 @@ function PricingTierSection({
             // value before react-hook-form stores the new input. This keeps a
             // template-linked base-unit price aligned while preserving an
             // assignment the operator already priced independently.
-            priceField.onChange(event);
+            void priceField.onChange(event);
           }}
         />
       </div>

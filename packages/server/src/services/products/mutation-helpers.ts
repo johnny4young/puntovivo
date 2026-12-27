@@ -28,7 +28,7 @@ import type { DatabaseInstance } from '../../db/index.js';
 import { assertGs1CheckDigit } from './barcode-check-digit.js';
 import { roundMoney } from '../../lib/money.js';
 import { throwServerError } from '../../lib/errorCodes.js';
-import type { CreateProductInput, UpdateProductInput } from '../../trpc/schemas/products.js';
+import type { CreateProductInput } from '../../trpc/schemas/products.js';
 
 /**
  * Provider-assignment array as accepted by the create/update inputs — the
@@ -37,9 +37,7 @@ import type { CreateProductInput, UpdateProductInput } from '../../trpc/schemas/
 export type ProductProviderAssignmentInput = NonNullable<CreateProductInput['providerAssignments']>;
 
 export function validateUnitAssignments(
-  input:
-    | NonNullable<CreateProductInput['unitAssignments']>
-    | NonNullable<UpdateProductInput['unitAssignments']>,
+  input: NonNullable<CreateProductInput['unitAssignments']>,
   productBarcode?: string | null,
   // Already-stored codes are grandfathered so an unrelated edit never fails on them.
   previousBarcodes?: ReadonlySet<string>
@@ -103,9 +101,7 @@ export function validateUnitAssignments(
 export async function resolveUnitAssignments(
   db: DatabaseInstance,
   tenantId: string,
-  input:
-    | NonNullable<CreateProductInput['unitAssignments']>
-    | NonNullable<UpdateProductInput['unitAssignments']>,
+  input: NonNullable<CreateProductInput['unitAssignments']>,
   productBarcode?: string | null,
   previousBarcodes?: ReadonlySet<string>
 ) {
@@ -302,9 +298,7 @@ export function assertUniqueProductBarcodes(
 export function replaceUnitAssignments(
   db: DatabaseInstance,
   productId: string,
-  unitAssignmentsInput:
-    | NonNullable<CreateProductInput['unitAssignments']>
-    | NonNullable<UpdateProductInput['unitAssignments']>,
+  unitAssignmentsInput: NonNullable<CreateProductInput['unitAssignments']>,
   now: string,
   options?: { skipDelete?: boolean }
 ) {
