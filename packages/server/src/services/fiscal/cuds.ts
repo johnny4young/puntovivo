@@ -1,16 +1,4 @@
-/**
- * CUDS (Código Único de Documento Soporte) compute helper.
- *
- * Per DIAN Anexo Técnico Documento Soporte v1.1 (Resolución 000167/2021),
- * DSE (`InvoiceTypeCode = 05`) and NADS (`CreditNoteTypeCode = 95`) hash
- * only tax `'01'` (IVA) with the non-obligated supplier ID (`NumSNO`)
- * placed before the acquirer NIT (`NitABS`):
- *
- * cuds = SHA-384(NumDS + FecDS + HorDS + ValDS + '01' + ValImp + ValTot +
- *   NumSNO + NitABS + SoftwarePIN + TipoAmbiente)
- *
- * @module services/fiscal/cuds
- */
+/** CUDS (SHA-384) helper for DIAN DSE (05) and NADS (95): tax 01 only, NumSNO before NitABS. */
 
 import { sha384Hex, type FiscalEnvironment } from './cufe.js';
 

@@ -1,13 +1,4 @@
-/**
- * Provider tax ID normalization and canonical comparison.
- *
- * Strips trailing `-DV` ONLY when `taxIdTypeCode === '31'` (Colombian NIT),
- * while computing/validating the verification digit. Canonical comparison
- * lets migration, OCR, and XML matchers match legacy `900.123.456-7` rows
- * against normalized `900123456` rows.
- *
- * @module application/providers/tax-id
- */
+/** Provider tax ID normalization (strips -DV only for DIAN NIT 31) and canonical matcher key. */
 import { throwServerError } from '../../lib/errorCodes.js';
 import { computeNitVerificationDigit, validateNit } from '../../services/fiscal/packs/co/nit.js';
 

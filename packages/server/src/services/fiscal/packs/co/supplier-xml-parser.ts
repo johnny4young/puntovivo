@@ -1,21 +1,4 @@
-/**
- * Pure, read-only parser for received Colombian supplier UBL 2.1 electronic
- * invoices (`AttachedDocument` with embedded CDATA `<Invoice>`, or standalone
- * `<Invoice>`).
- *
- * Security hardening:
- * - Enforces 2 MiB raw byte ceiling BEFORE parsing.
- * - Rejects `<!DOCTYPE` and `<!ENTITY` on BOTH the outer XML and the unwrapped
- *   `AttachedDocument` CDATA `<cbc:Description>`.
- * - Runs `fast-xml-parser` with `processEntities: false`.
- * - Caps invoice lines at 500.
- *
- * Line pricing follows Puntovivo's inventory-cost invariant: `netUnitPrice` is
- * strictly tax-exclusive (`LineExtensionAmount / InvoicedQuantity`), while IVA
- * rate and tax amount travel separately for preview display.
- *
- * @module services/fiscal/packs/co/supplier-xml-parser
- */
+/** Hardened read-only parser for Colombia UBL 2.1 supplier XML (2 MiB / 500 lines, XXE blocked). */
 import { XMLParser } from 'fast-xml-parser';
 import { throwServerError } from '../../../../lib/errorCodes.js';
 import { roundMoney } from '../../../../lib/money.js';
