@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import {
   ScriptKind,
@@ -75,8 +75,10 @@ describe('helper AST de TypeScript 7 (scripts/lib/ts-ast.mjs)', () => {
 
   it('cierra el worker nativo limpiamente sin dejar handles colgados al terminar el proceso', () => {
     const helperPath = fileURLToPath(new URL('./lib/ts-ast.mjs', import.meta.url));
+    const helperUrl = pathToFileURL(helperPath).href;
+    assert.ok(helperUrl.startsWith('file://'));
     const script = `
-      import { ScriptKind, withSourceFile } from ${JSON.stringify(helperPath)};
+      import { ScriptKind, withSourceFile } from ${JSON.stringify(helperUrl)};
       const count = withSourceFile('probe.ts', 'export const x: number = 42;', ScriptKind.TS, sf => sf.statements.length);
       if (count !== 1) process.exit(2);
     `;
@@ -86,5 +88,72 @@ describe('helper AST de TypeScript 7 (scripts/lib/ts-ast.mjs)', () => {
     });
     assert.equal(result.signal, null, 'el proceso hijo no debe expirar por handles abiertos');
     assert.equal(result.status, 0, result.stderr);
+  });
+
+  it('cierra el worker y libera todos los handles aunque dispose() lance un error', () => {
+    const events = [];
+    const disposeError = new Error('fallo al liberar handle 1');
+    const fakeApi = {
+      createSourceFile(fileName) {
+        return {
+          sourceFile: { fileName },
+          dispose() {
+            events.push(`dispose:${fileName}`);
+            if (fileName === 'a.ts') throw disposeError;
+          },
+        };
+      },
+      close() {
+        events.push('close');
+      },
+    };
+
+    assert.throws(
+      () =>
+        withTsApi(
+          session => {
+            session.parseFile('a.ts', 'export const a = 1;');
+            session.parseFile('b.ts', 'export const b = 2;');
+          },
+          () => fakeApi
+        ),
+      error => error === disposeError
+    );
+
+    assert.deepEqual(events, ['dispose:a.ts', 'dispose:b.ts', 'close']);
+  });
+
+  it('preserva el error principal y cierra el worker si dispose() también falla', () => {
+    const events = [];
+    const primaryError = new Error('error principal en el callback');
+    const fakeApi = {
+      createSourceFile(fileName) {
+        return {
+          sourceFile: { fileName },
+          dispose() {
+            events.push(`dispose:${fileName}`);
+            if (fileName === 'a.ts') throw new Error('fallo secundario de dispose');
+          },
+        };
+      },
+      close() {
+        events.push('close');
+      },
+    };
+
+    assert.throws(
+      () =>
+        withTsApi(
+          session => {
+            session.parseFile('a.ts', 'export const a = 1;');
+            session.parseFile('b.ts', 'export const b = 2;');
+            throw primaryError;
+          },
+          () => fakeApi
+        ),
+      error => error === primaryError
+    );
+
+    assert.deepEqual(events, ['dispose:a.ts', 'dispose:b.ts', 'close']);
   });
 });

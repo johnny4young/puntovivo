@@ -29,10 +29,18 @@ const WORKSPACE_CWD = {
   root: rootPath,
 };
 
-function runWorkspaceFixture({ workspace, parentDir, fileName = 'fixture.ts', source }) {
+function runWorkspaceFixture({
+  workspace,
+  parentDir,
+  subDir = '',
+  fileName = 'fixture.ts',
+  source,
+}) {
   // Non-dot prefix: TypeScript tsconfig include wildcards skip dot-prefixed directories.
   const fixtureDir = mkdtempSync(join(parentDir, '__oxlint_policy_test__-'));
-  const fixturePath = join(fixtureDir, fileName);
+  const targetDir = subDir ? join(fixtureDir, subDir) : fixtureDir;
+  if (subDir) mkdirSync(targetDir, { recursive: true });
+  const fixturePath = join(targetDir, fileName);
   writeFileSync(fixturePath, source);
 
   try {
@@ -176,8 +184,6 @@ test('config/oxlint-parity.json registra autoridad Oxlint, type-aware y brechas 
 
 test('los 5 selectores AST personalizados rechazan violaciones en apps/web/src y permiten usos válidos y tests', () => {
   const webSrc = join(rootPath, 'apps', 'web', 'src');
-  const webTests = join(rootPath, 'apps', 'web', 'src', '__tests__');
-  mkdirSync(webTests, { recursive: true });
 
   // 1-3: hardcoded title, placeholder, aria-label
   for (const [attr, sample] of [
@@ -191,7 +197,14 @@ test('los 5 selectores AST personalizados rechazan violaciones en apps/web/src y
     );
     assertFixtureAccepted({
       workspace: 'web',
-      parentDir: webTests,
+      parentDir: webSrc,
+      fileName: 'fixture.test.tsx',
+      source: sample,
+    });
+    assertFixtureAccepted({
+      workspace: 'web',
+      parentDir: webSrc,
+      subDir: '__tests__',
       fileName: 'fixture.tsx',
       source: sample,
     });
@@ -286,6 +299,9 @@ test('no-restricted-imports protege packages/server/src/services/sequential-allo
       })
     );
 
+    const serverCwd = join(tempRoot, 'packages', 'server');
+    const relativeConfig = join('..', '..', '.oxlintrc.json');
+
     for (const badImport of [
       '../application',
       '../trpc',
@@ -293,17 +309,21 @@ test('no-restricted-imports protege packages/server/src/services/sequential-allo
       '../trpc/routers/sales',
     ]) {
       writeFileSync(targetFile, `import { x } from '${badImport}';\nexport const y = x;\n`);
-      const res = spawnSync(process.execPath, [oxlintBin, '--config', configPath, targetFile], {
-        cwd: tempRoot,
+      const res = spawnSync(process.execPath, [oxlintBin, '--config', relativeConfig, 'src'], {
+        cwd: serverCwd,
         encoding: 'utf8',
       });
-      assert.equal(res.status, 1, `expected rejection for ${badImport}`);
+      assert.equal(
+        res.status,
+        1,
+        `expected rejection for ${badImport}:\n${res.stdout}\n${res.stderr}`
+      );
       assert.match(`${res.stdout}\n${res.stderr}`, /no-restricted-imports/);
     }
 
     writeFileSync(targetFile, `import { x } from '../lib/foo';\nexport const y = x;\n`);
-    const okRes = spawnSync(process.execPath, [oxlintBin, '--config', configPath, targetFile], {
-      cwd: tempRoot,
+    const okRes = spawnSync(process.execPath, [oxlintBin, '--config', relativeConfig, 'src'], {
+      cwd: serverCwd,
       encoding: 'utf8',
     });
     assert.equal(okRes.status, 0, `${okRes.stdout}\n${okRes.stderr}`);

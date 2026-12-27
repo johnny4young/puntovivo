@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test';
 import {
   buildIsFresh,
   ensureServerBuild,
+  runtimeSourceEntries,
   runtimeSourceFiles,
   serverBuildInvocation,
 } from './ensure-server-build.mjs';
@@ -17,27 +18,71 @@ const requiredDeclarations = [
   path.join('dist', 'desktop-main.d.ts'),
 ];
 
-async function createServerFixture() {
-  const root = await mkdtemp(path.join(tmpdir(), 'puntovivo-server-build-'));
-  tempRoots.push(root);
-  await mkdir(path.join(root, 'src', 'services', '__tests__'), { recursive: true });
-  await mkdir(path.join(root, 'dist', 'services'), { recursive: true });
-  await writeFile(path.join(root, 'package.json'), '{}');
-  await writeFile(path.join(root, 'tsconfig.json'), '{}');
-  await writeFile(path.join(root, 'src', 'index.ts'), 'export const ok = true;\n');
-  await writeFile(path.join(root, 'src', 'index.test.ts'), 'throw new Error();\n');
+async function createWorkspaceFixture() {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'puntovivo-server-build-'));
+  tempRoots.push(workspace);
+  const serverDir = path.join(workspace, 'packages', 'server');
+  const sharedDir = path.join(workspace, 'packages', 'shared');
+
+  await mkdir(path.join(serverDir, 'src', 'services', '__tests__'), { recursive: true });
+  await mkdir(path.join(serverDir, 'dist', 'services'), { recursive: true });
+  await mkdir(path.join(sharedDir, 'src'), { recursive: true });
+
+  await writeFile(path.join(serverDir, 'package.json'), '{"name":"@puntovivo/server"}');
   await writeFile(
-    path.join(root, 'src', 'services', 'audit-anchor.ts'),
+    path.join(serverDir, 'tsconfig.json'),
+    JSON.stringify({
+      compilerOptions: {
+        target: 'ES2022',
+        module: 'ESNext',
+        moduleResolution: 'bundler',
+        outDir: './dist',
+        rootDir: './src',
+        strict: true,
+        declaration: true,
+      },
+      include: ['src/**/*'],
+      exclude: ['dist', '**/*.test.ts', '**/__tests__/**'],
+    })
+  );
+  await writeFile(path.join(serverDir, 'src', 'index.ts'), 'export const ok = true;\n');
+  await writeFile(path.join(serverDir, 'src', 'desktop-main.ts'), 'export const main = true;\n');
+  await writeFile(path.join(serverDir, 'src', 'index.test.ts'), 'throw new Error();\n');
+  await writeFile(
+    path.join(serverDir, 'src', 'services', 'audit-anchor.ts'),
     'export const anchor = 1;\n'
   );
   await writeFile(
-    path.join(root, 'src', 'services', '__tests__', 'audit-anchor.spec.ts'),
+    path.join(serverDir, 'src', 'services', '__tests__', 'audit-anchor.spec.ts'),
     'throw new Error();\n'
   );
+
+  await writeFile(path.join(sharedDir, 'package.json'), '{"name":"@puntovivo/shared"}');
+  await writeFile(path.join(sharedDir, 'tsconfig.json'), '{}');
+  await writeFile(path.join(sharedDir, 'src', 'money.ts'), 'export type Cents = number;\n');
+
   for (const rel of requiredDeclarations) {
-    await writeFile(path.join(root, rel), 'export {};\n');
+    await writeFile(path.join(serverDir, rel), 'export {};\n');
   }
-  return root;
+  return { workspace, serverDir, sharedDir };
+}
+
+async function setFreshTimestamps({ serverDir, sharedDir }, oldTime, newTime) {
+  const inputs = [
+    path.join(serverDir, 'package.json'),
+    path.join(serverDir, 'tsconfig.json'),
+    ...runtimeSourceEntries(path.join(serverDir, 'src')),
+    path.join(sharedDir, 'package.json'),
+    path.join(sharedDir, 'tsconfig.json'),
+    ...runtimeSourceEntries(path.join(sharedDir, 'src')),
+  ];
+  // Touch leaf files before parent directories so directory mtimes stay pinned to oldTime.
+  for (const input of [...inputs].reverse()) {
+    await utimes(input, oldTime, oldTime);
+  }
+  for (const rel of requiredDeclarations) {
+    await utimes(path.join(serverDir, rel), newTime, newTime);
+  }
 }
 
 afterEach(async () => {
@@ -46,10 +91,13 @@ afterEach(async () => {
 
 describe('frescura de compilación de @puntovivo/server', () => {
   it('descubre fuentes TypeScript excluyendo *.test.ts y __tests__', async () => {
-    const root = await createServerFixture();
-    const files = runtimeSourceFiles(path.join(root, 'src')).map(file => path.relative(root, file));
+    const { serverDir } = await createWorkspaceFixture();
+    const files = runtimeSourceFiles(path.join(serverDir, 'src')).map(file =>
+      path.relative(serverDir, file)
+    );
 
     assert.deepEqual(files.sort(), [
+      path.join('src', 'desktop-main.ts'),
       path.join('src', 'index.ts'),
       path.join('src', 'services', 'audit-anchor.ts'),
     ]);
@@ -57,9 +105,9 @@ describe('frescura de compilación de @puntovivo/server', () => {
 
   it('requiere los tres archivos .d.ts exportados del servidor', async () => {
     for (const missing of requiredDeclarations) {
-      const root = await createServerFixture();
-      await rm(path.join(root, missing));
-      assert.equal(buildIsFresh(root), false, `debe invalidar si falta ${missing}`);
+      const { serverDir } = await createWorkspaceFixture();
+      await rm(path.join(serverDir, missing));
+      assert.equal(buildIsFresh(serverDir), false, `debe invalidar si falta ${missing}`);
     }
   });
 
@@ -72,34 +120,71 @@ describe('frescura de compilación de @puntovivo/server', () => {
       'tsconfig.json',
       path.join('src', 'services', 'audit-anchor.ts'),
     ]) {
-      const root = await createServerFixture();
-      for (const rel of requiredDeclarations) {
-        await utimes(path.join(root, rel), oldTime, oldTime);
-      }
-      await utimes(path.join(root, touchedInput), newTime, newTime);
-      assert.equal(buildIsFresh(root), false, `debe invalidar al modificar ${touchedInput}`);
+      const fixture = await createWorkspaceFixture();
+      await setFreshTimestamps(fixture, oldTime, oldTime);
+      await utimes(path.join(fixture.serverDir, touchedInput), newTime, newTime);
+      assert.equal(
+        buildIsFresh(fixture.serverDir),
+        false,
+        `debe invalidar al modificar ${touchedInput}`
+      );
     }
   });
 
+  it('invalida la compilación al eliminar un archivo fuente en packages/server/src', async () => {
+    const oldTime = new Date('2026-01-01T00:00:00.000Z');
+    const outputTime = new Date('2026-01-02T00:00:00.000Z');
+    const fixture = await createWorkspaceFixture();
+    const removable = path.join(fixture.serverDir, 'src', 'services', 'obsolete.ts');
+    await writeFile(removable, 'export const obsolete = 1;\n');
+    await setFreshTimestamps(fixture, oldTime, outputTime);
+    assert.equal(buildIsFresh(fixture.serverDir), true);
+
+    await rm(removable);
+    assert.equal(
+      buildIsFresh(fixture.serverDir),
+      false,
+      'eliminar un archivo fuente actualiza el mtime del directorio y debe invalidar la caché'
+    );
+  });
+
+  it('invalida la compilación cuando cambian o se eliminan fuentes en packages/shared/src', async () => {
+    const oldTime = new Date('2026-01-01T00:00:00.000Z');
+    const outputTime = new Date('2026-01-02T00:00:00.000Z');
+    const newerTime = new Date('2026-01-03T00:00:00.000Z');
+
+    const editFixture = await createWorkspaceFixture();
+    await setFreshTimestamps(editFixture, oldTime, outputTime);
+    assert.equal(buildIsFresh(editFixture.serverDir), true);
+    await utimes(path.join(editFixture.sharedDir, 'src', 'money.ts'), newerTime, newerTime);
+    assert.equal(
+      buildIsFresh(editFixture.serverDir),
+      false,
+      'modificar packages/shared/src debe invalidar las declaraciones del servidor'
+    );
+
+    const deleteFixture = await createWorkspaceFixture();
+    const sharedExtra = path.join(deleteFixture.sharedDir, 'src', 'extra.ts');
+    await writeFile(sharedExtra, 'export const extra = 1;\n');
+    await setFreshTimestamps(deleteFixture, oldTime, outputTime);
+    assert.equal(buildIsFresh(deleteFixture.serverDir), true);
+    await rm(sharedExtra);
+    assert.equal(
+      buildIsFresh(deleteFixture.serverDir),
+      false,
+      'eliminar un archivo en packages/shared/src debe invalidar las declaraciones del servidor'
+    );
+  });
+
   it('omite la recompilación cuando las tres declaraciones son más recientes que todas las entradas', async () => {
-    const root = await createServerFixture();
+    const fixture = await createWorkspaceFixture();
     const oldTime = new Date('2026-01-01T00:00:00.000Z');
     const newTime = new Date('2026-01-02T00:00:00.000Z');
+    await setFreshTimestamps(fixture, oldTime, newTime);
 
-    for (const input of [
-      path.join(root, 'package.json'),
-      path.join(root, 'tsconfig.json'),
-      ...runtimeSourceFiles(path.join(root, 'src')),
-    ]) {
-      await utimes(input, oldTime, oldTime);
-    }
-    for (const rel of requiredDeclarations) {
-      await utimes(path.join(root, rel), newTime, newTime);
-    }
-
-    assert.equal(buildIsFresh(root), true);
+    assert.equal(buildIsFresh(fixture.serverDir), true);
     let spawned = false;
-    const status = ensureServerBuild(root, () => {
+    const status = ensureServerBuild(fixture.serverDir, () => {
       spawned = true;
       return { status: 0 };
     });
@@ -107,23 +192,50 @@ describe('frescura de compilación de @puntovivo/server', () => {
     assert.equal(spawned, false);
   });
 
-  it('recompila mediante el compilador de TypeScript en Node sin shell de plataforma', async () => {
-    const root = await createServerFixture();
-    await rm(path.join(root, 'dist', 'desktop-main.d.ts'));
+  it('recompila mediante el compilador de TypeScript con --noEmitOnError y sin shell de plataforma', async () => {
+    const { serverDir } = await createWorkspaceFixture();
+    await rm(path.join(serverDir, 'dist', 'desktop-main.d.ts'));
     let observed;
 
-    const status = ensureServerBuild(root, (command, args, options) => {
+    const status = ensureServerBuild(serverDir, (command, args, options) => {
       observed = { command, args, options };
       return { status: 0 };
     });
-    const expected = serverBuildInvocation(root);
+    const expected = serverBuildInvocation(serverDir);
 
     assert.equal(status, 0);
     assert.equal(observed.command, process.execPath);
     assert.deepEqual(observed.args, expected.args);
     assert.equal(observed.args[1], '-p');
-    assert.equal(observed.args[2], path.join(root, 'tsconfig.json'));
-    assert.equal(observed.options.cwd, root);
+    assert.equal(observed.args[2], path.join(serverDir, 'tsconfig.json'));
+    assert.equal(observed.args.includes('--noEmitOnError'), true);
+    assert.equal(observed.options.cwd, serverDir);
     assert.equal(observed.options.stdio, 'inherit');
+  });
+
+  it('no envenena la caché de frescura cuando tsc falla con un error de tipos', async () => {
+    const oldTime = new Date('2026-01-01T00:00:00.000Z');
+    const staleOutputTime = new Date('2026-01-01T12:00:00.000Z');
+    const fixture = await createWorkspaceFixture();
+    await setFreshTimestamps(fixture, oldTime, staleOutputTime);
+    await writeFile(
+      path.join(fixture.serverDir, 'src', 'index.ts'),
+      'export const broken: number = "not-a-number";\n'
+    );
+
+    const firstStatus = ensureServerBuild(fixture.serverDir);
+    assert.notEqual(firstStatus, 0, 'la primera compilación con error de tipos debe fallar');
+    assert.equal(
+      buildIsFresh(fixture.serverDir),
+      false,
+      'un fallo de tsc no debe actualizar los mtimes de dist/*.d.ts ni marcar caché fresca'
+    );
+
+    const secondStatus = ensureServerBuild(fixture.serverDir);
+    assert.notEqual(
+      secondStatus,
+      0,
+      'una segunda ejecución tras el fallo debe volver a fallar en lugar de devolver 0'
+    );
   });
 });

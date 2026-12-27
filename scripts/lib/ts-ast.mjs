@@ -64,8 +64,8 @@ export function getModifiers(node) {
  * Open a single native TypeScript 7 worker for a batch of AST parses and
  * dispose every retained source file plus the worker on exit.
  */
-export function withTsApi(fn) {
-  const api = new API();
+export function withTsApi(fn, createApi = () => new API()) {
+  const api = createApi();
   const retained = [];
   const session = {
     parseFile(fileName, sourceText, scriptKind = ScriptKind.TS) {
@@ -77,13 +77,30 @@ export function withTsApi(fn) {
       return handle.sourceFile;
     },
   };
+  let primaryFailed = false;
   try {
     return fn(session);
+  } catch (error) {
+    primaryFailed = true;
+    throw error;
   } finally {
-    for (const handle of retained) {
-      handle.dispose();
+    let firstDisposeError;
+    try {
+      for (const handle of retained) {
+        try {
+          handle.dispose();
+        } catch (error) {
+          if (firstDisposeError === undefined) {
+            firstDisposeError = error;
+          }
+        }
+      }
+    } finally {
+      api.close();
     }
-    api.close();
+    if (!primaryFailed && firstDisposeError !== undefined) {
+      throw firstDisposeError;
+    }
   }
 }
 

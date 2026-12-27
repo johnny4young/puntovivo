@@ -14,6 +14,23 @@ const REQUIRED_DECLARATIONS = [
   path.join('dist', 'desktop-main.d.ts'),
 ];
 
+export function runtimeSourceEntries(directory) {
+  const entries = [directory];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const entryPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name !== '__tests__') {
+        entries.push(...runtimeSourceEntries(entryPath));
+      }
+      continue;
+    }
+    if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) {
+      entries.push(entryPath);
+    }
+  }
+  return entries;
+}
+
 export function runtimeSourceFiles(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const entryPath = path.join(directory, entry.name);
@@ -26,7 +43,10 @@ export function runtimeSourceFiles(directory) {
   });
 }
 
-export function buildIsFresh(packageRoot = serverRoot) {
+export function buildIsFresh(
+  packageRoot = serverRoot,
+  sharedPackageRoot = path.resolve(packageRoot, '..', 'shared')
+) {
   const sourceRoot = path.join(packageRoot, 'src');
   const requiredOutputs = REQUIRED_DECLARATIONS.map(rel => path.join(packageRoot, rel));
   if (requiredOutputs.some(output => !existsSync(output))) return false;
@@ -34,8 +54,18 @@ export function buildIsFresh(packageRoot = serverRoot) {
   const inputs = [
     path.join(packageRoot, 'package.json'),
     path.join(packageRoot, 'tsconfig.json'),
-    ...runtimeSourceFiles(sourceRoot),
+    ...runtimeSourceEntries(sourceRoot),
   ];
+
+  const sharedSourceRoot = path.join(sharedPackageRoot, 'src');
+  if (existsSync(sharedSourceRoot)) {
+    for (const manifest of ['package.json', 'tsconfig.json']) {
+      const manifestPath = path.join(sharedPackageRoot, manifest);
+      if (existsSync(manifestPath)) inputs.push(manifestPath);
+    }
+    inputs.push(...runtimeSourceEntries(sharedSourceRoot));
+  }
+
   const latestInput = Math.max(...inputs.map(input => statSync(input).mtimeMs));
   const oldestOutput = Math.min(...requiredOutputs.map(output => statSync(output).mtimeMs));
   return oldestOutput >= latestInput;
@@ -47,12 +77,16 @@ export function serverBuildInvocation(
 ) {
   return {
     command: process.execPath,
-    args: [compiler, '-p', path.join(packageRoot, 'tsconfig.json')],
+    args: [compiler, '-p', path.join(packageRoot, 'tsconfig.json'), '--noEmitOnError'],
   };
 }
 
-export function ensureServerBuild(packageRoot = serverRoot, spawn = spawnSync) {
-  if (buildIsFresh(packageRoot)) {
+export function ensureServerBuild(
+  packageRoot = serverRoot,
+  spawn = spawnSync,
+  sharedPackageRoot = path.resolve(packageRoot, '..', 'shared')
+) {
+  if (buildIsFresh(packageRoot, sharedPackageRoot)) {
     console.log('[server-build] up to date');
     return 0;
   }
