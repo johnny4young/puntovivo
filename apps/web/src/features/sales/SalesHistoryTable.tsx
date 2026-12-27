@@ -6,7 +6,7 @@ import { DataTable } from '@/components/tables/DataTable';
 import { TableErrorState } from '@/components/tables/TableErrorState';
 import { TableLoadingState } from '@/components/tables/TableLoadingState';
 import { TableExportActions } from '@/components/tables/TableExportActions';
-import { saleHistoryExportColumns } from '@/features/sales/saleHistoryExport';
+import { getSaleHistoryExportColumns } from '@/features/sales/saleHistoryExport';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
 import type { PaymentStatus, Sale, SaleStatus } from '@/types';
 import { Badge, type BadgeVariant } from '@/components/ui';
@@ -48,6 +48,7 @@ export function SalesHistoryTable({
   onSelectedSaleIdChange,
 }: SalesHistoryTableProps) {
   const { t } = useTranslation('sales');
+  const exportColumns = useMemo(() => getSaleHistoryExportColumns(t), [t]);
   const columns = useMemo<DataTableColumnDef<Sale>[]>(
     () => [
       {
@@ -151,7 +152,7 @@ export function SalesHistoryTable({
         <div className="space-y-4">
           <TableExportActions
             data={sales}
-            columns={saleHistoryExportColumns}
+            columns={exportColumns}
             filename="sales-history"
             title={t('history.exportTitle')}
           />

@@ -414,8 +414,12 @@
       "saleNumber": "Venta #",
       "date": "Fecha",
       "customer": "Cliente",
+      "subtotal": "Subtotal",
+      "vat": "IVA",
       "total": "Total",
       "payment": "Pago",
+      "paymentMethod": "Método de pago",
+      "paymentStatus": "Estado de pago",
       "status": "Estado"
     }
   },

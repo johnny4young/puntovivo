@@ -28,7 +28,11 @@
       "grossProfit": "Ganancia bruta",
       "grossMargin": "Margen bruto",
       "netProfitContext": "Comisiones {{fees}} · Neta {{net}} ({{margin}})",
-      "salesLines": "{{sales}} ventas · {{lines}} líneas"
+      "salesCount_one": "{{count}} venta",
+      "salesCount_other": "{{count}} ventas",
+      "linesCount_one": "{{count}} línea",
+      "linesCount_other": "{{count}} líneas",
+      "salesLines": "{{sales}} · {{lines}}"
     },
     "byPaymentMethod": {
       "title": "Por medio de pago",

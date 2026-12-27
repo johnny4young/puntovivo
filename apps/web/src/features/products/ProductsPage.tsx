@@ -25,7 +25,7 @@ import {
 import { ProductDetailsDrawer } from '@/features/products/ProductDetailsDrawer';
 import { EmbeddingDriftBanner } from '@/features/products/EmbeddingDriftBanner';
 import { EmptyStateReadinessNudge } from '@/components/feedback/EmptyStateReadinessNudge';
-import { productExportColumns } from '@/features/products/productExport';
+import { getProductExportColumns } from '@/features/products/productExport';
 import { productsColumns, type DisplayProduct } from '@/features/products/productsColumns';
 import { useProductsSemanticSearch } from '@/features/products/useProductsSemanticSearch';
 import { buildProductPayload, shouldSendStock } from '@/features/products/productPayload';
@@ -73,6 +73,7 @@ export function ProductsPage() {
     'errors',
     'semanticSearch',
   ]);
+  const exportColumns = useMemo(() => getProductExportColumns(t), [t]);
   const { user, tenant } = useAuth();
   const toast = useToast();
   const utils = trpc.useUtils();
@@ -530,7 +531,7 @@ export function ProductsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <TableExportActions
                 data={products}
-                columns={productExportColumns}
+                columns={exportColumns}
                 filename="products"
                 title={t('page.title')}
               />

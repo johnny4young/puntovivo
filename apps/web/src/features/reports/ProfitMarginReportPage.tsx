@@ -362,8 +362,8 @@ export function ProfitMarginReportPage() {
                       margin: formatPercent(summary.netMarginPct),
                     })
                   : t('margin.summary.salesLines', {
-                      sales: summary.salesCount,
-                      lines: summary.lineCount,
+                      sales: t('margin.summary.salesCount', { count: summary.salesCount }),
+                      lines: t('margin.summary.linesCount', { count: summary.lineCount }),
                     })
               }
               tone={profitTone(summary.fees !== 0 ? summary.netProfit : summary.grossProfit)}

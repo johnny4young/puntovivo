@@ -16,6 +16,8 @@
       "customer": "Customer",
       "site": "Site",
       "items": "Items",
+      "subtotal": "Subtotal",
+      "vat": "VAT",
       "total": "Total",
       "validUntil": "Valid until",
       "status": "Status",

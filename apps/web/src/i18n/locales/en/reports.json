@@ -28,7 +28,11 @@
       "grossProfit": "Gross profit",
       "grossMargin": "Gross margin",
       "netProfitContext": "Fees {{fees}} · Net {{net}} ({{margin}})",
-      "salesLines": "{{sales}} sales · {{lines}} lines"
+      "salesCount_one": "{{count}} sale",
+      "salesCount_other": "{{count}} sales",
+      "linesCount_one": "{{count}} line",
+      "linesCount_other": "{{count}} lines",
+      "salesLines": "{{sales}} · {{lines}}"
     },
     "byPaymentMethod": {
       "title": "By payment method",

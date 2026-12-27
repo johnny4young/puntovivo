@@ -414,8 +414,12 @@
       "saleNumber": "Sale #",
       "date": "Date",
       "customer": "Customer",
+      "subtotal": "Subtotal",
+      "vat": "VAT",
       "total": "Total",
       "payment": "Payment",
+      "paymentMethod": "Payment Method",
+      "paymentStatus": "Payment Status",
       "status": "Status"
     }
   },

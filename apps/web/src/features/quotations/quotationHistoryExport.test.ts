@@ -1,18 +1,24 @@
-import { describe, it, expect } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
+import i18n from '@/i18n';
 import type { QuotationListEntry } from '@/types';
-import { quotationHistoryExportColumns } from './quotationHistoryExport';
+import { getQuotationHistoryExportColumns } from './quotationHistoryExport';
 
 function findColumn(key: string) {
-  const col = quotationHistoryExportColumns.find(c => c.key === key);
+  const col = getQuotationHistoryExportColumns(i18n.t.bind(i18n)).find(c => c.key === key);
   if (!col) throw new Error(`Column ${key} not found`);
   return col;
 }
 
 const fixtureRow: QuotationListEntry = {} as QuotationListEntry;
 
-describe('quotationHistoryExportColumns', () => {
-  it('exposes the expected columns in the documented order', () => {
-    expect(quotationHistoryExportColumns.map(c => c.key)).toEqual([
+describe('getQuotationHistoryExportColumns', () => {
+  beforeEach(async () => {
+    await i18n.loadNamespaces('quotations');
+    await i18n.changeLanguage('en');
+  });
+
+  it('expone las columnas esperadas en el orden documentado', () => {
+    expect(getQuotationHistoryExportColumns(i18n.t.bind(i18n)).map(c => c.key)).toEqual([
       'quotationNumber',
       'createdAt',
       'customerName',
@@ -26,13 +32,30 @@ describe('quotationHistoryExportColumns', () => {
     ]);
   });
 
-  it('quotationNumber, siteName, itemCount, status have no formatter (raw passthrough)', () => {
+  it('localiza encabezados y cliente de mostrador al cambiar a español', async () => {
+    await i18n.changeLanguage('es');
+    expect(getQuotationHistoryExportColumns(i18n.t.bind(i18n)).map(c => c.header)).toEqual([
+      'Número',
+      'Creada',
+      'Cliente',
+      'Sede',
+      'Ítems',
+      'Subtotal',
+      'IVA',
+      'Total',
+      'Válida hasta',
+      'Estado',
+    ]);
+    expect(findColumn('customerName').formatter?.('', fixtureRow)).toBe('Mostrador');
+  });
+
+  it('mantiene sin formateador los campos de texto crudo', () => {
     for (const key of ['quotationNumber', 'siteName', 'itemCount', 'status']) {
       expect(findColumn(key).formatter).toBeUndefined();
     }
   });
 
-  it('customerName falls back to "Walk-in" when missing or empty', () => {
+  it('usa "Walk-in" en inglés cuando falta el cliente', () => {
     const fmt = findColumn('customerName').formatter!;
     expect(fmt('Juan', fixtureRow)).toBe('Juan');
     expect(fmt('', fixtureRow)).toBe('Walk-in');
@@ -41,7 +64,7 @@ describe('quotationHistoryExportColumns', () => {
     expect(fmt(0 as unknown, fixtureRow)).toBe('Walk-in');
   });
 
-  it('subtotal, taxAmount, total format as currency and coerce nullish to 0', () => {
+  it('formatea subtotal, IVA y total como moneda', () => {
     for (const key of ['subtotal', 'taxAmount', 'total']) {
       const fmt = findColumn(key).formatter!;
       expect(fmt(null, fixtureRow)).toMatch(/0/);
@@ -50,7 +73,7 @@ describe('quotationHistoryExportColumns', () => {
     }
   });
 
-  it('validUntil emits the em-dash sentinel when no value is present', () => {
+  it('emite guion largo cuando validUntil no está definido', () => {
     const fmt = findColumn('validUntil').formatter!;
     expect(fmt(null, fixtureRow)).toBe('—');
     expect(fmt(undefined, fixtureRow)).toBe('—');
@@ -61,7 +84,7 @@ describe('quotationHistoryExportColumns', () => {
     expect(out.length).toBeGreaterThan(0);
   });
 
-  it('createdAt formats every input shape (including missing) as a string', () => {
+  it('formatea createdAt como texto ante cualquier entrada', () => {
     const fmt = findColumn('createdAt').formatter!;
     expect(typeof fmt(null, fixtureRow)).toBe('string');
     expect(typeof fmt('2026-04-25T15:30:45', fixtureRow)).toBe('string');

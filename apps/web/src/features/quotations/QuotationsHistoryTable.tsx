@@ -19,7 +19,7 @@ import {
   canDeleteQuotation,
   getAvailableTransitions,
 } from './quotationStatus';
-import { quotationHistoryExportColumns } from './quotationHistoryExport';
+import { getQuotationHistoryExportColumns } from './quotationHistoryExport';
 
 interface QuotationsHistoryTableProps {
   onOpenDetails: (quotationId: string) => void;
@@ -48,6 +48,7 @@ export function QuotationsHistoryTable({
   convertingQuotationId = null,
 }: QuotationsHistoryTableProps) {
   const { t } = useTranslation(['quotations', 'quotationPayablesErrors', 'errors']);
+  const exportColumns = useMemo(() => getQuotationHistoryExportColumns(t), [t]);
   const toast = useToast();
   const utils = trpc.useUtils();
 
@@ -258,7 +259,7 @@ export function QuotationsHistoryTable({
             <div className="space-y-4">
               <TableExportActions
                 data={items}
-                columns={quotationHistoryExportColumns}
+                columns={exportColumns}
                 filename="quotations-history"
                 title={t('history.exportTitle')}
               />
