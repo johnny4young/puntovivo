@@ -118,8 +118,7 @@ jobs:
               # Shared formatting contracts read both checkout and formatter
               # policy; config-only edits must run their owning gates too.
               - '.gitattributes'
-              - '.prettierrc'
-              - '.prettierignore'
+              - '.oxfmtrc.json'
             docs:
               - '**/*.md'
               - 'docs/translations.json'
