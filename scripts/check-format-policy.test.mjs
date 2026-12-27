@@ -54,7 +54,8 @@ test('la raíz y los paquetes alinean Oxfmt y eliminan dependencias y archivos d
   assert.equal(config.sortPackageJson, false);
   assert.ok(
     Array.isArray(config.ignorePatterns) &&
-      config.ignorePatterns.includes('packages/server/src/db/migrations/meta/')
+      config.ignorePatterns.includes('packages/server/src/db/migrations/meta/') &&
+      config.ignorePatterns.includes('CHANGELOG.md')
   );
 });
 
@@ -128,6 +129,10 @@ test('el CLI de Oxfmt respeta ignorePatterns, sortPackageJson en false y el cont
       '{"b":2,"a":1}'
     );
     await writeFile(
+      join(dir, 'CHANGELOG.md'),
+      '# Changelog\n\n## 1.0.0 (2026-01-01)\n\n* **feat:** release-please bullet\n'
+    );
+    await writeFile(
       join(dir, 'packages', 'server', 'src', 'sample.ts'),
       'export const value = 1;\n'
     );
@@ -137,23 +142,24 @@ test('el CLI de Oxfmt respeta ignorePatterns, sortPackageJson en false y el cont
   const control = await mkdtemp(join(tmpdir(), 'puntovivo-oxfmt-cli-control-'));
   try {
     await setupFixture(root, rawConfig);
-    const positive = spawnSync(process.execPath, [oxfmtBin, '--check', '**/*.{ts,json}'], {
+    const positive = spawnSync(process.execPath, [oxfmtBin, '--check', '**/*.{ts,json,md}'], {
       cwd: root,
       encoding: 'utf8',
     });
     assert.equal(positive.status, 0, `${positive.stdout}\n${positive.stderr}`);
 
     await setupFixture(control, rawConfigWithoutIgnore);
-    const negative = spawnSync(process.execPath, [oxfmtBin, '--check', '**/*.{ts,json}'], {
+    const negative = spawnSync(process.execPath, [oxfmtBin, '--check', '**/*.{ts,json,md}'], {
       cwd: control,
       encoding: 'utf8',
     });
     assert.notEqual(
       negative.status,
       0,
-      'expected unformatted snapshot to fail without ignorePatterns'
+      'expected unformatted snapshot and changelog to fail without ignorePatterns'
     );
     assert.match(`${negative.stdout}\n${negative.stderr}`, /latest_snapshot\.json/u);
+    assert.match(`${negative.stdout}\n${negative.stderr}`, /CHANGELOG\.md/u);
 
     const serverDir = join(root, 'packages', 'server');
     const samplePath = join(serverDir, 'src', 'sample.ts');

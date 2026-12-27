@@ -9,5 +9,5 @@
   "arrowParens": "avoid",
   "endOfLine": "lf",
   "sortPackageJson": false,
-  "ignorePatterns": ["packages/server/src/db/migrations/meta/"]
+  "ignorePatterns": ["packages/server/src/db/migrations/meta/", "CHANGELOG.md"]
 }
