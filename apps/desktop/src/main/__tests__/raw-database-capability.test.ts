@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import { buildSync } from 'esbuild';
-import ts from 'typescript';
+import { transpileToCommonJs } from '../../../../../scripts/lib/ts-ast.mjs';
 
 const legacyMethods = [
   'getAll',
@@ -106,9 +106,7 @@ test('retained sync, session, backup and hardware capabilities remain callable',
 
 test('main registers only retained sync channels, not raw database operations', () => {
   const source = readFileSync(new URL('../ipc/register.ts', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
+  const compiled = transpileToCommonJs(source);
   const registrations = new Map<string, (...args: unknown[]) => unknown>();
   const ipc = {
     handleTrusted: (channel: string, handler: (...args: unknown[]) => unknown) =>

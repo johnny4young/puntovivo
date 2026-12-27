@@ -143,16 +143,16 @@ la política de publicación están en
 
 ## Tecnologías
 
-| Capa          | Elección                                                | Notas                                                                                |
-| ------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Escritorio    | Electron 45.8.2 + empaquetado con electron-builder      | SQLite usa un binario Node-API incluido por plataforma.                              |
-| Web           | React 19 + Vite 8 + TypeScript 7 (API TS 6 para ESLint) | El navegador y el renderer de Electron comparten el código de la aplicación.         |
-| API           | Fastify + tRPC 11                                       | `/api/trpc` es la API canónica de la aplicación.                                     |
-| Base de datos | SQLite mediante better-sqlite3-multiple-ciphers         | SQLCipher está integrado; los modos de desarrollo pueden compartir una base cifrada. |
-| ORM           | Drizzle                                                 | Las migraciones son la única vía de cambios de esquema.                              |
-| Estado        | TanStack Query + Zustand                                | Se separan el estado del servidor y el de la interfaz.                               |
-| Estilos       | Tailwind CSS v4 + CVA                                   | Consulte [docs/STYLING.md](docs/es/STYLING.md).                                      |
-| Tiempo real   | SSE                                                     | `/api/realtime/*` sigue disponible para actualizaciones en vivo.                     |
+| Capa          | Elección                                           | Notas                                                                                |
+| ------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Escritorio    | Electron 45.8.2 + empaquetado con electron-builder | SQLite usa un binario Node-API incluido por plataforma.                              |
+| Web           | React 19 + Vite 8 + TypeScript 7                   | El navegador y el renderer de Electron comparten el código de la aplicación.         |
+| API           | Fastify + tRPC 11                                  | `/api/trpc` es la API canónica de la aplicación.                                     |
+| Base de datos | SQLite mediante better-sqlite3-multiple-ciphers    | SQLCipher está integrado; los modos de desarrollo pueden compartir una base cifrada. |
+| ORM           | Drizzle                                            | Las migraciones son la única vía de cambios de esquema.                              |
+| Estado        | TanStack Query + Zustand                           | Se separan el estado del servidor y el de la interfaz.                               |
+| Estilos       | Tailwind CSS v4 + CVA                              | Consulte [docs/STYLING.md](docs/es/STYLING.md).                                      |
+| Tiempo real   | SSE                                                | `/api/realtime/*` sigue disponible para actualizaciones en vivo.                     |
 
 <div align="center">
 

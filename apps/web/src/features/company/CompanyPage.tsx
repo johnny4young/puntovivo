@@ -50,8 +50,8 @@ export function CompanyPage(): React.ReactElement {
     requestedTab === 'restaurant' && !dineInActive ? defaultTab : requestedTab;
 
   const upsertMutation = trpc.companies.upsert.useMutation({
-    onSuccess: async savedCompany => {
-      await utils.companies.getCurrent.setData(undefined, savedCompany);
+    onSuccess: savedCompany => {
+      utils.companies.getCurrent.setData(undefined, savedCompany);
       toast.success({ title: t('company.toast.saved') });
     },
     onError: onErrorToast(toast, t, {

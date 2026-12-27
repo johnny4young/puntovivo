@@ -131,7 +131,9 @@ describe('useCustomerDisplayFeed', () => {
     act(() => foreignBus.publish(projection()));
     expect(result.current.connection).toBe('live');
 
-    act(() => vi.advanceTimersByTime(CUSTOMER_DISPLAY_STALE_AFTER_MS + 1_000));
+    act(() => {
+      vi.advanceTimersByTime(CUSTOMER_DISPLAY_STALE_AFTER_MS + 1_000);
+    });
     expect(result.current.connection).toBe('waiting');
     expect(result.current.projection).toBeNull();
     expect(result.current.projections).toHaveLength(1);
@@ -150,7 +152,9 @@ describe('useCustomerDisplayFeed', () => {
     expect(result.current.connection).toBe('live');
 
     setOnline(false);
-    act(() => window.dispatchEvent(new Event('offline')));
+    act(() => {
+      window.dispatchEvent(new Event('offline'));
+    });
     expect(result.current.connection).toBe('offline');
     expect(result.current.projection).toBeNull();
     publisher.close();
@@ -288,20 +292,28 @@ describe('POS summary publication identity', () => {
     expect(publish).toHaveBeenCalledTimes(3);
 
     // Without a paired display window, idle ticks perform zero synchronous localStorage writes.
-    act(() => vi.advanceTimersByTime(CUSTOMER_DISPLAY_HEARTBEAT_MS * 4));
+    act(() => {
+      vi.advanceTimersByTime(CUSTOMER_DISPLAY_HEARTBEAT_MS * 4);
+    });
     expect(publish).toHaveBeenCalledTimes(3);
 
     // Once a display requests pairing, the publisher responds and keeps heartbeats alive while leased.
     const displayBus = new CustomerDisplayBus();
     act(() => displayBus.requestAccess(scope.accessId));
     expect(publish).toHaveBeenCalledTimes(4);
-    act(() => vi.advanceTimersByTime(CUSTOMER_DISPLAY_HEARTBEAT_MS));
+    act(() => {
+      vi.advanceTimersByTime(CUSTOMER_DISPLAY_HEARTBEAT_MS);
+    });
     expect(publish).toHaveBeenCalledTimes(5);
 
     // After the lease expires without renewal, idle heartbeats stop again.
-    act(() => vi.advanceTimersByTime(CUSTOMER_DISPLAY_STALE_AFTER_MS * 3));
+    act(() => {
+      vi.advanceTimersByTime(CUSTOMER_DISPLAY_STALE_AFTER_MS * 3);
+    });
     const countAfterExpiry = publish.mock.calls.length;
-    act(() => vi.advanceTimersByTime(CUSTOMER_DISPLAY_HEARTBEAT_MS * 3));
+    act(() => {
+      vi.advanceTimersByTime(CUSTOMER_DISPLAY_HEARTBEAT_MS * 3);
+    });
     expect(publish).toHaveBeenCalledTimes(countAfterExpiry);
 
     displayBus.close();

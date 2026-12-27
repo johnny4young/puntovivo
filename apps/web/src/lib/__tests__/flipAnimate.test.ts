@@ -127,11 +127,11 @@ describe('flipAnimate ( pass 1 item #6)', () => {
         toJSON: () => ({}),
       }) as DOMRect;
 
-    const animateSpy = vi.fn((keyframes: Keyframe[], timing: KeyframeAnimationOptions | number) => {
-      void keyframes;
-      void timing;
-      return { finished: Promise.resolve() } as unknown as Animation;
-    });
+    const animateSpy = vi.fn(
+      (_keyframes: Keyframe[], _timing: KeyframeAnimationOptions | number) => {
+        return { finished: Promise.resolve() } as unknown as Animation;
+      }
+    );
     moved.animate = animateSpy;
 
     const animations = playFlip(container, '[data-flip-key]', before);

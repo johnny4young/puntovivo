@@ -87,7 +87,7 @@ export interface KitchenVoidTicketInput {
   }>[number][];
 }
 
-function formatKitchenTime(iso: string, timezone?: string | null | undefined): string {
+function formatKitchenTime(iso: string, timezone?: string | null): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso.slice(11, 16);
   if (timezone) {

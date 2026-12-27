@@ -22,6 +22,7 @@ const InstallationSetupPage = lazy(() =>
 );
 
 export function LoginPage() {
+  const [currentYear] = useState(() => new Date().getFullYear());
   const [showExistingSignIn, setShowExistingSignIn] = useState(false);
   const setup = useQuery({
     queryKey: ['installation-setup-status'],
@@ -312,7 +313,7 @@ export function LoginPage() {
 
           <div className="mt-8 flex items-center justify-between gap-4 border-t border-line/70 pt-5 text-xs text-fg2">
             <span>{t('login.footer')}</span>
-            <span>Puntovivo © {new Date().getFullYear()}</span>
+            <span>Puntovivo © {currentYear}</span>
           </div>
         </section>
       </div>

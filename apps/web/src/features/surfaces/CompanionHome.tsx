@@ -13,8 +13,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/features/auth/AuthProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
+import { useCalendarToday } from '@/hooks/useCalendarToday';
 import { trpc } from '@/lib/trpc';
-import { calendarDayAt, formatCurrency, formatDateTime } from '@/lib/utils';
+import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { CompanionConnection } from './CompanionConnection';
 import { CompanionMore } from './CompanionMore';
 import { isCompanionOwner, parseCompanionView } from './companionViews';
@@ -41,9 +42,9 @@ export function CompanionHome() {
   const [searchParams] = useSearchParams();
   const view = parseCompanionView(searchParams.get('view'), owner);
   const locale = useResolvedLocale();
-  // Recompute on every render so a long-lived installed surface crosses the
-  // tenant's midnight without remaining pinned to yesterday.
-  const today = calendarDayAt(new Date(), locale.timezone);
+  // Driven by useLiveNow so a long-lived installed surface crosses the
+  // tenant's midnight without calling Date during render.
+  const today = useCalendarToday(locale.timezone);
   const utils = trpc.useUtils();
 
   const refresh = useCallback(

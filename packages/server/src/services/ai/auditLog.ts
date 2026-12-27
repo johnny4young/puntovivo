@@ -193,7 +193,7 @@ export async function byBreakdown(
   tenantId: string,
   scope: BreakdownScope,
   // explicit `| undefined` on every optional date field.
-  opts?: { from?: Date | undefined; to?: Date | undefined } | undefined
+  opts?: { from?: Date | undefined; to?: Date | undefined }
 ): Promise<BreakdownEntry[]> {
   const column = SCOPE_COLUMN[scope];
   const filters = [eq(aiAuditLog.tenantId, tenantId)];

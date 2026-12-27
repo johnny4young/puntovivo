@@ -116,7 +116,9 @@ const session = {
 
 /** Waits out the guard that ignores a forward tap right after a step appears. */
 async function forward() {
-  act(() => vi.advanceTimersByTime(600));
+  act(() => {
+    vi.advanceTimersByTime(600);
+  });
   await userEvent.click(await screen.findByTestId('handoff-forward'));
 }
 

@@ -3,7 +3,14 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import {
+  ScriptKind,
+  isCallExpression,
+  isIdentifier,
+  isPropertyAccessExpression,
+  isStringLiteralLike,
+  withTsApi,
+} from './lib/ts-ast.mjs';
 
 import {
   OPERATIONAL_READINESS_SERVICES,
@@ -12,38 +19,31 @@ import {
 
 const repositoryRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
-function hasExactTestDeclaration(source, title) {
-  const sourceFile = ts.createSourceFile(
-    'operational-drill.ts',
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS
-  );
+function hasExactTestDeclaration(sourceFile, title) {
   let found = false;
   const visit = node => {
     if (found) return;
-    if (ts.isCallExpression(node)) {
+    if (isCallExpression(node)) {
       const callee = node.expression;
       const isDirectDeclaration =
-        ts.isIdentifier(callee) && (callee.text === 'test' || callee.text === 'it');
+        isIdentifier(callee) && (callee.text === 'test' || callee.text === 'it');
       const isVariantDeclaration =
-        ts.isPropertyAccessExpression(callee) &&
-        ts.isIdentifier(callee.expression) &&
+        isPropertyAccessExpression(callee) &&
+        isIdentifier(callee.expression) &&
         (callee.expression.text === 'test' || callee.expression.text === 'it') &&
         ['skip', 'only', 'fixme', 'fail'].includes(callee.name.text);
       const titleArgument = node.arguments[0];
       if (
         (isDirectDeclaration || isVariantDeclaration) &&
         titleArgument &&
-        (ts.isStringLiteral(titleArgument) || ts.isNoSubstitutionTemplateLiteral(titleArgument)) &&
+        isStringLiteralLike(titleArgument) &&
         titleArgument.text === title
       ) {
         found = true;
         return;
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sourceFile);
   return found;
@@ -65,6 +65,7 @@ export async function checkOperationalReadiness(root = repositoryRoot) {
     errors.push('docs/OPERATIONS-RUNBOOKS.md is missing');
   }
 
+  const loadedDrills = [];
   for (const service of OPERATIONAL_READINESS_SERVICES) {
     if (!Number.isInteger(service.responseTargetMinutes) || service.responseTargetMinutes <= 0) {
       errors.push(`${service.id}: response target must be a positive whole minute`);
@@ -78,18 +79,29 @@ export async function checkOperationalReadiness(root = repositoryRoot) {
 
     for (const drill of service.drills) {
       const evidencePath = resolve(root, drill.file);
-      let evidence = '';
       try {
-        evidence = await readFile(evidencePath, 'utf8');
+        const evidence = await readFile(evidencePath, 'utf8');
+        loadedDrills.push({ serviceId: service.id, drill, evidence });
       } catch {
         errors.push(`${service.id}: drill file is missing: ${drill.file}`);
-        continue;
-      }
-      if (!hasExactTestDeclaration(evidence, drill.testTitle)) {
-        errors.push(`${service.id}: drill title is missing from ${drill.file}: ${drill.testTitle}`);
       }
     }
   }
+
+  withTsApi(session => {
+    const parsedByFile = new Map();
+    for (const { serviceId, drill, evidence } of loadedDrills) {
+      let sourceFile = parsedByFile.get(drill.file);
+      if (!sourceFile) {
+        const scriptKind = drill.file.endsWith('.tsx') ? ScriptKind.TSX : ScriptKind.TS;
+        sourceFile = session.parseFile(drill.file, evidence, scriptKind);
+        parsedByFile.set(drill.file, sourceFile);
+      }
+      if (!hasExactTestDeclaration(sourceFile, drill.testTitle)) {
+        errors.push(`${serviceId}: drill title is missing from ${drill.file}: ${drill.testTitle}`);
+      }
+    }
+  });
 
   return { errors, serviceCount: actualIds.length };
 }

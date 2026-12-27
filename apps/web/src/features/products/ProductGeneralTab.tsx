@@ -232,7 +232,7 @@ export function ProductGeneralTab({
               className="pv-input"
               {...vatRateField}
               onChange={event => {
-                vatRateField.onChange(event);
+                void vatRateField.onChange(event);
                 const selected = vatRates.find(vatRate => vatRate.id === event.target.value);
                 form.setValue('taxRate', selected?.rate ?? 0, {
                   shouldDirty: true,
@@ -466,7 +466,7 @@ export function ProductGeneralTab({
               aria-label={t('form.fields.tracksSerials')}
               {...tracksSerialsField}
               onChange={event => {
-                tracksSerialsField.onChange(event);
+                void tracksSerialsField.onChange(event);
                 if (event.target.checked) {
                   form.setValue('tracksStock', true, { shouldDirty: true, shouldValidate: true });
                   form.setValue('tracksLots', false, { shouldDirty: true, shouldValidate: true });
@@ -499,7 +499,7 @@ export function ProductGeneralTab({
               aria-label={t('form.fields.tracksLots')}
               {...tracksLotsField}
               onChange={event => {
-                tracksLotsField.onChange(event);
+                void tracksLotsField.onChange(event);
                 if (event.target.checked) {
                   form.setValue('tracksStock', true, { shouldDirty: true, shouldValidate: true });
                   form.setValue('tracksSerials', false, {

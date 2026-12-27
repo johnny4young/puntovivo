@@ -90,7 +90,7 @@ async function expectStableRegionsVisible(
   expect(geometry?.bodyOverflowsHorizontally).toBe(false);
   expect(geometry?.totalTop).toBeGreaterThanOrEqual(0);
   expect(geometry?.confirmBottom).toBeLessThanOrEqual(
-    (await page.viewportSize())?.height ?? Number.POSITIVE_INFINITY
+    page.viewportSize()?.height ?? Number.POSITIVE_INFINITY
   );
   return geometry!;
 }

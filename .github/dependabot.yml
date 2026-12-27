@@ -29,23 +29,15 @@ updates:
       - dependency-name: electron
       - dependency-name: '@electron/*'
       - dependency-name: '@electron-forge/*'
-      # TypeScript majors are compiler migrations, not dependency bumps. The
-      # TypeScript 7 CLI lives under the @typescript/native npm alias, while the
-      # dependency named typescript deliberately points at Microsoft's
-      # @typescript/typescript6 compatibility API for typescript-eslint. Keep
-      # both aliases and typescript-eslint major updates manual so Dependabot
-      # cannot collapse the side-by-side boundary. Minor and patch updates can
-      # still flow automatically.
-      - dependency-name: '@typescript/native'
-        update-types:
-          - version-update:semver-major
+      # TypeScript and oxlint-tsgolint majors are compiler/type-engine
+      # migrations, not routine dependency bumps. Keep major updates manual so
+      # the native TypeScript 7 compiler, programmatic API, and type-aware
+      # linter stay aligned; minor and patch updates can still flow
+      # automatically.
       - dependency-name: typescript
         update-types:
           - version-update:semver-major
-      - dependency-name: typescript-eslint
-        update-types:
-          - version-update:semver-major
-      - dependency-name: '@typescript-eslint/*'
+      - dependency-name: oxlint-tsgolint
         update-types:
           - version-update:semver-major
     groups:

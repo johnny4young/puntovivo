@@ -1,0 +1,59 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, renderHook } from '@testing-library/react';
+import { useCalendarToday } from '../useCalendarToday';
+
+describe('useCalendarToday', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('avanza el día calendario al cruzar la medianoche de la zona horaria del negocio', () => {
+    vi.useFakeTimers();
+    // 23:59:30 en America/Bogota (UTC-5) del 25 de septiembre de 2026
+    vi.setSystemTime(new Date('2026-09-26T04:59:30.000Z'));
+
+    const { result } = renderHook(() => useCalendarToday('America/Bogota'));
+    expect(result.current).toBe('2026-09-25');
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(result.current).toBe('2026-09-26');
+  });
+
+  it('se actualiza al regresar de una pestaña oculta tras la medianoche', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-26T04:59:30.000Z'));
+    let hidden = true;
+    vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+
+    const { result } = renderHook(() => useCalendarToday('America/Bogota'));
+    expect(result.current).toBe('2026-09-25');
+
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(result.current).toBe('2026-09-25');
+
+    hidden = false;
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(result.current).toBe('2026-09-26');
+  });
+
+  it('recalcula inmediatamente cuando cambia la zona horaria', () => {
+    vi.useFakeTimers();
+    // 2026-09-26T01:30:00Z es 2026-09-25 en America/Bogota y 2026-09-26 en UTC
+    vi.setSystemTime(new Date('2026-09-26T01:30:00.000Z'));
+
+    const { result, rerender } = renderHook(({ tz }) => useCalendarToday(tz), {
+      initialProps: { tz: 'America/Bogota' },
+    });
+    expect(result.current).toBe('2026-09-25');
+
+    rerender({ tz: 'UTC' });
+    expect(result.current).toBe('2026-09-26');
+  });
+});

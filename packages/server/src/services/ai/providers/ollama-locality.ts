@@ -310,7 +310,7 @@ export async function verifyOllamaModelLocality(
 export function createGuardedOllamaFetch(
   baseUrl: string,
   modelId: string,
-  fetchFn?: OllamaFetchFn | undefined
+  fetchFn?: OllamaFetchFn
 ): OllamaFetchFn {
   return async (input, init) => {
     const signal =

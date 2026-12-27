@@ -299,9 +299,9 @@ export function resolveTransport(config: EscPosTransportConfig): EscPosTransport
     case 'serial':
       return new SerialEscPosStubTransport();
     default:
-      throw new EscPosTransportError(`Unknown ESC/POS channel: ${config.channel}`, {
+      throw new EscPosTransportError(`Unknown ESC/POS channel: ${String(config.channel)}`, {
         kind: 'INVALID_CONFIG',
-        message: `Unknown ESC/POS channel: ${config.channel}`,
+        message: `Unknown ESC/POS channel: ${String(config.channel)}`,
       });
   }
 }

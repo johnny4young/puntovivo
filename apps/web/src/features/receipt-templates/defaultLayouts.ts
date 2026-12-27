@@ -244,8 +244,7 @@ export function createEmptyBlock(kind: ReceiptBlockKind, t: Translate): EditorRe
         rows: [{ key: t('editor.defaults.metaKey'), value: t('editor.defaults.metaValue') }],
       };
     default: {
-      const exhaustive: never = kind;
-      void exhaustive;
+      kind satisfies never;
       throw new Error(`Unknown block kind: ${String(kind)}`);
     }
   }

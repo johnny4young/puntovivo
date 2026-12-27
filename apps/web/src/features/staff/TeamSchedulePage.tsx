@@ -17,17 +17,12 @@ import { Modal, ModalButton } from '@/components/form-controls/Modal';
 import { KpiTile, StatusStrip, Button } from '@/components/ui';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useResolvedLocale } from '@/features/locale/LocaleProvider';
+import { useCalendarToday } from '@/hooks/useCalendarToday';
 import { trpc } from '@/lib/trpc';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { translateServerError } from '@/lib/translateServerError';
 import { ScheduleShiftCard } from './ScheduleShiftCard';
-import {
-  addCalendarDays,
-  calendarDateAt,
-  formatShiftTime,
-  startOfWeek,
-  wallFieldsAt,
-} from './scheduleDate';
+import { addCalendarDays, formatShiftTime, startOfWeek, wallFieldsAt } from './scheduleDate';
 import type { ScheduledShift, ScheduleFormValues } from './scheduleTypes';
 const TeamAttendancePanel = lazy(() =>
   import('./TeamAttendancePanel').then(module => ({
@@ -198,7 +193,7 @@ function WeeklySchedulePanel() {
   const contextQuery = trpc.employeeShifts.schedule.context.useQuery();
   const context = contextQuery.data;
   const activeLocale = i18n.resolvedLanguage ?? i18n.language;
-  const today = calendarDateAt(new Date(), context?.timeZone ?? locale.timezone);
+  const today = useCalendarToday(context?.timeZone ?? locale.timezone);
   const [weekAnchor, setWeekAnchor] = useState<string | null>(null);
   const [siteId, setSiteId] = useState('');
   const [includeCancelled, setIncludeCancelled] = useState(false);

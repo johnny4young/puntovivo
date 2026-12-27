@@ -4,7 +4,16 @@ import { join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
-import ts from 'typescript';
+import {
+  ScriptKind,
+  isElementAccessExpression,
+  isIdentifier,
+  isPropertyAccessExpression,
+  isStringLiteralLike,
+  withTsApi,
+  type Node,
+  type TsAstSession,
+} from '../../../../../scripts/lib/ts-ast.mjs';
 import {
   createTrustedIpcRegistrar,
   IPC_UNTRUSTED_SENDER_ERROR,
@@ -240,23 +249,23 @@ function walkTsFiles(dir: string): string[] {
 const LISTENER_METHODS = new Set(['handle', 'handleOnce', 'on', 'once', 'addListener']);
 
 /** Uses of `ipcMain` under any alias or access style, and listeners added on a `*.ipc` object. */
-function findIpcUses(fileName: string, source: string) {
-  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
+function findIpcUses(session: TsAstSession, fileName: string, source: string) {
+  const file = session.parseFile(fileName, source, ScriptKind.TS);
   let ipcMainUses = 0;
   const scopedListeners: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === 'ipcMain') {
+  const visit = (node: Node): void => {
+    if ((isIdentifier(node) || isStringLiteralLike(node)) && node.text === 'ipcMain') {
       ipcMainUses += 1;
     }
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      const method = ts.isPropertyAccessExpression(node)
+    if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+      const method = isPropertyAccessExpression(node)
         ? node.name.text
         : node.argumentExpression.getText(file).slice(1, -1);
       if (LISTENER_METHODS.has(method) && /\bipc$/.test(node.expression.getText(file))) {
         scopedListeners.push(node.getText(file));
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
   return { ipcMainUses, scopedListeners };
@@ -264,29 +273,33 @@ function findIpcUses(fileName: string, source: string) {
 
 test('static guard: all main-process IPC registrations flow through trusted-ipc', () => {
   const mainRoot = fileURLToPath(new URL('..', import.meta.url));
-  for (const file of walkTsFiles(mainRoot)) {
-    const rel = relative(mainRoot, file).replaceAll('\\', '/');
-    if (rel === 'ipc/trusted-ipc.ts') continue;
-    const uses = findIpcUses(rel, readFileSync(file, 'utf8'));
-    // index.ts imports ipcMain once and hands it to createTrustedIpcRegistrar once.
-    assert.equal(uses.ipcMainUses, rel === 'index.ts' ? 2 : 0, `${rel}: use trusted-ipc`);
-    assert.deepEqual(uses.scopedListeners, [], `${rel}: use trusted-ipc`);
-  }
+  withTsApi(session => {
+    for (const file of walkTsFiles(mainRoot)) {
+      const rel = relative(mainRoot, file).replaceAll('\\', '/');
+      if (rel === 'ipc/trusted-ipc.ts') continue;
+      const uses = findIpcUses(session, rel, readFileSync(file, 'utf8'));
+      // index.ts imports ipcMain once and hands it to createTrustedIpcRegistrar once.
+      assert.equal(uses.ipcMainUses, rel === 'index.ts' ? 2 : 0, `${rel}: use trusted-ipc`);
+      assert.deepEqual(uses.scopedListeners, [], `${rel}: use trusted-ipc`);
+    }
+  });
 });
 
 test('static guard recognizes aliased, computed and per-window IPC registration', () => {
-  for (const source of [
-    "import { ipcMain as bus } from 'electron'; bus.handle('x', f);",
-    "import * as electron from 'electron'; electron.ipcMain['handle']('x', f);",
-    "import * as electron from 'electron'; electron['ipcMain'].on('x', f);",
-  ]) {
-    assert.equal(findIpcUses('probe.ts', source).ipcMainUses, 1, source);
-  }
-  for (const source of [
-    "window.webContents.ipc.handle('x', f);",
-    "contents.mainFrame.ipc.on('x', f);",
-    "const { ipc } = contents; ipc['handle']('x', f);",
-  ]) {
-    assert.equal(findIpcUses('probe.ts', source).scopedListeners.length, 1, source);
-  }
+  withTsApi(session => {
+    for (const source of [
+      "import { ipcMain as bus } from 'electron'; bus.handle('x', f);",
+      "import * as electron from 'electron'; electron.ipcMain['handle']('x', f);",
+      "import * as electron from 'electron'; electron['ipcMain'].on('x', f);",
+    ]) {
+      assert.equal(findIpcUses(session, 'probe.ts', source).ipcMainUses, 1, source);
+    }
+    for (const source of [
+      "window.webContents.ipc.handle('x', f);",
+      "contents.mainFrame.ipc.on('x', f);",
+      "const { ipc } = contents; ipc['handle']('x', f);",
+    ]) {
+      assert.equal(findIpcUses(session, 'probe.ts', source).scopedListeners.length, 1, source);
+    }
+  });
 });

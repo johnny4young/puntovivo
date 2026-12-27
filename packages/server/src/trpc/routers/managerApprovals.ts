@@ -97,8 +97,8 @@ function resolveCheckoutApprovalCurrency(
 
 // Only the approver queue reads the decision context; requester polls stay small.
 function presentRequest(request: ManagerApprovalRequest, now: string) {
+  // oxlint-disable-next-line no-unused-vars -- omit decision context from requester payload
   const { decisionContext, ...publicRequest } = publicManagerApprovalRequest(request);
-  void decisionContext;
   return {
     ...publicRequest,
     status: effectiveManagerApprovalStatus(request, now),

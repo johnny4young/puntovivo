@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "compilerVersion": "7.0.2",
+  "compilerVersion": "7.1.2",
   "config": "tsconfig.tests.json",
   "total": 227,
   "byFileAndCode": {

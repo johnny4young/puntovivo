@@ -34,10 +34,9 @@ const MOD_KEY = process.platform === 'darwin' ? 'Meta' : 'Control';
 /** EAN-13 with a correct check digit; prefix 779 keeps it outside GS1 in-store ranges. */
 function uniqueEan13(): string {
   const body = `779${String(Date.now()).slice(-9)}`;
-  const sum = [...body].reduce(
-    (total, digit, index) => total + Number(digit) * (index % 2 ? 3 : 1),
-    0
-  );
+  const sum = body
+    .split('')
+    .reduce((total, digit, index) => total + Number(digit) * (index % 2 ? 3 : 1), 0);
   return `${body}${(10 - (sum % 10)) % 10}`;
 }
 
@@ -185,7 +184,7 @@ test.describe('sales scanner focus', () => {
     // Dispatching the burst in one task keeps that cadence on a loaded runner,
     // where Playwright's per-key round trips can exceed the gap.
     await search.evaluate((input, code) => {
-      for (const key of [...code, 'Enter']) {
+      for (const key of [...code.split(''), 'Enter']) {
         input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
       }
     }, barcode);

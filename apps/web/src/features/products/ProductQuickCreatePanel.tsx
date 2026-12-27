@@ -157,7 +157,7 @@ export function ProductQuickCreatePanel({
                 onChange={event => {
                   const previousSku = form.getValues('sku');
                   const previousBarcode = form.getValues('barcode');
-                  skuField.onChange(event);
+                  void skuField.onChange(event);
                   if (!previousBarcode || previousBarcode === previousSku) {
                     form.setValue('barcode', event.target.value, {
                       shouldDirty: true,
@@ -199,7 +199,7 @@ export function ProductQuickCreatePanel({
                 className="w-full border-0 bg-transparent p-0 text-base font-semibold tabular-nums text-inherit outline-none"
                 {...priceField}
                 onChange={event => {
-                  priceField.onChange(event);
+                  void priceField.onChange(event);
                   syncTier('price', 'marginPercent1', 'marginAmount1', {
                     price: parseNumber(event.target.value),
                   });
@@ -218,7 +218,7 @@ export function ProductQuickCreatePanel({
               className="pv-input"
               {...vatRateField}
               onChange={event => {
-                vatRateField.onChange(event);
+                void vatRateField.onChange(event);
                 const selected = vatRates.find(vatRate => vatRate.id === event.target.value);
                 form.setValue('taxRate', selected?.rate ?? 0, {
                   shouldDirty: true,
@@ -312,7 +312,7 @@ export function ProductQuickCreatePanel({
                 className={cn('pv-input', errors.cost && 'error')}
                 {...costField}
                 onChange={event => {
-                  costField.onChange(event);
+                  void costField.onChange(event);
                   syncAllTiersFromCost(parseNumber(event.target.value));
                 }}
               />

@@ -23,7 +23,9 @@ describe('useLiveNow', () => {
     expect(result.current.now).toBe(Date.parse('2026-09-26T04:59:30.000Z'));
     expect(vi.getTimerCount()).toBe(1);
 
-    act(() => vi.advanceTimersByTime(60_000));
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
     expect(result.current.now).toBe(Date.parse('2026-09-26T05:00:30.000Z'));
 
     unmount();
@@ -37,11 +39,15 @@ describe('useLiveNow', () => {
     vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
     const { result } = renderHook(() => useLiveNow());
 
-    act(() => vi.advanceTimersByTime(60_000));
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
     expect(result.current.now).toBe(Date.parse('2026-09-26T04:59:30.000Z'));
 
     hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
     expect(result.current.now).toBe(Date.parse('2026-09-26T05:00:30.000Z'));
   });
 });

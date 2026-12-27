@@ -107,7 +107,7 @@ test('serves packaged assets through net.fetch and rejects foreign hosts', async
   let fetched = '';
   const rendererRoot = resolve('/opt/puntovivo/dist');
 
-  await installPackagedRendererProtocol({
+  installPackagedRendererProtocol({
     rendererRoot,
     protocol: {
       handle: async (scheme, nextHandler) => {

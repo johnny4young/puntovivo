@@ -294,7 +294,9 @@ describe('ProductsPage default column set', () => {
     const firstOpen = productFormModalMock.mock.calls.at(-1)?.[0];
     expect(firstOpen).toMatchObject({ isOpen: true, product: null });
 
-    act(() => firstOpen.onClose());
+    act(() => {
+      firstOpen.onClose();
+    });
     expect(screen.queryByTestId('product-form-modal')).not.toBeInTheDocument();
 
     openCreate();

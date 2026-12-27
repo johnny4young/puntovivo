@@ -133,10 +133,12 @@ describe('money modal submit guard', () => {
       }
     }
 
-    const scanned = Object.fromEntries([...sites].sort());
+    const scanned = Object.fromEntries([...sites].sort(([a], [b]) => a.localeCompare(b)));
     // Both directions: an unclassified new modal fails, and so does a stale
     // entry left behind after a file is deleted or renamed.
-    expect(scanned).toEqual(Object.fromEntries(Object.entries(declared).sort()));
+    expect(scanned).toEqual(
+      Object.fromEntries(Object.entries(declared).sort(([a], [b]) => a.localeCompare(b)))
+    );
   });
 
   it('routes every money modal submit through useSingleFlightSubmit', () => {

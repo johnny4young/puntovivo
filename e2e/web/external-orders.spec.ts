@@ -260,7 +260,7 @@ test('signed cancellation cannot silently refund; UI discard restores stock and 
   const connector = await setupConnector(page),
     event = creation(scenario.product.sku, 'order-ui-cancel');
   await send(connector, event);
-  let detail = await accept(page, event.orderId);
+  await accept(page, event.orderId);
   await send(connector, {
     schemaVersion: 1,
     eventId: 'cancel-source',
@@ -271,7 +271,7 @@ test('signed cancellation cannot silently refund; UI discard restores stock and 
   await page.reload();
   await page.getByRole('combobox', { name: 'Order status' }).selectOption('cancel_requested');
   await page.getByRole('button', { name: new RegExp(event.orderId) }).click();
-  detail = page.getByTestId('external-order-detail');
+  const detail = page.getByTestId('external-order-detail');
   await expect(detail).toContainText('No refund is automatic');
   await detail.getByLabel('Reason', { exact: true }).fill('Reversal reviewed');
   await expect(

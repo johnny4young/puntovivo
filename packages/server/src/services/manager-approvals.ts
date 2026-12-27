@@ -66,9 +66,8 @@ export function effectiveManagerApprovalStatus(
 }
 
 export function publicManagerApprovalRequest(request: ManagerApprovalRequest) {
+  // oxlint-disable-next-line no-unused-vars -- omit sensitive fields via object rest
   const { claimToken, claimExpiresAt, ...publicRequest } = request;
-  void claimToken;
-  void claimExpiresAt;
   return publicRequest;
 }
 

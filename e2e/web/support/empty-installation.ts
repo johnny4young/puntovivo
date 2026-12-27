@@ -75,6 +75,7 @@ export const test = base.extend<{ installation: EmptyInstallation }>({
           // Playwright's raw route.fetch error prints request headers, which
           // include the synthetic installation's refresh cookie. Fail the
           // test unchanged, but report only safe transport/process metadata.
+          // oxlint-disable-next-line eslint/preserve-caught-error -- raw Playwright error exposes refresh cookie headers
           throw new Error(
             describeEmptyInstallationForwardingFailure({
               method: route.request().method(),

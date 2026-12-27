@@ -56,7 +56,11 @@ export function DayCloseReportPage() {
   const locale = useResolvedLocale();
   const anomalyModuleActive = useIsModuleActive('anomaly-detection');
   const dayCloseMeasurement = useTaskMeasurementController();
-  const today = useMemo(() => calendarDayAt(new Date(), locale.timezone), [locale.timezone]);
+  const [mountDate] = useState(() => new Date());
+  const today = useMemo(
+    () => calendarDayAt(mountDate, locale.timezone),
+    [mountDate, locale.timezone]
+  );
   // Keep following the tenant timezone while locale state hydrates. Once the
   // operator picks a date, preserve that explicit choice.
   const [selectedDate, setSelectedDate] = useState<string | null>(null);

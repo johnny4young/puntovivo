@@ -277,7 +277,7 @@ test('React 19 virtualizer batches lifecycle updates without flushSync', () => {
   assert.match(dataTableSource, /useFlushSync:\s*false/);
 });
 
-test('TypeScript 7 compiler stays isolated from the TypeScript 6 tooling API', () => {
+test('TypeScript 7.1.2 unifica el compilador nativo y la API programática sin ESLint ni TS 6', async () => {
   const manifests = [
     new URL('../package.json', import.meta.url),
     new URL('../apps/web/package.json', import.meta.url),
@@ -285,26 +285,27 @@ test('TypeScript 7 compiler stays isolated from the TypeScript 6 tooling API', (
     new URL('../apps/desktop/package.json', import.meta.url),
   ].map(readJson);
   for (const manifest of manifests) {
-    assert.equal(manifest.devDependencies['@typescript/native'], 'npm:typescript@^7.0.2');
-    assert.equal(manifest.devDependencies.typescript, 'npm:@typescript/typescript6@^6.0.2');
+    assert.equal(manifest.devDependencies.typescript, '^7.1.2');
+    assert.equal(manifest.devDependencies['@typescript/native'], undefined);
+    assert.equal(manifest.devDependencies['@typescript/typescript6'], undefined);
   }
 
-  const nativePackagePath = require.resolve('@typescript/native/package.json');
-  const nativePackage = readJson(nativePackagePath);
-  const compatibilityPackage = require('typescript/package.json');
-  const typescriptEslintPackage = require('typescript-eslint/package.json');
-  const compiler = path.join(path.dirname(nativePackagePath), nativePackage.bin.tsc);
+  const tsPackagePath = require.resolve('typescript/package.json');
+  const tsPackage = readJson(tsPackagePath);
+  const compiler = path.join(path.dirname(tsPackagePath), tsPackage.bin.tsc);
   const version = spawnSync(process.execPath, [compiler, '--version'], { encoding: 'utf8' });
 
-  assert.equal(nativePackage.name, 'typescript');
-  assert.equal(nativePackage.version, '7.0.2');
+  assert.equal(tsPackage.name, 'typescript');
+  assert.equal(tsPackage.version, '7.1.2');
   assert.equal(version.status, 0, version.stderr);
-  assert.match(version.stdout, /^Version 7\.0\.2\s*$/);
-  assert.equal(compatibilityPackage.name, '@typescript/typescript6');
-  assert.equal(compatibilityPackage.version, '6.0.2');
-  assert.equal(typeof require('typescript').createProgram, 'function');
-  assert.equal(typescriptEslintPackage.version, '8.77.0');
-  assert.equal(typescriptEslintPackage.peerDependencies.typescript, '>=4.8.4 <6.1.0');
+  assert.match(version.stdout, /^Version 7\.1\.2\s*$/);
+
+  const tsSync = await import('typescript/sync');
+  assert.equal(typeof tsSync.API, 'function');
+
+  const lockfile = readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8');
+  assert.doesNotMatch(lockfile, /^\s+['"]?typescript-eslint[@:]/m);
+  assert.doesNotMatch(lockfile, /^\s+['"]?@typescript\/typescript6[@:]/m);
 });
 
 test('receipt editor dependencies share one CodeMirror state class identity', () => {

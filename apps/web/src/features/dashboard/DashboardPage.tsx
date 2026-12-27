@@ -66,6 +66,7 @@ export function DashboardPage() {
   // return MODULE_NOT_ACTIVATED/role FORBIDDEN for the current user.
   const isManager = user ? (managerOrAdminRoles as readonly string[]).includes(user.role) : false;
   const [activeTab, setActiveTab] = useState<'today' | 'trends'>('today');
+  const [fallbackTimestamp] = useState(() => new Date().toISOString());
   const showAnomalyCard = isManager && anomalyModuleActive;
   const canSell = user ? (salesRoles as readonly string[]).includes(user.role) : false;
   const dashboardQuery = trpc.dashboard.summary.useQuery();
@@ -133,8 +134,7 @@ export function DashboardPage() {
   const lowStockItems = Array.isArray(data.lowStockItems) ? data.lowStockItems : [];
   const recentSales = Array.isArray(data.recentSales) ? data.recentSales : [];
   const topProducts = Array.isArray(data.topProducts) ? data.topProducts : [];
-  const generatedAt =
-    typeof data.generatedAt === 'string' ? data.generatedAt : new Date().toISOString();
+  const generatedAt = typeof data.generatedAt === 'string' ? data.generatedAt : fallbackTimestamp;
   const headlineMetric = metrics[0];
   const supportingMetrics = metrics.slice(1);
 

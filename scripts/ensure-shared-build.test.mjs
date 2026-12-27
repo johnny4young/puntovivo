@@ -46,7 +46,7 @@ describe('shared build freshness', () => {
     await writeFile(path.join(library, 'tsc.js'), 'export {};');
 
     const compiler = resolveTypescriptCompiler(specifier => {
-      assert.equal(specifier, '@typescript/native');
+      assert.equal(specifier, 'typescript');
       return pathToFileURL(path.join(library, 'version.cjs')).href;
     });
 

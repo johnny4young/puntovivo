@@ -352,7 +352,9 @@ describe('InventoryTransformationsPanel', () => {
 
     // The same open modal must not keep yesterday's exact lot after midnight.
     clock = Date.parse('2026-09-26T05:00:30.000Z');
-    act(() => window.dispatchEvent(new Event('focus')));
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
     expect(dialog.queryByLabelText('Quantity from lot RAW-TODAY')).not.toBeInTheDocument();
   });
 

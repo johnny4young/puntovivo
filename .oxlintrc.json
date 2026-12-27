@@ -1,21 +1,101 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "react"],
+  "jsPlugins": [
+    {
+      "name": "eslint-js",
+      "specifier": "oxlint-plugin-eslint"
+    }
+  ],
   "categories": {
     "correctness": "error"
   },
   "rules": {
+    "no-array-constructor": "error",
+    "no-case-declarations": "error",
+    "no-empty": "error",
+    "no-fallthrough": "error",
+    "no-prototype-builtins": "error",
+    "no-regex-spaces": "error",
+    "no-unexpected-multiline": "error",
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_"
+      }
+    ],
+    "no-useless-assignment": "error",
+    "no-var": "error",
+    "prefer-const": "error",
+    "prefer-rest-params": "error",
+    "prefer-spread": "error",
+    "preserve-caught-error": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-empty-object-type": "error",
     "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "allowForKnownSafeCalls": [
+          {
+            "from": "package",
+            "name": "NavigateFunction",
+            "package": "react-router"
+          }
+        ]
+      }
+    ],
+    "typescript/no-namespace": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-unnecessary-type-constraint": "error",
+    "typescript/no-unsafe-function-type": "error",
+    "typescript/unbound-method": "off",
     "react/exhaustive-deps": "error",
-    "react/rules-of-hooks": "error",
     "react/only-export-components": [
       "warn",
       {
         "allowConstantExport": true
       }
-    ]
+    ],
+    "react/rules-of-hooks": "error",
+    "react/unsupported-syntax": "error"
   },
   "overrides": [
+    {
+      "files": ["apps/web/src/**/*.{ts,tsx}"],
+      "excludeFiles": [
+        "apps/web/src/**/*.test.{ts,tsx}",
+        "apps/web/src/**/__tests__/**",
+        "apps/web/src/test/**",
+        "apps/web/src/i18n/**"
+      ],
+      "rules": {
+        "eslint-js/no-restricted-syntax": [
+          "error",
+          {
+            "selector": "JSXAttribute[name.name=\"title\"] > Literal[value=/^[A-Za-zÁ-Úá-ú][A-Za-zÁ-Úá-ú0-9 ,.!?'\"\"-]*[a-zA-Z]$/]",
+            "message": "Hardcoded JSX `title` attribute. Wrap with `t('namespace:key')` from useTranslation."
+          },
+          {
+            "selector": "JSXAttribute[name.name=\"placeholder\"] > Literal[value=/^[A-Za-zÁ-Úá-ú][A-Za-zÁ-Úá-ú0-9 ,.!?'\"\"-]*[a-zA-Z]$/]",
+            "message": "Hardcoded JSX `placeholder` attribute. Wrap with `t('namespace:key')` from useTranslation."
+          },
+          {
+            "selector": "JSXAttribute[name.name=\"aria-label\"] > Literal[value=/^[A-Za-zÁ-Úá-ú][A-Za-zÁ-Úá-ú0-9 ,.!?'\"\"-]*[a-zA-Z]$/]",
+            "message": "Hardcoded JSX `aria-label` attribute. Wrap with `t('namespace:key')` from useTranslation."
+          },
+          {
+            "selector": "Property[key.name=\"onError\"][value.type=\"ArrowFunctionExpression\"]:has(CallExpression[callee.object.name=\"toast\"])",
+            "message": "Use `onErrorToast(toast, t, options)` from `@/lib/mutationHelpers` instead of inline `onError` that calls `toast.*` directly.  — single funnel for translation + tracing."
+          },
+          {
+            "selector": "UnaryExpression[operator=\"void\"] > CallExpression[callee.property.name=\"mutateAsync\"]",
+            "message": "Use `mutation.mutate(...)` for fire-and-forget calls; `void mutation.mutateAsync(...)` leaves the rejection unhandled."
+          }
+        ]
+      }
+    },
     {
       "files": ["packages/server/src/**/*.ts"],
       "rules": {
@@ -25,6 +105,23 @@
           {
             "argsIgnorePattern": "^_|^err"
           }
+        ],
+        "typescript/await-thenable": "off"
+      }
+    },
+    {
+      "files": ["packages/server/src/services/sequential-allocation.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["../application", "../application/**", "../trpc", "../trpc/**"],
+                "message": "Keep document-number allocation below application and transport layers."
+              }
+            ]
+          }
         ]
       }
     },
@@ -32,6 +129,12 @@
       "files": ["apps/desktop/src/main/**/*.ts"],
       "rules": {
         "no-console": "error"
+      }
+    },
+    {
+      "files": ["apps/desktop/src/main/**/*.test.ts"],
+      "rules": {
+        "typescript/no-floating-promises": "off"
       }
     },
     {
@@ -47,7 +150,7 @@
     {
       "files": ["e2e/**/*.ts"],
       "rules": {
-        "react-hooks/rules-of-hooks": "off"
+        "react/rules-of-hooks": "off"
       }
     }
   ],
@@ -60,6 +163,7 @@
     "packages/server/src/**/__tests__/**"
   ],
   "options": {
+    "typeAware": true,
     "denyWarnings": true,
     "respectEslintDisableDirectives": true
   }

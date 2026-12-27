@@ -119,7 +119,10 @@ describe('resolveBootLocale', () => {
   function setNavigatorLanguage(language: string) {
     Object.defineProperty(globalThis, 'navigator', {
       configurable: true,
-      value: { ...originalNavigator, language, languages: [language] },
+      value: Object.create(originalNavigator, {
+        language: { value: language, configurable: true },
+        languages: { value: [language], configurable: true },
+      }),
     });
   }
 

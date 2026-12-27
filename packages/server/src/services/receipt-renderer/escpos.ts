@@ -346,8 +346,7 @@ export function renderBlockEscPos(
       return out;
     }
     default: {
-      const _exhaustive: never = block;
-      void _exhaustive;
+      block satisfies never;
       return [];
     }
   }

@@ -120,7 +120,7 @@ export function compareBaseline(expected, actual) {
 
 /** Resolve the native compiler the server package itself depends on. */
 function resolveCompiler() {
-  const packageJsonPath = createRequire(import.meta.url).resolve('@typescript/native/package.json');
+  const packageJsonPath = createRequire(import.meta.url).resolve('typescript/package.json');
   const { version, bin } = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
   const binPath = typeof bin === 'string' ? bin : bin?.tsc;
   if (typeof version !== 'string' || typeof binPath !== 'string') {

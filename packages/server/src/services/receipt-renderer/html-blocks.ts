@@ -348,8 +348,7 @@ export function renderBlockHtml(
     default: {
       // Exhaustiveness check — TypeScript will flag if a block type is
       // added without a renderer.
-      const _exhaustive: never = block;
-      void _exhaustive;
+      block satisfies never;
       return '';
     }
   }

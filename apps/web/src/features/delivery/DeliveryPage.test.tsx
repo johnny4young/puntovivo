@@ -94,10 +94,7 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/useCriticalMutation', () => ({
-  useCriticalMutation: (
-    _path: string,
-    opts?: { onSettled?: () => unknown | Promise<unknown> }
-  ) => ({
+  useCriticalMutation: (_path: string, opts?: { onSettled?: () => unknown }) => ({
     mutateAsync: async (input: unknown) => {
       try {
         return await advanceMutate(input);

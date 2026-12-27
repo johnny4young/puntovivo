@@ -1,25 +1,28 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import {
+  ScriptKind,
+  isFunctionTypeNode,
+  isInterfaceDeclaration,
+  isPropertySignatureDeclaration,
+  withTsApi,
+  type InterfaceDeclaration,
+  type TsAstSession,
+} from '../../../../../scripts/lib/ts-ast.mjs';
 
-function methodParameters(relativePath: string, interfaceName: string) {
+function methodParameters(session: TsAstSession, relativePath: string, interfaceName: string) {
   const path = new URL(relativePath, import.meta.url);
-  const source = ts.createSourceFile(
-    path.pathname,
-    readFileSync(path, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true
-  );
+  const source = session.parseFile(path.pathname, readFileSync(path, 'utf8'), ScriptKind.TS);
   const declaration = source.statements.find(
-    (statement): statement is ts.InterfaceDeclaration =>
-      ts.isInterfaceDeclaration(statement) && statement.name.text === interfaceName
+    (statement): statement is InterfaceDeclaration =>
+      isInterfaceDeclaration(statement) && statement.name.text === interfaceName
   );
   assert.ok(declaration, `${relativePath}: missing ${interfaceName}`);
   return Object.fromEntries(
     declaration.members.map(member => {
-      assert.ok(ts.isPropertySignature(member) && member.type);
-      assert.ok(ts.isFunctionTypeNode(member.type));
+      assert.ok(isPropertySignatureDeclaration(member) && member.type);
+      assert.ok(isFunctionTypeNode(member.type));
       return [
         member.name.getText(source),
         member.type.parameters.map(parameter => ({
@@ -34,12 +37,14 @@ function methodParameters(relativePath: string, interfaceName: string) {
 
 for (const name of ['SyncAPI']) {
   test(`${name} renderer declarations match the session-bound preload parameters`, () => {
-    const implementation = methodParameters('../../preload/index.ts', name);
-    assert.deepEqual(methodParameters('../../preload/index.d.ts', name), implementation);
-    assert.deepEqual(
-      methodParameters('../../../../web/src/types/electron.ts', name),
-      implementation
-    );
+    withTsApi(session => {
+      const implementation = methodParameters(session, '../../preload/index.ts', name);
+      assert.deepEqual(methodParameters(session, '../../preload/index.d.ts', name), implementation);
+      assert.deepEqual(
+        methodParameters(session, '../../../../web/src/types/electron.ts', name),
+        implementation
+      );
+    });
   });
 }
 

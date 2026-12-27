@@ -422,7 +422,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     };
 
-    initAuth();
+    void initAuth();
 
     return () => {
       isMounted = false;

@@ -319,7 +319,7 @@ describe('deriveScannerConfig', () => {
     let handledAt = 500;
     vi.spyOn(performance, 'now').mockImplementation(() => (handledAt += 80));
 
-    [...'7702049000031', 'Enter'].forEach((key, index) => {
+    [...'7702049000031'.split(''), 'Enter'].forEach((key, index) => {
       const event = new KeyboardEvent('keydown', { key, bubbles: true });
       Object.defineProperty(event, 'timeStamp', { value: 1_000 + index * 5 });
       document.dispatchEvent(event);

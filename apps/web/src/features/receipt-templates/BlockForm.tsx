@@ -419,8 +419,7 @@ export function BlockForm({ block, onPatch, unavailableVariables }: BlockFormPro
       );
     }
     default: {
-      const _exhaustive: never = block;
-      void _exhaustive;
+      block satisfies never;
       return null;
     }
   }

@@ -20,7 +20,7 @@ export async function upsertAppSetting(
   value: unknown,
   updatedAt: string = new Date().toISOString()
 ): Promise<void> {
-  await database
+  database
     .insert(appSettings)
     .values({ key, value, updatedAt })
     .onConflictDoUpdate({ target: appSettings.key, set: { value, updatedAt } })

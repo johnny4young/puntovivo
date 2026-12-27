@@ -16,7 +16,7 @@ type ListResult = {
 let listResult: ListResult;
 
 interface MutationOptions {
-  onSuccess?: () => unknown | Promise<unknown>;
+  onSuccess?: () => unknown;
   onError?: (error: unknown) => unknown;
 }
 

@@ -287,7 +287,8 @@ export function PromotionsPage() {
           : draft.minQuantity,
       startsAt: draft.startsAt ? new Date(draft.startsAt).toISOString() : null,
       endsAt: draft.endsAt ? new Date(draft.endsAt).toISOString() : null,
-      scheduleDays: draft.scheduleDays.length > 0 ? [...draft.scheduleDays].sort() : null,
+      scheduleDays:
+        draft.scheduleDays.length > 0 ? [...draft.scheduleDays].sort((a, b) => a - b) : null,
       scheduleStartTime: draft.scheduleStartTime || null,
       scheduleEndTime: draft.scheduleEndTime || null,
       priority: draft.priority,
@@ -829,7 +830,7 @@ export function PromotionsPage() {
                         ...current,
                         scheduleDays: active
                           ? current.scheduleDays.filter(value => value !== day)
-                          : [...current.scheduleDays, day].sort(),
+                          : [...current.scheduleDays, day].sort((a, b) => a - b),
                       }))
                     }
                   >

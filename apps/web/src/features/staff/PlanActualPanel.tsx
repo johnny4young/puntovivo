@@ -9,8 +9,9 @@ import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
+import { useCalendarToday } from '@/hooks/useCalendarToday';
 import { formatAttendanceDateTime, formatDuration } from './attendanceFormat';
-import { addCalendarDays, calendarDateAt, startOfWeek } from './scheduleDate';
+import { addCalendarDays, startOfWeek } from './scheduleDate';
 import type {
   OperationalLaborCostReport,
   PlanActualCursor,
@@ -28,7 +29,7 @@ export function PlanActualPanel() {
   const utils = trpc.useUtils();
   const contextQuery = trpc.employeeShifts.schedule.context.useQuery();
   const context = contextQuery.data;
-  const today = calendarDateAt(new Date(), context?.timeZone ?? locale.timezone);
+  const today = useCalendarToday(context?.timeZone ?? locale.timezone);
   const [weekAnchor, setWeekAnchor] = useState<string | null>(null);
   const [siteId, setSiteId] = useState('');
   const [userId, setUserId] = useState('');

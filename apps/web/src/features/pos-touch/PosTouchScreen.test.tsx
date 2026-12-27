@@ -89,7 +89,7 @@ vi.mock('@/lib/useCriticalMutation', () => ({
   useCriticalMutation: (
     path: string,
     opts?: {
-      onSuccess?: (data: unknown, variables: unknown) => unknown | Promise<unknown>;
+      onSuccess?: (data: unknown, variables: unknown) => unknown;
       onError?: (err: unknown) => unknown;
     }
   ) => ({
@@ -333,7 +333,7 @@ vi.mock('@/lib/trpc', () => ({
       },
       create: {
         useMutation: (opts?: {
-          onSuccess?: (data: unknown, variables: unknown) => unknown | Promise<unknown>;
+          onSuccess?: (data: unknown, variables: unknown) => unknown;
           onError?: (err: unknown) => unknown;
         }) => ({
           mutateAsync: async (input: unknown) => {
