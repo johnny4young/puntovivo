@@ -968,7 +968,8 @@ export function buildColombiaUbl21DraftXml(
     ` xmlns:xades141="http://uri.etsi.org/01903/v1.4.1#"` +
     ` xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">` +
     dianExtensions +
-    `<cbc:UBLVersionID>2.1</cbc:UBLVersionID>` +
+    // The DIAN annexes require this exact literal and reject a bare "2.1".
+    `<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID>` +
     `<cbc:CustomizationID>${escapeXml(customizationId)}</cbc:CustomizationID>` +
     `<cbc:ProfileID>${escapeXml(profileId)}</cbc:ProfileID>` +
     `<cbc:ProfileExecutionID>${escapeXml(input.environment)}</cbc:ProfileExecutionID>` +
