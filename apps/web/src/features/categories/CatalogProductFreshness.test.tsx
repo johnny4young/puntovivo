@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CATALOG_METADATA_INVALIDATIONS, type TrpcUtils } from '@/lib/invalidateGroups';
 
 type MutationOptions = {
-  onSuccess: () => Promise<void>;
+  onSuccess: (result: { productsUpdated: number }) => Promise<void>;
   onError?: (error: unknown) => void;
 };
 
@@ -108,7 +108,8 @@ describe('catalog metadata edits refresh every read that joins the name', () => 
       const update = state.callbacks.get(`${router}.update`);
       expect(update).toBeDefined();
 
-      await act(() => update!.onSuccess());
+      // Only the VAT rate update reads its result; the other pages ignore it.
+      await act(() => update!.onSuccess({ productsUpdated: 0 }));
 
       expect(state.invalidated).toEqual(expect.arrayContaining(catalogReads));
       expect(state.invalidated).toContain(`${router}.${router === 'categories' ? 'tree' : 'list'}`);

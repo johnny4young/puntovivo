@@ -16,6 +16,9 @@ const { mutate, usage } = vi.hoisted(() => ({
 vi.mock('@/components/feedback/ToastProvider', () => ({
   useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
 }));
+vi.mock('@/hooks/useDebouncedValue', () => ({
+  useDebouncedValue: (value: string) => value,
+}));
 vi.mock('@/lib/trpc', () => ({
   trpc: {
     useUtils: () => ({}),
