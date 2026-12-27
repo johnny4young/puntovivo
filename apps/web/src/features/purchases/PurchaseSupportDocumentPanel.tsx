@@ -70,7 +70,8 @@ export function PurchaseSupportDocumentPanel({ purchase }: PurchaseSupportDocume
     activeIntents.length === 0 &&
     !isElectronicInvoicer &&
     !hasSupplierXml;
-  const canRefresh = Boolean(dseDoc && dseDoc.status !== 'accepted');
+  const hasPendingAdjustmentNote = adjustmentNotes.some(note => note.status !== 'accepted');
+  const canRefresh = Boolean((dseDoc && dseDoc.status !== 'accepted') || hasPendingAdjustmentNote);
 
   const handleViewDseXml = async (documentId: string, documentNumber: string) => {
     setLoadingXml(true);

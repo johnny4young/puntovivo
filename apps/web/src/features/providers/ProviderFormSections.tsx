@@ -174,12 +174,12 @@ export function ProviderAdvancedFields({
               {...form.register('taxIdTypeCode')}
             >
               <option value="">{t('purchaseFiscal:provider.taxIdTypeSelect')}</option>
-              <option value="31">31 — NIT</option>
-              <option value="13">13 — CC</option>
-              <option value="22">22 — CE</option>
-              <option value="41">41 — Pasaporte</option>
-              <option value="42">42 — Documento extranjero</option>
-              <option value="50">50 — NIT de otro país</option>
+              <option value="31">{t('purchaseFiscal:provider.taxIdTypes.31')}</option>
+              <option value="13">{t('purchaseFiscal:provider.taxIdTypes.13')}</option>
+              <option value="22">{t('purchaseFiscal:provider.taxIdTypes.22')}</option>
+              <option value="41">{t('purchaseFiscal:provider.taxIdTypes.41')}</option>
+              <option value="42">{t('purchaseFiscal:provider.taxIdTypes.42')}</option>
+              <option value="50">{t('purchaseFiscal:provider.taxIdTypes.50')}</option>
             </select>
           </div>
 

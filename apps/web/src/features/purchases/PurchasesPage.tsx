@@ -23,6 +23,7 @@ const LazySupplierXmlImportModal = lazy(
   () => import('@/features/purchases/SupplierXmlImportModal')
 );
 import {
+  buildPurchaseCartItemsFromSupplierXml,
   getPurchaseCartSummary,
   hasCompletePurchaseSerials,
   mergePurchaseCartItem,
@@ -192,35 +193,7 @@ export function PurchasesPage() {
   };
 
   const handleApplySupplierXml = ({ rawXml, parsed }: SupplierXmlImportResult) => {
-    const byKey = new Map<string, PurchaseCartItem>();
-    for (const line of parsed.lines) {
-      if (!line.matchedProduct || !line.matchedUnit) continue;
-      const key = `${line.matchedProduct.id}:${line.matchedUnit.id}`;
-      const existing = byKey.get(key);
-      if (existing) {
-        byKey.set(key, {
-          ...existing,
-          quantity: existing.quantity + line.quantity,
-        });
-      } else {
-        byKey.set(key, {
-          key,
-          productId: line.matchedProduct.id,
-          productName: line.matchedProduct.name,
-          productSku: line.matchedProduct.sku ?? '',
-          unitId: line.matchedUnit.id,
-          unitName: line.matchedUnit.abbreviation || line.matchedUnit.name,
-          unitEquivalence: 1,
-          quantity: line.quantity,
-          costPerUnit: line.netUnitPrice,
-          currentStock: 0,
-          tracksLots: false,
-          tracksSerials: false,
-          serialNumbers: '',
-        });
-      }
-    }
-    setCartItems(Array.from(byKey.values()));
+    setCartItems(buildPurchaseCartItemsFromSupplierXml(parsed.lines));
     setAttachedXml({
       rawXml,
       invoiceNumber: parsed.invoiceNumber,

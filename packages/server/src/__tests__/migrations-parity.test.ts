@@ -127,7 +127,7 @@ describe('schema parity ( Step 3)', () => {
     // (`seedLocaleCatalogs` + `seedFiscalIdentificationTypes`).
     expect(countRows(live.$client, 'currency_catalog')).toBeGreaterThanOrEqual(18);
     expect(countRows(live.$client, 'country_catalog')).toBeGreaterThanOrEqual(21);
-    expect(countRows(live.$client, 'fiscal_identification_types')).toBe(23);
+    expect(countRows(live.$client, 'fiscal_identification_types')).toBe(24);
   });
 
   it('produces identical row counts across two independent fresh boots (determinism)', async () => {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
-import { sites, tenants, users } from '../db/schema.js';
+import { sites, tenants, unitXProduct, users } from '../db/schema.js';
 import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 import { registerDevice } from '../services/devices/devicesService.js';
@@ -269,5 +269,208 @@ describe('Recepción de XML de proveedores (parseSupplierXml y persistencia en c
       items: [{ productId: product.id, unitId, quantity: 2, costPerUnit: 100000 }],
     });
     expect(reimported.fiscalSummary.supplierCufe).toBe(SAMPLE_CUFE);
+  });
+
+  it('decodifica entidades XML estándar, AttachedDocument escapado con entidades y rechaza montos negativos', () => {
+    const withEntities = buildSampleInvoiceXml({
+      supplierName: 'ACME &amp; CIA &quot;Norte&quot;',
+      lines: [
+        {
+          id: 1,
+          desc: 'Caf&#233; &amp; Az&#xfa;car',
+          sku: 'CAF-1',
+          qty: 2,
+          lineExt: 50000,
+          ivaRate: 19,
+          ivaAmt: 9500,
+        },
+      ],
+    });
+    const parsedStandalone = parseColombiaSupplierXml(withEntities);
+    expect(parsedStandalone.supplier.name).toBe('ACME & CIA "Norte"');
+    expect(parsedStandalone.lines[0]!.description).toBe('Café & Azúcar');
+
+    // AttachedDocument con el Invoice escapado con entidades (&lt;Invoice...&gt;) en vez de CDATA
+    const escapedInvoice = withEntities
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const entityAttached = `<?xml version="1.0" encoding="UTF-8"?>
+<AttachedDocument xmlns="urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cac:Attachment>
+    <cac:ExternalReference>
+      <cbc:Description>${escapedInvoice}</cbc:Description>
+    </cac:ExternalReference>
+  </cac:Attachment>
+</AttachedDocument>`;
+    const parsedAttached = parseColombiaSupplierXml(entityAttached);
+    expect(parsedAttached.cufe).toBe(SAMPLE_CUFE);
+    expect(parsedAttached.supplier.name).toBe('ACME & CIA "Norte"');
+    expect(parsedAttached.lines[0]!.description).toBe('Café & Azúcar');
+
+    // AttachedDocument con DOCTYPE escapado con entidades debe seguir siendo rechazado
+    const escapedXxe = `<AttachedDocument><cac:Attachment><cac:ExternalReference><cbc:Description>&lt;!DOCTYPE foo&gt;&lt;Invoice/&gt;</cbc:Description></cac:ExternalReference></cac:Attachment></AttachedDocument>`;
+    expect(() => parseColombiaSupplierXml(escapedXxe)).toThrow();
+
+    // Montos monetarios negativos deben rechazarse
+    const negativeLine = buildSampleInvoiceXml({
+      lines: [{ id: 1, desc: 'Item', qty: 1, lineExt: -10000, ivaRate: 0, ivaAmt: 0 }],
+    });
+    expect(() => parseColombiaSupplierXml(negativeLine)).toThrow();
+
+    const negativeTax = buildSampleInvoiceXml({
+      lines: [{ id: 1, desc: 'Item', qty: 1, lineExt: 10000, ivaRate: 19, ivaAmt: -1900 }],
+    });
+    expect(() => parseColombiaSupplierXml(negativeTax)).toThrow();
+
+    const negativePayable = buildSampleInvoiceXml({}).replace(
+      '<cbc:PayableAmount currencyID="COP">238000.00</cbc:PayableAmount>',
+      '<cbc:PayableAmount currencyID="COP">-238000.00</cbc:PayableAmount>'
+    );
+    expect(() => parseColombiaSupplierXml(negativePayable)).toThrow();
+  });
+
+  it('ignora servicios sin inventario, resuelve solo unidades asignadas al producto y expone lotes, series y equivalencia', async () => {
+    server = await createServer({ dbPath: ':memory:', verbose: false });
+    const { db, caller } = await buildAdminCaller(server);
+
+    const provider = await caller.providers.create({
+      name: 'ACME & CIA',
+      taxId: '900888777-1',
+      taxIdTypeCode: '31',
+      isElectronicInvoicer: true,
+    });
+
+    const unitsList = await caller.units.list({ page: 1, perPage: 20 });
+    const baseUnit = unitsList.items[0]!;
+    const kgUnit = await caller.units.create({
+      name: 'Kilogramo Extra',
+      abbreviation: 'KGX',
+      standardCode: 'KGM',
+    });
+    const boxUnit = await caller.units.create({
+      name: 'Caja x12',
+      abbreviation: 'BX12',
+      standardCode: 'BX',
+    });
+
+    // Servicio sin control de inventario (tracksStock = false)
+    await caller.products.create({
+      name: 'Servicio de Transporte',
+      sku: 'SRV-1',
+      price: 50000,
+      cost: 40000,
+      tracksStock: false,
+    });
+
+    // Producto normal con unidad base distinta a KGM (no tiene kgUnit asignada)
+    const normalProduct = await caller.products.create({
+      name: 'Arroz Blanco',
+      sku: 'ARR-1',
+      price: 5000,
+      cost: 3000,
+    });
+
+    // Producto con lotes y unidad secundaria Caja x12 (equivalencia 12)
+    const lotProduct = await caller.products.create({
+      name: 'Leche UHT',
+      sku: 'LEC-1',
+      price: 4500,
+      cost: 3200,
+      tracksLots: true,
+    });
+    db.insert(unitXProduct)
+      .values({
+        id: 'uxp-lot-box-12',
+        productId: lotProduct.id,
+        unitId: boxUnit.id,
+        equivalence: 12,
+        price: 50000,
+        isBase: false,
+      })
+      .run();
+
+    const xml = buildSampleInvoiceXml({
+      supplierName: 'ACME &amp; CIA',
+      supplierNit: '900888777',
+      lines: [
+        {
+          id: 1,
+          desc: 'Servicio de Transporte',
+          sku: 'SRV-1',
+          qty: 1,
+          unitCode: 'EA',
+          lineExt: 40000,
+          ivaRate: 0,
+          ivaAmt: 0,
+        },
+        {
+          id: 2,
+          desc: 'Arroz Blanco',
+          sku: 'ARR-1',
+          qty: 5,
+          unitCode: 'KGM', // existe en tenant pero NO está asignada a normalProduct
+          lineExt: 15000,
+          ivaRate: 0,
+          ivaAmt: 0,
+        },
+        {
+          id: 3,
+          desc: 'Leche UHT',
+          sku: 'LEC-1',
+          qty: 2,
+          unitCode: 'BX',
+          lineExt: 72000,
+          ivaRate: 0,
+          ivaAmt: 0,
+        },
+      ],
+    });
+
+    const preview = await caller.purchases.parseSupplierXml({ xml });
+    expect(preview.matchedProvider?.id).toBe(provider.id);
+
+    // Línea 1: servicio no se asocia
+    expect(preview.lines[0]!.matchedProduct).toBeNull();
+
+    // Línea 2: producto normal cae a su unidad asignada (baseUnit), NO a kgUnit
+    expect(preview.lines[1]!.matchedProduct?.id).toBe(normalProduct.id);
+    expect(preview.lines[1]!.matchedUnit?.id).toBe(baseUnit.id);
+    expect(preview.lines[1]!.matchedUnit?.id).not.toBe(kgUnit.id);
+
+    // Línea 3: producto con lotes resuelve Caja x12 con equivalencia 12 y banderas de trazabilidad
+    expect(preview.lines[2]!.matchedProduct).toMatchObject({
+      id: lotProduct.id,
+      tracksLots: true,
+      tracksSerials: false,
+    });
+    expect(preview.lines[2]!.matchedUnit).toMatchObject({
+      id: boxUnit.id,
+      equivalence: 12,
+    });
+
+    // Confirmar que purchases.create acepta las líneas resueltas con totales exactos
+    const created = await caller.purchases.create({
+      providerId: provider.id,
+      supplierXml: xml,
+      items: [
+        {
+          productId: preview.lines[1]!.matchedProduct!.id,
+          unitId: preview.lines[1]!.matchedUnit!.id,
+          quantity: preview.lines[1]!.quantity,
+          costPerUnit: preview.lines[1]!.netUnitPrice,
+        },
+        {
+          productId: preview.lines[2]!.matchedProduct!.id,
+          unitId: preview.lines[2]!.matchedUnit!.id,
+          quantity: preview.lines[2]!.quantity,
+          costPerUnit: preview.lines[2]!.netUnitPrice,
+          lotReceipts: [{ lotNumber: 'LOT-XML-1', baseQuantity: 24 }],
+        },
+      ],
+    });
+    expect(created.total).toBe(87000);
   });
 });

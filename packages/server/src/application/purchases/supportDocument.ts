@@ -412,6 +412,7 @@ export async function emitSupportDocument(
       status: purchases.status,
       subtotal: purchases.subtotal,
       total: purchases.total,
+      supplierCufe: purchases.supplierCufe,
     })
     .from(purchases)
     .where(and(eq(purchases.id, input.purchaseId), eq(purchases.tenantId, ctx.tenantId)))
@@ -423,6 +424,26 @@ export async function emitSupportDocument(
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: 'Only completed purchases can emit a Support Document (DSE)',
+    });
+  }
+
+  const existingSupplierXmlPre = ctx.db
+    .select({ id: purchaseSupplierXmls.id })
+    .from(purchaseSupplierXmls)
+    .where(
+      and(
+        eq(purchaseSupplierXmls.tenantId, ctx.tenantId),
+        eq(purchaseSupplierXmls.purchaseId, input.purchaseId)
+      )
+    )
+    .get();
+  if (purchase.supplierCufe || existingSupplierXmlPre) {
+    throwServerError({
+      trpcCode: 'CONFLICT',
+      errorCode: 'PURCHASE_PROVIDER_IS_ELECTRONIC_INVOICER',
+      message:
+        'Purchase already has a received supplier electronic invoice (CUFE/XML) and cannot emit a Support Document (DSE)',
+      details: { purchaseId: input.purchaseId, supplierCufe: purchase.supplierCufe },
     });
   }
 
@@ -452,6 +473,7 @@ export async function emitSupportDocument(
           status: purchases.status,
           subtotal: purchases.subtotal,
           total: purchases.total,
+          supplierCufe: purchases.supplierCufe,
         })
         .from(purchases)
         .where(and(eq(purchases.id, input.purchaseId), eq(purchases.tenantId, ctx.tenantId)))
@@ -463,6 +485,26 @@ export async function emitSupportDocument(
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Only completed purchases can emit a Support Document (DSE)',
+        });
+      }
+
+      const existingSupplierXml = tx
+        .select({ id: purchaseSupplierXmls.id })
+        .from(purchaseSupplierXmls)
+        .where(
+          and(
+            eq(purchaseSupplierXmls.tenantId, ctx.tenantId),
+            eq(purchaseSupplierXmls.purchaseId, input.purchaseId)
+          )
+        )
+        .get();
+      if (current.supplierCufe || existingSupplierXml) {
+        throwServerError({
+          trpcCode: 'CONFLICT',
+          errorCode: 'PURCHASE_PROVIDER_IS_ELECTRONIC_INVOICER',
+          message:
+            'Purchase already has a received supplier electronic invoice (CUFE/XML) and cannot emit a Support Document (DSE)',
+          details: { purchaseId: input.purchaseId, supplierCufe: current.supplierCufe },
         });
       }
 
@@ -967,34 +1009,51 @@ export function parseSupplierXmlForTenant(db: DatabaseInstance, tenantId: string
       name: products.name,
       sku: products.sku,
       barcode: products.barcode,
+      tracksLots: products.tracksLots,
+      tracksSerials: products.tracksSerials,
     })
     .from(products)
-    .where(and(eq(products.tenantId, tenantId), eq(products.isActive, true)))
+    .where(
+      and(
+        eq(products.tenantId, tenantId),
+        eq(products.isActive, true),
+        eq(products.tracksStock, true)
+      )
+    )
     .all();
 
-  const productIds = tenantProducts.map(p => p.id);
-  const productBaseUnits = productIds.length
-    ? db
-        .select({
-          productId: unitXProduct.productId,
-          unitId: unitXProduct.unitId,
-        })
-        .from(unitXProduct)
-        .where(and(inArray(unitXProduct.productId, productIds), eq(unitXProduct.isBase, true)))
-        .all()
-    : [];
-  const defaultUnitByProductId = new Map(productBaseUnits.map(r => [r.productId, r.unitId]));
-
-  const tenantUnits = db
+  const productUnitRows = db
     .select({
-      id: units.id,
-      name: units.name,
-      abbreviation: units.abbreviation,
-      standardCode: units.standardCode,
+      productId: unitXProduct.productId,
+      unitId: units.id,
+      unitName: units.name,
+      unitAbbreviation: units.abbreviation,
+      unitStandardCode: units.standardCode,
+      equivalence: unitXProduct.equivalence,
+      isBase: unitXProduct.isBase,
     })
-    .from(units)
-    .where(and(eq(units.tenantId, tenantId), eq(units.isActive, true)))
+    .from(unitXProduct)
+    .innerJoin(
+      products,
+      and(
+        eq(unitXProduct.productId, products.id),
+        eq(products.tenantId, tenantId),
+        eq(products.isActive, true),
+        eq(products.tracksStock, true)
+      )
+    )
+    .innerJoin(
+      units,
+      and(eq(unitXProduct.unitId, units.id), eq(units.tenantId, tenantId), eq(units.isActive, true))
+    )
     .all();
+
+  const unitsByProductId = new Map<string, (typeof productUnitRows)[number][]>();
+  for (const row of productUnitRows) {
+    const list = unitsByProductId.get(row.productId);
+    if (list) list.push(row);
+    else unitsByProductId.set(row.productId, [row]);
+  }
 
   const bySku = new Map<string, (typeof tenantProducts)[number]>();
   const byName = new Map<string, (typeof tenantProducts)[number]>();
@@ -1002,12 +1061,6 @@ export function parseSupplierXmlForTenant(db: DatabaseInstance, tenantId: string
     if (p.sku) bySku.set(p.sku.trim().toLowerCase(), p);
     if (p.barcode) bySku.set(p.barcode.trim().toLowerCase(), p);
     byName.set(p.name.trim().toLowerCase(), p);
-  }
-
-  const unitByCode = new Map<string, (typeof tenantUnits)[number]>();
-  for (const u of tenantUnits) {
-    if (u.standardCode) unitByCode.set(u.standardCode.trim().toUpperCase(), u);
-    unitByCode.set(u.abbreviation.trim().toUpperCase(), u);
   }
 
   return {
@@ -1037,23 +1090,37 @@ export function parseSupplierXmlForTenant(db: DatabaseInstance, tenantId: string
         (line.sku ? bySku.get(line.sku.trim().toLowerCase()) : undefined) ??
         byName.get(line.description.trim().toLowerCase()) ??
         null;
-      const matchedProductDefaultUnitId = matchedProduct
-        ? defaultUnitByProductId.get(matchedProduct.id)
-        : undefined;
+      const assignedUnits = matchedProduct ? (unitsByProductId.get(matchedProduct.id) ?? []) : [];
+      const normalizedUnitCode = line.unitCode ? line.unitCode.trim().toUpperCase() : null;
       const matchedUnit =
-        (line.unitCode ? unitByCode.get(line.unitCode.trim().toUpperCase()) : undefined) ??
-        (matchedProductDefaultUnitId
-          ? tenantUnits.find(u => u.id === matchedProductDefaultUnitId)
+        (normalizedUnitCode
+          ? assignedUnits.find(
+              u =>
+                u.unitStandardCode?.trim().toUpperCase() === normalizedUnitCode ||
+                u.unitAbbreviation.trim().toUpperCase() === normalizedUnitCode
+            )
           : undefined) ??
-        tenantUnits[0] ??
+        assignedUnits.find(u => u.isBase) ??
+        assignedUnits[0] ??
         null;
       return {
         ...line,
         matchedProduct: matchedProduct
-          ? { id: matchedProduct.id, name: matchedProduct.name, sku: matchedProduct.sku }
+          ? {
+              id: matchedProduct.id,
+              name: matchedProduct.name,
+              sku: matchedProduct.sku,
+              tracksLots: matchedProduct.tracksLots,
+              tracksSerials: matchedProduct.tracksSerials,
+            }
           : null,
         matchedUnit: matchedUnit
-          ? { id: matchedUnit.id, name: matchedUnit.name, abbreviation: matchedUnit.abbreviation }
+          ? {
+              id: matchedUnit.unitId,
+              name: matchedUnit.unitName,
+              abbreviation: matchedUnit.unitAbbreviation,
+              equivalence: matchedUnit.equivalence,
+            }
           : null,
       };
     }),

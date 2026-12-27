@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createServer, type PuntovivoServer } from '../index.js';
 import { getDatabase } from '../db/index.js';
@@ -17,10 +17,12 @@ import { appRouter } from '../trpc/router.js';
 import type { Context } from '../trpc/context.js';
 import { registerDevice } from '../services/devices/devicesService.js';
 import { materializeNextFiscalEmissionIntent } from '../services/fiscal/orchestrator.js';
+import { computeMorningRecap } from '../services/operations/morning.js';
 import {
   computeComprehensiveDayCloseReport,
   fiscalDocumentsInWindow,
 } from '../services/reports/comprehensive-day-close.js';
+import { signDayClose } from '../services/reports/day-close-signoff.js';
 import { makeEnvelopeHeadersProxy } from './utils/criticalCommandFixture.js';
 
 describe('Ciclo de vida DSE / NADS en compras, aislamiento y reportes', () => {
@@ -506,5 +508,278 @@ describe('Ciclo de vida DSE / NADS en compras, aislamiento y reportes', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     const site2Intents = await site2Caller.reports.fiscal.listIntents({});
     expect(site2Intents.items.some(i => i.purchaseId === pPartial.id)).toBe(false);
+  });
+
+  it('excluye NADS de compra anulada del cierre de caja diario y del resumen matutino', async () => {
+    server = await createServer({ dbPath: ':memory:', verbose: false });
+    const { db, ctx, caller, tenantId, provider, unitId, product } =
+      await setupCoTenantWithDseRange(server);
+
+    const purchase = await caller.purchases.create({
+      providerId: provider.id,
+      items: [{ productId: product.id, unitId, quantity: 2, costPerUnit: 25000 }],
+    });
+    await caller.purchases.emitSupportDocument({ purchaseId: purchase.id });
+    await materializeNextFiscalEmissionIntent({
+      db,
+      tenantId,
+      log: { warn: () => {}, debug: () => {} },
+    });
+
+    const dseRow = db
+      .select()
+      .from(fiscalDocuments)
+      .where(and(eq(fiscalDocuments.purchaseId, purchase.id), eq(fiscalDocuments.kind, 'DSE')))
+      .get()!;
+    db.update(fiscalDocuments)
+      .set({ status: 'accepted' })
+      .where(eq(fiscalDocuments.id, dseRow.id))
+      .run();
+
+    const bogotaDay = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Bogota',
+    }).format(new Date(dseRow.emittedAt));
+
+    // Sellar el cierre del día antes de anular la compra
+    await signDayClose(db, {
+      tenantId,
+      date: bogotaDay,
+      actorId: ctx.user!.id,
+      operationId: 'op-sign-dse-nads-void',
+    });
+
+    // Anular compra -> genera NADS con source='void' y purchaseId != null
+    await caller.purchases.void({ id: purchase.id, reason: 'Anulación de prueba' });
+    await materializeNextFiscalEmissionIntent({
+      db,
+      tenantId,
+      log: { warn: () => {}, debug: () => {} },
+    });
+
+    const nadsRow = db
+      .select()
+      .from(fiscalDocuments)
+      .where(and(eq(fiscalDocuments.purchaseId, purchase.id), eq(fiscalDocuments.kind, 'NADS')))
+      .get()!;
+    expect(nadsRow).toBeDefined();
+    expect(nadsRow.source).toBe('void');
+    db.update(fiscalDocuments)
+      .set({ status: 'accepted' })
+      .where(eq(fiscalDocuments.id, nadsRow.id))
+      .run();
+
+    const dayClose = await computeComprehensiveDayCloseReport(db, { tenantId, date: bogotaDay });
+    expect(dayClose.fiscal.total).toBe(0);
+    expect(dayClose.fiscal.totalAmount).toBe(0);
+
+    // Mañana del día siguiente en Bogotá (07:00 -05:00 = 12:00Z del día siguiente)
+    const nextDay = new Date(`${bogotaDay}T12:00:00.000Z`);
+    nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+    const recap = await computeMorningRecap(db, tenantId, nextDay);
+    expect(recap.fiscal?.accepted).toBe(0);
+    expect(recap.fiscal?.inProgress).toBe(0);
+  });
+
+  it('rechaza emitir DSE en una compra que ya tiene XML o CUFE de proveedor aunque isElectronicInvoicer sea nulo', async () => {
+    server = await createServer({ dbPath: ':memory:', verbose: false });
+    const { caller, city, unitId, product } = await setupCoTenantWithDseRange(server);
+
+    const unsetProvider = await caller.providers.create({
+      name: 'Proveedor Sin Bandera Facturador',
+      taxId: '900555666-1',
+      taxIdTypeCode: '31',
+      isElectronicInvoicer: null,
+      address: 'Calle 10 # 5-20',
+      postalCode: '110111',
+      cityId: city!.id,
+    });
+
+    const cufe = 'c3'.repeat(48);
+    const supplierXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+  xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+  xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+  <cbc:ID>FE-8801</cbc:ID>
+  <cbc:UUID schemeName="CUFE-SHA384">${cufe}</cbc:UUID>
+  <cbc:IssueDate>2026-11-26</cbc:IssueDate>
+  <cbc:DocumentCurrencyCode>COP</cbc:DocumentCurrencyCode>
+  <cac:AccountingSupplierParty><cac:Party><cac:PartyTaxScheme>
+    <cbc:RegistrationName>Proveedor Sin Bandera Facturador</cbc:RegistrationName>
+    <cbc:CompanyID schemeID="1" schemeName="31">900555666</cbc:CompanyID>
+  </cac:PartyTaxScheme></cac:Party></cac:AccountingSupplierParty>
+  <cac:AccountingCustomerParty><cac:Party><cac:PartyTaxScheme>
+    <cbc:RegistrationName>Mi Tienda</cbc:RegistrationName>
+    <cbc:CompanyID schemeID="3" schemeName="31">900373115</cbc:CompanyID>
+  </cac:PartyTaxScheme></cac:Party></cac:AccountingCustomerParty>
+  <cac:TaxTotal><cbc:TaxAmount currencyID="COP">0.00</cbc:TaxAmount></cac:TaxTotal>
+  <cac:LegalMonetaryTotal>
+    <cbc:LineExtensionAmount currencyID="COP">15000.00</cbc:LineExtensionAmount>
+    <cbc:PayableAmount currencyID="COP">15000.00</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:InvoiceLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="EA">1</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="COP">15000.00</cbc:LineExtensionAmount>
+    <cac:Item><cbc:Description>Café en grano</cbc:Description></cac:Item>
+  </cac:InvoiceLine>
+</Invoice>`;
+
+    const purchase = await caller.purchases.create({
+      providerId: unsetProvider.id,
+      supplierXml,
+      items: [{ productId: product.id, unitId, quantity: 1, costPerUnit: 15000 }],
+    });
+
+    await expect(
+      caller.purchases.emitSupportDocument({ purchaseId: purchase.id })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+  });
+
+  it('materializa un intento NADS más antiguo tras auto-aprovisionar el rango con un NADS posterior', async () => {
+    server = await createServer({ dbPath: ':memory:', verbose: false });
+    const { db, caller, tenantId, provider, unitId, product } =
+      await setupCoTenantWithDseRange(server);
+
+    // Compra A y Compra B con DSE materializados
+    const pA = await caller.purchases.create({
+      providerId: provider.id,
+      items: [{ productId: product.id, unitId, quantity: 2, costPerUnit: 15000 }],
+    });
+    const pB = await caller.purchases.create({
+      providerId: provider.id,
+      items: [{ productId: product.id, unitId, quantity: 2, costPerUnit: 15000 }],
+    });
+    await caller.purchases.emitSupportDocument({ purchaseId: pA.id });
+    await caller.purchases.emitSupportDocument({ purchaseId: pB.id });
+    await materializeNextFiscalEmissionIntent({
+      db,
+      tenantId,
+      log: { warn: () => {}, debug: () => {} },
+    });
+    await materializeNextFiscalEmissionIntent({
+      db,
+      tenantId,
+      log: { warn: () => {}, debug: () => {} },
+    });
+
+    const dseA = db
+      .select()
+      .from(fiscalDocuments)
+      .where(and(eq(fiscalDocuments.purchaseId, pA.id), eq(fiscalDocuments.kind, 'DSE')))
+      .get()!;
+    const dseB = db
+      .select()
+      .from(fiscalDocuments)
+      .where(and(eq(fiscalDocuments.purchaseId, pB.id), eq(fiscalDocuments.kind, 'DSE')))
+      .get()!;
+
+    // DSE B aceptado; DSE A aún pendiente de CUDS y su outbox pausado para evitar auto-aceptación
+    db.update(fiscalDocuments)
+      .set({ status: 'pending', cufe: `pending-${dseA.id}` })
+      .where(eq(fiscalDocuments.id, dseA.id))
+      .run();
+    db.update(fiscalOutbox)
+      .set({ nextRetryAt: '2099-01-01T00:00:00.000Z' })
+      .where(eq(fiscalOutbox.fiscalDocumentId, dseA.id))
+      .run();
+    db.update(fiscalDocuments)
+      .set({ status: 'accepted', cufe: 'e5'.repeat(48) })
+      .where(eq(fiscalDocuments.id, dseB.id))
+      .run();
+
+    // Encolar NADS A con fecha D (2026-11-20) y NADS B con fecha D+2 (2026-11-22)
+    await caller.purchases.void({ id: pA.id, reason: 'Anulación A' });
+
+    const nadsIntentA = db
+      .select()
+      .from(fiscalEmissionIntents)
+      .where(
+        and(eq(fiscalEmissionIntents.purchaseId, pA.id), eq(fiscalEmissionIntents.kind, 'NADS'))
+      )
+      .get()!;
+    const dayD = '2026-11-20T15:00:00.000Z';
+    const dayDPlus2 = '2026-11-22T15:00:00.000Z';
+    db.update(fiscalEmissionIntents)
+      .set({
+        status: 'queued',
+        nextRetryAt: new Date(0).toISOString(),
+        payload: { ...(nadsIntentA.payload as Record<string, unknown>), requestedAt: dayD },
+      })
+      .where(eq(fiscalEmissionIntents.id, nadsIntentA.id))
+      .run();
+
+    // NADS A aún no puede materializarse porque DSE A aún no tiene CUDS
+    await materializeNextFiscalEmissionIntent({
+      db,
+      tenantId,
+      log: { warn: () => {}, debug: () => {} },
+    });
+    const pendingIntentA = db
+      .select()
+      .from(fiscalEmissionIntents)
+      .where(eq(fiscalEmissionIntents.id, nadsIntentA.id))
+      .get()!;
+    expect(pendingIntentA.status).not.toBe('materialized');
+
+    // Ahora se anula B (fecha D+2) y su NADS B auto-aprovisiona el rango NADS
+    await caller.purchases.void({ id: pB.id, reason: 'Anulación B' });
+    const nadsIntentB = db
+      .select()
+      .from(fiscalEmissionIntents)
+      .where(
+        and(eq(fiscalEmissionIntents.purchaseId, pB.id), eq(fiscalEmissionIntents.kind, 'NADS'))
+      )
+      .get()!;
+    if (nadsIntentB.status !== 'materialized') {
+      db.update(fiscalEmissionIntents)
+        .set({
+          payload: { ...(nadsIntentB.payload as Record<string, unknown>), requestedAt: dayDPlus2 },
+        })
+        .where(eq(fiscalEmissionIntents.id, nadsIntentB.id))
+        .run();
+      await materializeNextFiscalEmissionIntent({
+        db,
+        tenantId,
+        log: { warn: () => {}, debug: () => {} },
+      });
+    }
+
+    const nadsDocB = db
+      .select()
+      .from(fiscalDocuments)
+      .where(and(eq(fiscalDocuments.purchaseId, pB.id), eq(fiscalDocuments.kind, 'NADS')))
+      .get();
+    expect(nadsDocB).toBeDefined();
+
+    // Ahora DSE A es aceptado con CUDS real y NADS A (con fecha anterior D) vuelve a ser elegible
+    db.update(fiscalDocuments)
+      .set({ status: 'accepted', cufe: 'd4'.repeat(48) })
+      .where(eq(fiscalDocuments.id, dseA.id))
+      .run();
+    db.update(fiscalEmissionIntents)
+      .set({ status: 'queued', nextRetryAt: new Date(0).toISOString() })
+      .where(eq(fiscalEmissionIntents.id, nadsIntentA.id))
+      .run();
+
+    await materializeNextFiscalEmissionIntent({
+      db,
+      tenantId,
+      log: { warn: () => {}, debug: () => {} },
+    });
+
+    const updatedIntentA = db
+      .select()
+      .from(fiscalEmissionIntents)
+      .where(eq(fiscalEmissionIntents.id, nadsIntentA.id))
+      .get()!;
+    expect(updatedIntentA.status).toBe('materialized');
+    const nadsDocA = db
+      .select()
+      .from(fiscalDocuments)
+      .where(and(eq(fiscalDocuments.purchaseId, pA.id), eq(fiscalDocuments.kind, 'NADS')))
+      .get();
+    expect(nadsDocA).toBeDefined();
   });
 });

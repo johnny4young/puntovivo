@@ -222,10 +222,12 @@ function autoProvisionNadsRange(
     };
   }
 
-  const startDay = colombianDay(lookup.at) ?? colombianDay(now) ?? now.slice(0, 10);
-  const endDay = `${Number(startDay.slice(0, 4)) + 10}${startDay.slice(4)}`;
-  const validFrom = toColombianDayBoundary(startDay, 'start') ?? `${startDay}T00:00:00-05:00`;
+  // Backdate internal NADS validFrom so older pending NADS intents are never blocked.
+  const refDay = colombianDay(lookup.at) ?? colombianDay(now) ?? now.slice(0, 10);
+  const endDay = `${Number(refDay.slice(0, 4)) + 10}${refDay.slice(4)}`;
+  const validFrom = toColombianDayBoundary('2000-01-01', 'start') ?? '2000-01-01T00:00:00-05:00';
   const validUntil = toColombianDayBoundary(endDay, 'end') ?? `${endDay}T23:59:59-05:00`;
+  const resolutionDate = toColombianDayBoundary(refDay, 'start') ?? validFrom;
   const siteShort =
     lookup.siteId
       .replace(/[^A-Za-z0-9]/g, '')
@@ -238,7 +240,7 @@ function autoProvisionNadsRange(
     siteId: lookup.siteId,
     kind: 'NADS',
     resolutionNumber: `NADS-INTERNAL-${siteShort}`,
-    resolutionDate: validFrom,
+    resolutionDate,
     prefix: chosenPrefix,
     fromNumber: NADS_RANGE_FROM,
     toNumber: NADS_RANGE_TO,

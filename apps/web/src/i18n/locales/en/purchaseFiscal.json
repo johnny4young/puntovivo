@@ -29,6 +29,14 @@
     "invoicerNo": "Non-obligated supplier (requires DSE)",
     "taxIdTypeCode": "DIAN document type",
     "taxIdTypeSelect": "Select type",
+    "taxIdTypes": {
+      "31": "31 — NIT",
+      "13": "13 — CC",
+      "22": "22 — CE",
+      "41": "41 — Passport",
+      "42": "42 — Foreign document",
+      "50": "50 — Foreign country tax ID"
+    },
     "taxIdCheckDigit": "Check digit (DV)",
     "personType": "Person type",
     "personTypeUnset": "Not set",
@@ -111,6 +119,7 @@
     "unmatched": "Unmatched",
     "attachedBanner": "Supplier XML attached ({{invoice}}) — CUFE will be verified on save.",
     "clearAttached": "Remove XML",
-    "parseError": "Could not parse supplier XML"
+    "parseError": "Could not parse supplier XML",
+    "fileTooLarge": "The XML file exceeds the 2 MiB size limit. Select a smaller file."
   }
 }

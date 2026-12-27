@@ -8,6 +8,41 @@ export const SUPPLIER_XML_MAX_LINES = 500;
 
 const FORBIDDEN_DTD_PATTERN = /<!\s*(?:DOCTYPE|ENTITY)\b/i;
 const CUFE_PATTERN = /^[0-9a-f]{96}$/i;
+const XML_ENTITY_PATTERN = /&(amp|lt|gt|quot|apos|#(\d+)|#x([0-9a-fA-F]+));/g;
+const NAMED_XML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+function isValidXmlCodePoint(cp: number): boolean {
+  return (
+    cp === 0x9 ||
+    cp === 0xa ||
+    cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
+/** Single-pass decoder for standard XML 1.0 built-in entities and numeric character refs. */
+function decodeStandardXmlEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(XML_ENTITY_PATTERN, (match, name: string, dec?: string, hex?: string) => {
+    if (dec !== undefined) {
+      const codePoint = Number.parseInt(dec, 10);
+      return isValidXmlCodePoint(codePoint) ? String.fromCodePoint(codePoint) : match;
+    }
+    if (hex !== undefined) {
+      const codePoint = Number.parseInt(hex, 16);
+      return isValidXmlCodePoint(codePoint) ? String.fromCodePoint(codePoint) : match;
+    }
+    return NAMED_XML_ENTITIES[name] ?? match;
+  });
+}
 
 const REPEATABLE_TAGS = new Set([
   'InvoiceLine',
@@ -100,7 +135,7 @@ function asArray<T>(value: unknown): T[] {
   return value === undefined || value === null ? [] : [value as T];
 }
 
-function readText(value: unknown): string {
+function readRawText(value: unknown): string {
   if (typeof value === 'string') return value.trim();
   if (typeof value === 'number') return String(value);
   const rec = asRecord(value);
@@ -108,17 +143,32 @@ function readText(value: unknown): string {
   return '';
 }
 
+function readText(value: unknown): string {
+  return decodeStandardXmlEntities(readRawText(value));
+}
+
 function readAttr(value: unknown, attr: string): string | null {
   const rec = asRecord(value);
   const raw = rec?.[`@_${attr}`];
-  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  return typeof raw === 'string' && raw.trim() ? decodeStandardXmlEntities(raw.trim()) : null;
 }
 
 function readNumber(value: unknown): number {
-  const text = readText(value);
+  const text = readRawText(value);
   if (!text) return 0;
   const parsed = Number(text);
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function assertNonNegativeAmount(amount: number, field: string, details?: Record<string, unknown>) {
+  if (amount < 0) {
+    invalidXml(`Supplier Invoice XML contains a negative monetary amount in ${field}`, {
+      field,
+      amount,
+      ...details,
+    });
+  }
+  return amount === 0 ? 0 : amount;
 }
 
 function extractEmbeddedInvoiceXml(attachedDoc: Record<string, unknown>): string {
@@ -126,9 +176,14 @@ function extractEmbeddedInvoiceXml(attachedDoc: Record<string, unknown>): string
   for (const attachment of attachments) {
     const extRefs = asArray<Record<string, unknown>>(attachment?.ExternalReference);
     for (const ref of extRefs) {
-      const description = readText(ref?.Description);
-      if (description && /<(?:\w+:)?Invoice\b/i.test(description)) {
-        return description;
+      const rawDescription = readRawText(ref?.Description);
+      if (!rawDescription) continue;
+      if (/<(?:\w+:)?Invoice\b/i.test(rawDescription)) {
+        return rawDescription;
+      }
+      const decodedDescription = decodeStandardXmlEntities(rawDescription);
+      if (/<(?:\w+:)?Invoice\b/i.test(decodedDescription)) {
+        return decodedDescription;
       }
     }
   }
@@ -214,14 +269,25 @@ export function parseColombiaSupplierXml(rawXml: string): ParsedSupplierXmlInvoi
   const acquirerNit = acquirerRaw.taxId ? acquirerRaw.taxId.replace(/\D/g, '') || null : null;
 
   const monetary = asRecord(invoiceNode.LegalMonetaryTotal);
-  const subtotal = roundMoney(
-    readNumber(monetary?.LineExtensionAmount ?? monetary?.TaxExclusiveAmount)
+  const subtotal = assertNonNegativeAmount(
+    roundMoney(readNumber(monetary?.LineExtensionAmount ?? monetary?.TaxExclusiveAmount)),
+    'LegalMonetaryTotal.LineExtensionAmount'
   );
   const headerTaxTotals = asArray<Record<string, unknown>>(invoiceNode.TaxTotal);
-  const taxAmount = roundMoney(
-    headerTaxTotals.reduce((sum, block) => sum + readNumber(block?.TaxAmount), 0)
+  const taxAmount = assertNonNegativeAmount(
+    roundMoney(
+      headerTaxTotals.reduce(
+        (sum, block) =>
+          sum + assertNonNegativeAmount(readNumber(block?.TaxAmount), 'TaxTotal.TaxAmount'),
+        0
+      )
+    ),
+    'TaxTotal.TaxAmount'
   );
-  const total = roundMoney(readNumber(monetary?.PayableAmount));
+  const total = assertNonNegativeAmount(
+    roundMoney(readNumber(monetary?.PayableAmount)),
+    'LegalMonetaryTotal.PayableAmount'
+  );
 
   const rawLines = asArray<Record<string, unknown>>(invoiceNode.InvoiceLine);
   if (rawLines.length === 0) {
@@ -239,16 +305,39 @@ export function parseColombiaSupplierXml(rawXml: string): ParsedSupplierXmlInvoi
     if (!(quantity > 0)) {
       invalidXml(`InvoiceLine ${idx + 1} has a non-positive quantity`, { lineNumber: idx + 1 });
     }
-    const lineExtensionAmount = roundMoney(readNumber(line.LineExtensionAmount));
+    const lineExtensionAmount = assertNonNegativeAmount(
+      roundMoney(readNumber(line.LineExtensionAmount)),
+      'InvoiceLine.LineExtensionAmount',
+      { lineNumber: idx + 1 }
+    );
     const lineTaxes = asArray<Record<string, unknown>>(line.TaxTotal);
-    const lineTaxAmount = roundMoney(
-      lineTaxes.reduce((sum, block) => sum + readNumber(block?.TaxAmount), 0)
+    const lineTaxAmount = assertNonNegativeAmount(
+      roundMoney(
+        lineTaxes.reduce(
+          (sum, block) =>
+            sum +
+            assertNonNegativeAmount(
+              readNumber(block?.TaxAmount),
+              'InvoiceLine.TaxTotal.TaxAmount',
+              {
+                lineNumber: idx + 1,
+              }
+            ),
+          0
+        )
+      ),
+      'InvoiceLine.TaxTotal.TaxAmount',
+      { lineNumber: idx + 1 }
     );
     let taxRate = 0;
     for (const taxBlock of lineTaxes) {
       const subtotals = asArray<Record<string, unknown>>(taxBlock?.TaxSubtotal);
       const firstCat = asRecord(subtotals[0]?.TaxCategory);
-      const pct = readNumber(firstCat?.Percent);
+      const pct = assertNonNegativeAmount(
+        readNumber(firstCat?.Percent),
+        'InvoiceLine.TaxCategory.Percent',
+        { lineNumber: idx + 1 }
+      );
       if (pct > 0) {
         taxRate = roundMoney(pct);
         break;

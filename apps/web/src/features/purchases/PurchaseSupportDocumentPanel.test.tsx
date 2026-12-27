@@ -1,8 +1,15 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { screen } from '@testing-library/react';
 import { render } from '@/test/utils';
 import { PurchaseSupportDocumentPanel } from './PurchaseSupportDocumentPanel';
 import type { Purchase } from '@/types';
+
+const { mockStatusState } = vi.hoisted(() => ({
+  mockStatusState: {
+    dseStatus: 'accepted' as 'accepted' | 'sent' | 'pending' | 'rejected',
+    nadsStatus: 'accepted' as 'accepted' | 'sent' | 'pending' | 'rejected',
+  },
+}));
 
 vi.mock('@/lib/trpc', () => ({
   trpc: {
@@ -32,7 +39,7 @@ vi.mock('@/lib/trpc', () => ({
               kind: 'DSE',
               documentNumber: 'DSE16',
               cufe: 'a'.repeat(96),
-              status: 'accepted',
+              status: mockStatusState.dseStatus,
               subtotal: 250000,
               taxAmount: 0,
               totalAmount: 250000,
@@ -50,7 +57,7 @@ vi.mock('@/lib/trpc', () => ({
                 kind: 'NADS',
                 documentNumber: 'NA1',
                 cufe: 'b'.repeat(96),
-                status: 'accepted',
+                status: mockStatusState.nadsStatus,
                 originalCufe: 'a'.repeat(96),
                 subtotal: 50000,
                 taxAmount: 0,
@@ -117,6 +124,11 @@ const samplePurchase: Purchase = {
 };
 
 describe('PurchaseSupportDocumentPanel', () => {
+  beforeEach(() => {
+    mockStatusState.dseStatus = 'accepted';
+    mockStatusState.nadsStatus = 'accepted';
+  });
+
   it('muestra el número DSE, CUDS, botón Ver XML y las notas de ajuste NADS', () => {
     render(<PurchaseSupportDocumentPanel purchase={samplePurchase} />);
     expect(screen.getByTestId('purchase-support-document-panel')).toBeInTheDocument();
@@ -124,5 +136,13 @@ describe('PurchaseSupportDocumentPanel', () => {
     expect(screen.getByText('a'.repeat(96))).toBeInTheDocument();
     expect(screen.getByTestId('view-dse-xml-button')).toBeInTheDocument();
     expect(screen.getByText('NA1')).toBeInTheDocument();
+    expect(screen.queryByTestId('refresh-dse-status-button')).not.toBeInTheDocument();
+  });
+
+  it('muestra el botón de actualizar estado DIAN cuando el DSE está aceptado pero una NADS sigue en tránsito', () => {
+    mockStatusState.dseStatus = 'accepted';
+    mockStatusState.nadsStatus = 'sent';
+    render(<PurchaseSupportDocumentPanel purchase={samplePurchase} />);
+    expect(screen.getByTestId('refresh-dse-status-button')).toBeInTheDocument();
   });
 });

@@ -195,4 +195,21 @@ describe('ProviderFormModal', () => {
     expect(await screen.findByText('Invalid email address')).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
+
+  it('traduce las opciones de tipo de documento DIAN al idioma activo', async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    const disclosure = await screen.findByRole('button', { name: /Tax, location, and status/ });
+    await user.click(disclosure);
+
+    const taxIdTypeSelect = screen.getByLabelText('DIAN document type');
+    const optionTexts = Array.from(taxIdTypeSelect.querySelectorAll('option')).map(
+      opt => opt.textContent
+    );
+    expect(optionTexts).toContain('41 — Passport');
+    expect(optionTexts).toContain('42 — Foreign document');
+    expect(optionTexts).toContain('50 — Foreign country tax ID');
+    expect(optionTexts.join(' ')).not.toContain('Pasaporte');
+  });
 });

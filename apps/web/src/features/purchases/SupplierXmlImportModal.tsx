@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { FileCode2, Upload, AlertTriangle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { inferRouterOutputs } from '@trpc/server';
@@ -8,6 +8,8 @@ import { Badge, Button } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { formatCurrency } from '@/lib/utils';
+
+export const MAX_SUPPLIER_XML_BYTES = 2 * 1024 * 1024;
 
 type ParsedXmlOutput = inferRouterOutputs<AppRouter>['purchases']['parseSupplierXml'];
 
@@ -27,29 +29,78 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
   const [rawXml, setRawXml] = useState('');
   const [parsed, setParsed] = useState<ParsedXmlOutput | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const generationRef = useRef(0);
+  const inFlightRef = useRef<{ generation: number; xml: string } | null>(null);
+
+  const invalidateInFlight = () => {
+    generationRef.current += 1;
+    inFlightRef.current = null;
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      invalidateInFlight();
+    }
+  }, [isOpen]);
 
   const parseMutation = trpc.purchases.parseSupplierXml.useMutation({
-    onSuccess: data => {
+    onSuccess: (data, variables) => {
+      const inFlight = inFlightRef.current;
+      if (
+        !inFlight ||
+        inFlight.generation !== generationRef.current ||
+        (variables?.xml !== undefined && variables.xml !== inFlight.xml)
+      ) {
+        return;
+      }
+      inFlightRef.current = null;
       setParsed(data);
       setErrorMsg(null);
     },
-    onError: error => {
+    onError: (error, variables) => {
+      const inFlight = inFlightRef.current;
+      if (
+        !inFlight ||
+        inFlight.generation !== generationRef.current ||
+        (variables?.xml !== undefined && variables.xml !== inFlight.xml)
+      ) {
+        return;
+      }
+      inFlightRef.current = null;
       setParsed(null);
       setErrorMsg(translateServerError(error, t, t('purchaseFiscal:xmlImport.parseError')));
     },
   });
 
+  const triggerParse = (xml: string) => {
+    generationRef.current += 1;
+    inFlightRef.current = { generation: generationRef.current, xml };
+    parseMutation.mutate({ xml });
+  };
+
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = '';
     if (!file) return;
+
+    invalidateInFlight();
+    setParsed(null);
+
+    if (file.size > MAX_SUPPLIER_XML_BYTES) {
+      setErrorMsg(t('purchaseFiscal:xmlImport.fileTooLarge'));
+      return;
+    }
+
+    const readGeneration = generationRef.current;
     const reader = new FileReader();
     reader.onload = () => {
+      if (generationRef.current !== readGeneration) return;
       const content = typeof reader.result === 'string' ? reader.result : '';
       setRawXml(content);
       setParsed(null);
       setErrorMsg(null);
       if (content.trim()) {
-        parseMutation.mutate({ xml: content });
+        triggerParse(content);
       }
     };
     reader.readAsText(file);
@@ -58,10 +109,11 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
   const handleParse = () => {
     if (!rawXml.trim()) return;
     setErrorMsg(null);
-    parseMutation.mutate({ xml: rawXml });
+    triggerParse(rawXml);
   };
 
   const handleClose = () => {
+    invalidateInFlight();
     setRawXml('');
     setParsed(null);
     setErrorMsg(null);
@@ -140,6 +192,7 @@ export function SupplierXmlImportModal({ isOpen, onClose, onApply }: SupplierXml
             placeholder={t('purchaseFiscal:xmlImport.pastePlaceholder')}
             value={rawXml}
             onChange={event => {
+              invalidateInFlight();
               setRawXml(event.target.value);
               setParsed(null);
             }}

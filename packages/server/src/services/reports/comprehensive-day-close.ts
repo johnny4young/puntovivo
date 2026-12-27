@@ -6,7 +6,7 @@
  * manager/admin procedure. Every query carries tenant scope explicitly.
  */
 
-import { and, asc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { DatabaseInstance } from '../../db/index.js';
 import {
   auditLogs,
@@ -684,7 +684,8 @@ export function salesFiscalDocumentsInWindow(
 ) {
   return and(
     fiscalDocumentsInWindow(tenantId, startIso, endExclusiveIso),
-    inArray(fiscalDocuments.source, ['sale', 'void', 'return'])
+    inArray(fiscalDocuments.source, ['sale', 'void', 'return']),
+    isNull(fiscalDocuments.purchaseId)
   );
 }
 

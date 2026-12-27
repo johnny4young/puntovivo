@@ -129,3 +129,74 @@ export function getPurchaseCartSummary(items: PurchaseCartItem[]): PurchaseCartS
     }
   );
 }
+
+export interface SupplierXmlCartLineInput {
+  lineNumber: number;
+  quantity: number;
+  netUnitPrice: number;
+  matchedProduct: {
+    id: string;
+    name: string;
+    sku: string | null;
+    tracksLots: boolean;
+    tracksSerials: boolean;
+  } | null;
+  matchedUnit: {
+    id: string;
+    name: string;
+    abbreviation: string;
+    equivalence: number;
+  } | null;
+}
+
+/**
+ * Convert parsed supplier XML lines into purchase cart items.
+ * Merges duplicate product+unit lines only when their net unit cost matches;
+ * different prices stay on separate lines so line totals remain exact.
+ */
+export function buildPurchaseCartItemsFromSupplierXml(
+  lines: readonly SupplierXmlCartLineInput[]
+): PurchaseCartItem[] {
+  const result: PurchaseCartItem[] = [];
+  const indexByProductUnitPrice = new Map<string, number>();
+  const keyCounts = new Map<string, number>();
+
+  for (const line of lines) {
+    if (!line.matchedProduct || !line.matchedUnit) continue;
+    const baseKey = getPurchaseCartKey(line.matchedProduct.id, line.matchedUnit.id);
+    const priceKey = `${baseKey}:${line.netUnitPrice}`;
+    const existingIndex = indexByProductUnitPrice.get(priceKey);
+
+    if (existingIndex !== undefined) {
+      const existing = result[existingIndex]!;
+      result[existingIndex] = {
+        ...existing,
+        quantity: existing.quantity + line.quantity,
+      };
+      continue;
+    }
+
+    const occurrence = keyCounts.get(baseKey) ?? 0;
+    keyCounts.set(baseKey, occurrence + 1);
+    const key = occurrence === 0 ? baseKey : `${baseKey}#${occurrence + 1}`;
+
+    indexByProductUnitPrice.set(priceKey, result.length);
+    result.push({
+      key,
+      productId: line.matchedProduct.id,
+      productName: line.matchedProduct.name,
+      productSku: line.matchedProduct.sku ?? '',
+      unitId: line.matchedUnit.id,
+      unitName: line.matchedUnit.abbreviation || line.matchedUnit.name,
+      unitEquivalence: line.matchedUnit.equivalence,
+      quantity: line.quantity,
+      costPerUnit: line.netUnitPrice,
+      currentStock: 0,
+      tracksLots: line.matchedProduct.tracksLots,
+      tracksSerials: line.matchedProduct.tracksSerials,
+      serialNumbers: '',
+    });
+  }
+
+  return result;
+}

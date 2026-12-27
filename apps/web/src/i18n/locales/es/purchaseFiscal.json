@@ -29,6 +29,14 @@
     "invoicerNo": "No obligado a facturar (requiere DSE)",
     "taxIdTypeCode": "Tipo de documento DIAN",
     "taxIdTypeSelect": "Seleccione tipo",
+    "taxIdTypes": {
+      "31": "31 — NIT",
+      "13": "13 — CC",
+      "22": "22 — CE",
+      "41": "41 — Pasaporte",
+      "42": "42 — Documento extranjero",
+      "50": "50 — NIT de otro país"
+    },
     "taxIdCheckDigit": "Dígito de verificación (DV)",
     "personType": "Tipo de persona",
     "personTypeUnset": "Sin definir",
@@ -111,6 +119,7 @@
     "unmatched": "Sin asociar",
     "attachedBanner": "XML del proveedor adjunto ({{invoice}}) — CUFE verificado al guardar.",
     "clearAttached": "Quitar XML",
-    "parseError": "No se pudo analizar el XML del proveedor"
+    "parseError": "No se pudo analizar el XML del proveedor",
+    "fileTooLarge": "El archivo XML supera el límite de 2 MiB. Seleccione un comprobante más pequeño."
   }
 }
