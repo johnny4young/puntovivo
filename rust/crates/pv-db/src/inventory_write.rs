@@ -293,6 +293,28 @@ pub(crate) struct ValueDeltaCents {
     pub(crate) cogs_cents: i128,
 }
 
+/// Mirrors `planReceiptReversal` from `services/product-valuation.ts`:
+/// reverse a supplier receipt at its frozen value, capped by what the pool holds
+/// (and draining the entire pool when no physical units remain).
+pub(crate) fn plan_receipt_reversal_cents(
+    state: &ProductValuationState,
+    debit: f64,
+    frozen: ValueDeltaCents,
+) -> ValueDeltaCents {
+    let remaining = round_quantity(state.quantity - debit, 12);
+    let take = |pool: i128, value: i128| {
+        if remaining <= 0.0 {
+            pool
+        } else {
+            pool.min(value).max(0)
+        }
+    };
+    ValueDeltaCents {
+        inventory_cents: -take(state.inventory_value_cents, frozen.inventory_cents),
+        cogs_cents: -take(state.cogs_value_cents, frozen.cogs_cents),
+    }
+}
+
 fn stale_valuation_err() -> InventoryWriteError {
     InventoryWriteError::Conflict {
         error_code: "INVENTORY_VALUE_CHANGED",

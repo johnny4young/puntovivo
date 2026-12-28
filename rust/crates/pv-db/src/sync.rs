@@ -45,6 +45,15 @@ pub fn enqueue_sync_in_tx(
     tx: &Transaction<'_>,
     args: &EnqueueSyncArgs<'_>,
 ) -> Result<(String, bool), DbError> {
+    enqueue_sync_with_priority_in_tx(tx, args, None)
+}
+
+/// Same as `enqueue_sync_in_tx` with an optional explicit outbox priority override.
+pub fn enqueue_sync_with_priority_in_tx(
+    tx: &Transaction<'_>,
+    args: &EnqueueSyncArgs<'_>,
+    priority_override: Option<f64>,
+) -> Result<(String, bool), DbError> {
     let operation_event_id: Option<String> = if let Some(op_id) = args.operation_id {
         tx.query_row(
             "SELECT id FROM operation_events WHERE tenant_id = ?1 AND operation_id = ?2 LIMIT 1",
@@ -60,7 +69,7 @@ pub fn enqueue_sync_in_tx(
     let now_iso = now_iso_utc();
     let payload_str = serde_json::to_string(args.data).unwrap_or_else(|_| "{}".to_string());
     let conflict_policy = resolve_conflict_policy(args.entity_type);
-    let priority = resolve_default_priority(args.entity_type);
+    let priority = priority_override.unwrap_or_else(|| resolve_default_priority(args.entity_type));
 
     let res = tx.execute(
         "INSERT INTO sync_outbox (

@@ -639,6 +639,60 @@ pub struct ListBalancesBySiteResponse {
     pub site_id: String,
 }
 
+pub(crate) fn ensure_inventory_balances_for_site_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<(), DbError> {
+    let has_missing: Option<i64> = tx
+        .query_row(
+            "SELECT 1
+             FROM products p
+             WHERE p.tenant_id = ?1
+               AND p.is_active = 1
+               AND p.tracks_stock = 1
+               AND NOT EXISTS (
+                   SELECT 1
+                   FROM inventory_balances ib
+                   WHERE ib.tenant_id = ?1
+                     AND ib.site_id = ?2
+                     AND ib.product_id = p.id
+               )
+             LIMIT 1",
+            params![tenant_id, site_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_missing.is_none() {
+        return Ok(());
+    }
+
+    let now = now_iso_utc();
+    let mut select_stmt = tx.prepare(
+        "SELECT id FROM products WHERE tenant_id = ?1 AND is_active = 1 AND tracks_stock = 1",
+    )?;
+    let product_ids: Vec<String> = select_stmt
+        .query_map(params![tenant_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(select_stmt);
+
+    if product_ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut insert_stmt = tx.prepare(
+        "INSERT INTO inventory_balances
+            (id, tenant_id, site_id, product_id, on_hand, reserved, version, sync_status, sync_version, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 'pending', 0, ?5, ?5)
+         ON CONFLICT(tenant_id, site_id, product_id) DO NOTHING",
+    )?;
+    for pid in product_ids {
+        let id = nanoid_21();
+        insert_stmt.execute(params![id, tenant_id, site_id, pid, now])?;
+    }
+    Ok(())
+}
+
 pub fn ensure_inventory_balances_for_site(
     pool: &DbPool,
     tenant_id: &str,
@@ -671,32 +725,7 @@ pub fn ensure_inventory_balances_for_site(
         return Ok(());
     }
 
-    let now = now_iso_utc();
-    pool.with_immediate_tx(|tx| -> Result<(), DbError> {
-        let mut select_stmt = tx.prepare(
-            "SELECT id FROM products WHERE tenant_id = ?1 AND is_active = 1 AND tracks_stock = 1",
-        )?;
-        let product_ids: Vec<String> = select_stmt
-            .query_map(params![tenant_id], |r| r.get(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(select_stmt);
-
-        if product_ids.is_empty() {
-            return Ok(());
-        }
-
-        let mut insert_stmt = tx.prepare(
-            "INSERT INTO inventory_balances
-                (id, tenant_id, site_id, product_id, on_hand, reserved, version, sync_status, sync_version, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 'pending', 0, ?5, ?5)
-             ON CONFLICT(tenant_id, site_id, product_id) DO NOTHING",
-        )?;
-        for pid in product_ids {
-            let id = nanoid_21();
-            insert_stmt.execute(params![id, tenant_id, site_id, pid, now])?;
-        }
-        Ok(())
-    })
+    pool.with_immediate_tx(|tx| ensure_inventory_balances_for_site_in_tx(tx, tenant_id, site_id))
 }
 
 pub fn list_inventory_balances_by_site(

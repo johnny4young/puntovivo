@@ -83,11 +83,22 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("purchases.getById", ProcedureKind::Query),
     ("purchases.create", ProcedureKind::Mutation),
     ("purchases.createFromOrder", ProcedureKind::Mutation),
+    ("purchases.returnPurchase", ProcedureKind::Mutation),
+    ("purchases.void", ProcedureKind::Mutation),
     ("orders.list", ProcedureKind::Query),
     ("orders.getById", ProcedureKind::Query),
     ("orders.create", ProcedureKind::Mutation),
     ("orders.submitDraft", ProcedureKind::Mutation),
     ("orders.void", ProcedureKind::Mutation),
+    ("providerPayables.overview", ProcedureKind::Query),
+    ("providerPayables.availablePurchases", ProcedureKind::Query),
+    ("providerPayables.createInvoice", ProcedureKind::Mutation),
+    (
+        "providerPayables.createOpeningBalance",
+        ProcedureKind::Mutation,
+    ),
+    ("providerPayables.recordPayment", ProcedureKind::Mutation),
+    ("providerPayables.recordCredit", ProcedureKind::Mutation),
     ("vatRates.list", ProcedureKind::Query),
     ("vatRates.getById", ProcedureKind::Query),
     ("units.list", ProcedureKind::Query),
@@ -468,6 +479,10 @@ async fn dispatch_rust_procedure(
         "purchases.createFromOrder" => {
             procedures::purchasing::purchases_create_from_order(state, ctx, input).await
         }
+        "purchases.returnPurchase" => {
+            procedures::purchasing::purchases_return_purchase(state, ctx, input).await
+        }
+        "purchases.void" => procedures::purchasing::purchases_void(state, ctx, input).await,
         "orders.list" => procedures::purchasing::orders_list(state, ctx, input).await,
         "orders.getById" => procedures::purchasing::orders_get_by_id(state, ctx, input).await,
         "orders.create" => procedures::purchasing::orders_create(state, ctx, input).await,
@@ -475,6 +490,24 @@ async fn dispatch_rust_procedure(
             procedures::purchasing::orders_submit_draft(state, ctx, input).await
         }
         "orders.void" => procedures::purchasing::orders_void(state, ctx, input).await,
+        "providerPayables.overview" => {
+            procedures::provider_payables::overview(state, ctx, input).await
+        }
+        "providerPayables.availablePurchases" => {
+            procedures::provider_payables::available_purchases(state, ctx, input).await
+        }
+        "providerPayables.createInvoice" => {
+            procedures::provider_payables::create_invoice(state, ctx, input).await
+        }
+        "providerPayables.createOpeningBalance" => {
+            procedures::provider_payables::create_opening_balance(state, ctx, input).await
+        }
+        "providerPayables.recordPayment" => {
+            procedures::provider_payables::record_payment(state, ctx, input).await
+        }
+        "providerPayables.recordCredit" => {
+            procedures::provider_payables::record_credit(state, ctx, input).await
+        }
         "vatRates.list" => procedures::reference::vat_rates_list(state, ctx, input).await,
         "vatRates.getById" => procedures::reference::vat_rates_get_by_id(state, ctx, input).await,
         "units.list" => procedures::reference::units_list(state, ctx, input).await,

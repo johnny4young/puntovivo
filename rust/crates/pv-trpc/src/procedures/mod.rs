@@ -11,6 +11,7 @@ pub mod health;
 pub mod inventory;
 pub mod locale;
 pub mod products;
+pub mod provider_payables;
 pub mod providers;
 pub mod purchasing;
 pub mod reference;

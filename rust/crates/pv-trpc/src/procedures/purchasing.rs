@@ -1,5 +1,5 @@
 //! Purchasing and order procedures:
-//! - `purchases.{list,getById,create,createFromOrder}`
+//! - `purchases.{list,getById,create,createFromOrder,returnPurchase,void}`
 //! - `orders.{list,getById,create,submitDraft,void}`
 
 use pv_db::idempotency::mark_operation_completed;
@@ -10,9 +10,10 @@ use pv_db::purchasing::{
 use pv_db::purchasing_write::{
     CreateOrderArgs, CreateOrderItemInput, CreatePurchaseArgs, CreatePurchaseFromOrderArgs,
     CreatePurchaseItemInput, OrderTransitionArgs, PurchasingWriteError, ReceiveOrderLineInput,
-    are_products_aggregate_only, create_aggregate_purchase_from_order_tx,
-    create_aggregate_purchase_tx, create_order_tx, is_order_aggregate_only, submit_order_draft_tx,
-    void_order_tx,
+    ReturnPurchaseArgs, ReturnPurchaseLineInput, VoidPurchaseArgs, are_products_aggregate_only,
+    create_aggregate_purchase_from_order_tx, create_aggregate_purchase_tx, create_order_tx,
+    is_order_aggregate_only, is_purchase_aggregate_only, return_aggregate_purchase_tx,
+    submit_order_draft_tx, void_aggregate_purchase_tx, void_order_tx,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -139,6 +140,21 @@ fn require_manager_or_admin(
         return Err(TrpcError::new(
             TrpcCode::Forbidden,
             "Only administrators and managers can perform this action",
+        ));
+    }
+    Ok((user.clone(), tenant_id.to_string()))
+}
+
+fn require_admin(
+    state: &AppState,
+    ctx: &RequestContext,
+    procedure: &str,
+) -> Result<(AuthUser, String), TrpcError> {
+    let (user, tenant_id) = require_tenant(&state.db, ctx, procedure, None)?;
+    if user.role != "admin" {
+        return Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
         ));
     }
     Ok((user.clone(), tenant_id.to_string()))
@@ -1330,6 +1346,335 @@ pub async fn purchases_create_from_order(
                     &cmd,
                     &err,
                 );
+                ProcedureOutcome::Handled(Err(err))
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// purchases.returnPurchase (critical command, aggregate fast path + fallback)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReturnPurchaseItemInput {
+    purchase_item_id: String,
+    quantity: f64,
+    serial_ids: Option<Vec<Value>>,
+    lot_allocations: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawReturnPurchaseInput {
+    id: String,
+    items: Vec<RawReturnPurchaseItemInput>,
+    reason: Option<String>,
+}
+
+pub async fn purchases_return_purchase(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let raw_val = match raw_input {
+        Some(v) => v,
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+    let parsed: RawReturnPurchaseInput = match serde_json::from_value(raw_val.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid purchases.returnPurchase input: {err}"),
+            )));
+        }
+    };
+
+    // Delegate lot/serial return payloads to Fastify before idempotency reservation.
+    if parsed.items.iter().any(|item| {
+        item.serial_ids
+            .as_ref()
+            .is_some_and(|list| !list.is_empty())
+            || item.lot_allocations.is_some()
+    }) {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+    if parsed.items.is_empty() || parsed.items.len() > 1000 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "At least one return item is required",
+        )
+        .with_zod_field_error("items", "At least one return item is required")));
+    }
+    if let Some(ref reason) = parsed.reason
+        && reason.chars().count() > 2000
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Reason must be at most 2000 characters",
+        )
+        .with_zod_field_error("reason", "Reason must be at most 2000 characters")));
+    }
+    let mut items = Vec::with_capacity(parsed.items.len());
+    for item in parsed.items {
+        if item.purchase_item_id.is_empty() {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Purchase item ID is required",
+            )
+            .with_zod_field_error("purchaseItemId", "Purchase item ID is required")));
+        }
+        if !item.quantity.is_finite() || item.quantity <= 0.0 {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Return quantity must be greater than zero",
+            )
+            .with_zod_field_error("quantity", "Return quantity must be greater than zero")));
+        }
+        items.push(ReturnPurchaseLineInput {
+            purchase_item_id: item.purchase_item_id,
+            quantity: item.quantity,
+        });
+    }
+
+    let (user, tenant_id) = match require_manager_or_admin(state, ctx, "purchases.returnPurchase") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let ctx_clone = ctx.clone();
+    let anchor = state.audit_anchor.clone();
+    let purchase_id = parsed.id;
+    let reason = parsed.reason;
+
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let aggregate_only =
+            match db.with_conn(|conn| is_purchase_aggregate_only(conn, &tenant_id, &purchase_id)) {
+                Ok(flag) => flag,
+                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+            };
+        if !aggregate_only {
+            return ProcedureOutcome::FallbackToFastify;
+        }
+
+        let cmd = match begin_critical_command(
+            &db,
+            &ctx_clone,
+            &user,
+            &tenant_id,
+            "purchases.returnPurchase",
+            &raw_val,
+        ) {
+            Ok(CriticalCommandGate::Cached(cached)) => {
+                return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+            }
+            Ok(CriticalCommandGate::Proceed(cmd)) => cmd,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+        let tx_res = db
+            .with_conn(|conn| {
+                return_aggregate_purchase_tx(
+                    conn,
+                    &ReturnPurchaseArgs {
+                        tenant_id: &tenant_id,
+                        user_id: &user.id,
+                        device_id: &cmd.device_id,
+                        operation_id: &cmd.envelope.operation_id,
+                        idempotency_key: &cmd.envelope.idempotency_key,
+                        reservation_id: &cmd.reservation_id,
+                        request_hash: &cmd.request_hash,
+                        purchase_id: &purchase_id,
+                        items: &items,
+                        reason: reason.as_deref(),
+                    },
+                    anchor.as_ref(),
+                )
+            })
+            .map_err(map_purchasing_write_err);
+
+        match tx_res {
+            Ok(updated) => {
+                let _ = db.with_conn(|conn| {
+                    mark_operation_completed(conn, &cmd.operation_event_id, "succeeded")
+                });
+                match serde_json::to_value(updated) {
+                    Ok(val) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val))),
+                    Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::InternalServerError,
+                        e.to_string(),
+                    ))),
+                }
+            }
+            Err(err) => {
+                finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "purchases.returnPurchase",
+                    &cmd,
+                    &err,
+                );
+                ProcedureOutcome::Handled(Err(err))
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// purchases.void (admin critical command, aggregate fast path + fallback)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct RawVoidPurchaseInput {
+    id: String,
+    reason: Option<String>,
+}
+
+pub async fn purchases_void(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let raw_val = match raw_input {
+        Some(v) => v,
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    let parsed: RawVoidPurchaseInput = match serde_json::from_value(raw_val.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid purchases.void input: {err}"),
+            )));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+    if let Some(ref reason) = parsed.reason
+        && reason.chars().count() > 2000
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Reason must be at most 2000 characters",
+        )
+        .with_zod_field_error("reason", "Reason must be at most 2000 characters")));
+    }
+
+    let (user, tenant_id) = match require_admin(state, ctx, "purchases.void") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let ctx_clone = ctx.clone();
+    let anchor = state.audit_anchor.clone();
+    let purchase_id = parsed.id;
+    let reason = parsed.reason;
+
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let aggregate_only =
+            match db.with_conn(|conn| is_purchase_aggregate_only(conn, &tenant_id, &purchase_id)) {
+                Ok(flag) => flag,
+                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+            };
+        if !aggregate_only {
+            return ProcedureOutcome::FallbackToFastify;
+        }
+
+        let cmd = match begin_critical_command(
+            &db,
+            &ctx_clone,
+            &user,
+            &tenant_id,
+            "purchases.void",
+            &raw_val,
+        ) {
+            Ok(CriticalCommandGate::Cached(cached)) => {
+                return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+            }
+            Ok(CriticalCommandGate::Proceed(cmd)) => cmd,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+        let tx_res = db
+            .with_conn(|conn| {
+                void_aggregate_purchase_tx(
+                    conn,
+                    &VoidPurchaseArgs {
+                        tenant_id: &tenant_id,
+                        user_id: &user.id,
+                        device_id: &cmd.device_id,
+                        operation_id: &cmd.envelope.operation_id,
+                        idempotency_key: &cmd.envelope.idempotency_key,
+                        reservation_id: &cmd.reservation_id,
+                        request_hash: &cmd.request_hash,
+                        purchase_id: &purchase_id,
+                        reason: reason.as_deref(),
+                    },
+                    anchor.as_ref(),
+                )
+            })
+            .map_err(map_purchasing_write_err);
+
+        match tx_res {
+            Ok(updated) => {
+                let _ = db.with_conn(|conn| {
+                    mark_operation_completed(conn, &cmd.operation_event_id, "succeeded")
+                });
+                match serde_json::to_value(updated) {
+                    Ok(val) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val))),
+                    Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::InternalServerError,
+                        e.to_string(),
+                    ))),
+                }
+            }
+            Err(err) => {
+                finish_critical_command_err(&db, &tenant_id, "purchases.void", &cmd, &err);
                 ProcedureOutcome::Handled(Err(err))
             }
         }
