@@ -14,6 +14,7 @@ pub mod products;
 pub mod providers;
 pub mod purchasing;
 pub mod reference;
+pub mod reports;
 pub mod sales;
 
 use axum::http::HeaderValue;

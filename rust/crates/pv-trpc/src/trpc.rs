@@ -99,6 +99,13 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("inventory.adjustStock", ProcedureKind::Mutation),
     ("inventory.createMovement", ProcedureKind::Mutation),
     ("inventory.recordEntry", ProcedureKind::Mutation),
+    ("reports.cash.reconciliation", ProcedureKind::Query),
+    ("reports.receivables.negativeBalances", ProcedureKind::Query),
+    ("reports.dayClose.checklist", ProcedureKind::Query),
+    ("reports.dayClose.signoff", ProcedureKind::Query),
+    ("reports.dayClose.signoffMetadata", ProcedureKind::Query),
+    ("reports.fiscal.listIntents", ProcedureKind::Query),
+    ("reports.fiscal.list", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -488,6 +495,25 @@ async fn dispatch_rust_procedure(
         "inventory.recordEntry" => {
             procedures::inventory::inventory_record_entry(state, ctx, input).await
         }
+        "reports.cash.reconciliation" => {
+            procedures::reports::cash_reconciliation(state, ctx, input).await
+        }
+        "reports.receivables.negativeBalances" => {
+            procedures::reports::receivables_negative_balances(state, ctx, input).await
+        }
+        "reports.dayClose.checklist" => {
+            procedures::reports::day_close_checklist(state, ctx, input).await
+        }
+        "reports.dayClose.signoff" => {
+            procedures::reports::day_close_signoff(state, ctx, input).await
+        }
+        "reports.dayClose.signoffMetadata" => {
+            procedures::reports::day_close_signoff_metadata(state, ctx, input).await
+        }
+        "reports.fiscal.listIntents" => {
+            procedures::reports::fiscal_list_intents(state, ctx, input).await
+        }
+        "reports.fiscal.list" => procedures::reports::fiscal_list(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }
