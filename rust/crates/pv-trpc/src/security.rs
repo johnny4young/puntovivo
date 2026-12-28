@@ -3,7 +3,7 @@
 //! - Argon2id (64 MiB, t=3, p=4) PHC strings matching Node `argon2`
 //! - Session-bound HMAC-SHA256 CSRF tokens matching `security/csrf.ts`
 
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -15,6 +15,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -76,40 +77,17 @@ fn pinned_argon2() -> Argon2<'static> {
 }
 
 /// Bounds concurrent Argon2id work: each hash takes 64 MiB and a till can have 4 GB.
-pub(crate) struct Argon2Slots {
-    in_use: Mutex<usize>,
-    released: Condvar,
+pub(crate) const MAX_ARGON2_JOBS: usize = 4;
+static ARGON2_SLOTS: Semaphore = Semaphore::const_new(MAX_ARGON2_JOBS);
+pub(crate) type Argon2Slot = SemaphorePermit<'static>;
+
+pub(crate) async fn argon2_slot() -> Argon2Slot {
+    ARGON2_SLOTS.acquire().await.expect("never closed")
 }
 
-pub(crate) struct Argon2Slot(&'static Argon2Slots);
-
-impl Argon2Slots {
-    pub(crate) const MAX: usize = 4;
-
-    pub(crate) fn acquire() -> Argon2Slot {
-        static SLOTS: Argon2Slots = Argon2Slots {
-            in_use: Mutex::new(0),
-            released: Condvar::new(),
-        };
-        let in_use = SLOTS.in_use.lock().unwrap_or_else(|e| e.into_inner());
-        let mut in_use = SLOTS
-            .released
-            .wait_while(in_use, |n| *n >= Self::MAX)
-            .unwrap_or_else(|e| e.into_inner());
-        *in_use += 1;
-        Argon2Slot(&SLOTS)
-    }
-}
-
-impl Drop for Argon2Slot {
-    fn drop(&mut self) {
-        *self.0.in_use.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        self.0.released.notify_one();
-    }
-}
-
+/// Never call it while holding a slot: four such callers would wait for each other.
 pub fn hash_password_blocking(plaintext: &str) -> Result<String, String> {
-    let _slot = Argon2Slots::acquire();
+    let _slot = futures_executor::block_on(argon2_slot());
     let mut salt_bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt_bytes);
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|e| e.to_string())?;
@@ -119,11 +97,14 @@ pub fn hash_password_blocking(plaintext: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-pub fn verify_password_blocking(stored_hash: &str, plaintext: &str) -> bool {
+pub(crate) fn verify_password_blocking(
+    _slot: &Argon2Slot,
+    stored_hash: &str,
+    plaintext: &str,
+) -> bool {
     let Ok(parsed) = PasswordHash::new(stored_hash) else {
         return false;
     };
-    let _slot = Argon2Slots::acquire();
     Argon2::default()
         .verify_password(plaintext.as_bytes(), &parsed)
         .is_ok()
@@ -320,8 +301,9 @@ mod tests {
     fn argon2id_pinned_hash_verifies_and_reports_no_rehash() {
         let hash = hash_password_blocking("s3cr3t-pass").expect("hash");
         assert!(hash.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
-        assert!(verify_password_blocking(&hash, "s3cr3t-pass"));
-        assert!(!verify_password_blocking(&hash, "wrong"));
+        let slot = futures_executor::block_on(argon2_slot());
+        assert!(verify_password_blocking(&slot, &hash, "s3cr3t-pass"));
+        assert!(!verify_password_blocking(&slot, &hash, "wrong"));
         assert!(!needs_rehash(&hash));
     }
 

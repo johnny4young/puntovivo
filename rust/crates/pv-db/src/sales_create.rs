@@ -302,7 +302,13 @@ pub fn is_retail_fast_path_input(input: &CreateSaleInput) -> bool {
     if input.status != "completed" {
         return false;
     }
-    if input.items.is_empty() {
+    // Fastify owns the schema errors for a cart outside these bounds.
+    if !(1..=200).contains(&input.items.len())
+        || input.payments.as_ref().is_some_and(|p| p.len() > 20)
+        || input
+            .price_tier
+            .is_some_and(|tier| !(1..=3).contains(&tier))
+    {
         return false;
     }
     if input.table_id.is_some()

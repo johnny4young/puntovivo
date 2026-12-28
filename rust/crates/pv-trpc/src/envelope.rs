@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::context::{AuthUser, RequestContext};
-use crate::error::{COMMAND_DATABASE_BUSY, TrpcCode, TrpcError};
+use crate::error::{COMMAND_DATABASE_BUSY, COMMAND_IN_PROGRESS, TrpcCode, TrpcError};
 
 pub const COMMAND_ENVELOPE_HEADER: &str = "x-puntovivo-envelope";
 
@@ -215,7 +215,7 @@ pub fn begin_critical_command(
                 TrpcCode::Conflict,
                 "Command is already being processed",
             )
-            .with_error_code("COMMAND_IN_PROGRESS")
+            .with_error_code(COMMAND_IN_PROGRESS)
             .with_details(json!({ "lockedAt": locked_at }))),
             IdempotencyReservation::Conflict {
                 stored_hash,
@@ -309,6 +309,10 @@ pub fn finish_critical_command_err(
     cmd: &ActiveCommand,
     err: &TrpcError,
 ) {
+    // Whoever took the lease over shares this journal entry and will settle it.
+    if err.error_code.as_deref() == Some(COMMAND_IN_PROGRESS) {
+        return;
+    }
     let _ = db.with_conn(|conn| -> Result<(), pv_db::DbError> {
         let lookup = cmd.lookup(tenant_id, operation_kind);
         let _ = fail_idempotency_key(conn, &lookup, &cmd.reservation_id, &cmd.request_hash);

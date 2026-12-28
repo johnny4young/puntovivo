@@ -16,7 +16,7 @@ use pv_db::products_write::{
 };
 use pv_db::sales_create::{
     CreateSaleError, CreateSaleInput, CreateSaleOutcome, create_retail_sale_tx,
-    is_retail_fast_path_eligible,
+    is_retail_fast_path_eligible, is_retail_fast_path_input,
 };
 use pv_db::sales_read::resolve_sale_result_ref;
 use pv_db::sales_void::{VoidSaleInput, is_void_fast_path_eligible};
@@ -194,6 +194,25 @@ fn an_unknown_payment_status_is_left_to_fastify() {
         &conn,
         json!({ "paymentStatus": "whatever" })
     ));
+}
+
+#[test]
+fn a_cart_outside_the_schema_bounds_is_left_to_fastify() {
+    let items = |count| {
+        let item = json!({ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1 });
+        json!({ "items": vec![item; count] })
+    };
+    let payments =
+        |count| json!({ "payments": vec![json!({ "method": "cash", "amount": 100 }); count] });
+    for (within, outside) in [
+        (items(200), items(201)),
+        (payments(20), payments(21)),
+        (json!({ "priceTier": 3 }), json!({ "priceTier": 7 })),
+        (json!({ "priceTier": 1 }), json!({ "priceTier": 0 })),
+    ] {
+        assert!(is_retail_fast_path_input(&sale_input(within)));
+        assert!(!is_retail_fast_path_input(&sale_input(outside)));
+    }
 }
 
 #[test]

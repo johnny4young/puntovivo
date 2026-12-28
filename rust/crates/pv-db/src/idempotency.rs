@@ -619,13 +619,15 @@ pub fn record_operation_error(
     Ok(())
 }
 
+/// A command that succeeded stays so: a slower attempt of it may still fail later.
 pub fn mark_operation_completed(
     conn: &Connection,
     operation_event_id: &str,
     status: &str,
 ) -> Result<(), DbError> {
     conn.execute(
-        "UPDATE operation_events SET status = ?1, completed_at = ?2 WHERE id = ?3",
+        "UPDATE operation_events SET status = ?1, completed_at = ?2
+         WHERE id = ?3 AND status <> 'succeeded'",
         params![status, now_iso_utc(), operation_event_id],
     )?;
     Ok(())

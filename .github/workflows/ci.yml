@@ -243,6 +243,7 @@ jobs:
               - 'rust/**'
               # The Rust SQL is prepared against the schema these files build.
               - 'packages/server/src/db/migrations/**'
+              - 'playwright.web.rust.config.ts'
             release:
               - 'scripts/**'
               # The release notes test validates every curated note here, and

@@ -411,12 +411,14 @@ pub async fn handle_trpc(
         }
 
         let input = inputs.get(idx).cloned().flatten();
+        let is_command = ctx.command_envelope_header.is_some();
         match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
             ProcedureOutcome::Handled(Ok(out)) => {
                 response_cookies.extend(out.set_cookies);
                 results[idx] = Some((wrap_success(out.data), StatusCode::OK));
             }
             ProcedureOutcome::Handled(Err(err)) => {
+                let err = if is_command { err.for_command() } else { err };
                 results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
             }
             ProcedureOutcome::HandledError { error, set_cookies } => {
@@ -840,7 +842,7 @@ async fn extract_inputs(
             .await
             .map_err(|err| {
                 if err.into_inner().is::<LengthLimitError>() {
-                    TrpcError::new(TrpcCode::PayloadTooLarge, "Request body is too large")
+                    crate::edge::body_too_large()
                 } else {
                     TrpcError::new(TrpcCode::BadRequest, "Failed reading request body")
                 }

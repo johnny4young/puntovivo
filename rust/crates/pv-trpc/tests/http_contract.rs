@@ -14,6 +14,9 @@ use axum::http::{HeaderMap, Request, Response, StatusCode, header};
 use common::seeded_shop;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
+use pv_db::DbError;
+use pv_trpc::envelope::{ActiveCommand, finish_critical_command_err};
+use pv_trpc::error::{TrpcCode, TrpcError};
 use pv_trpc::{AppState, SERVER_BODY_LIMIT_BYTES, ServerConfig, build_router, edge, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
@@ -129,11 +132,20 @@ async fn an_oversized_body_is_refused_with_or_without_a_declared_length() {
     let app = shop.router();
     let chunk = vec![b' '; SERVER_BODY_LIMIT_BYTES / 4 + 1];
     let chunks = futures_util::stream::iter(vec![chunk.clone(); 5]).map(Ok::<_, std::io::Error>);
-    for body in [Body::from(chunk.repeat(4)), Body::from_stream(chunks)] {
+    for (body, declared) in [
+        (Body::from(chunk.repeat(4)), Some(chunk.len() * 4)),
+        (Body::from_stream(chunks), None),
+    ] {
         let mut req = request("auth.login", LOCAL, &json!({}));
+        if let Some(length) = declared {
+            req.headers_mut()
+                .insert(header::CONTENT_LENGTH, length.into());
+        }
         *req.body_mut() = body;
-        let status = app.clone().oneshot(req).await.unwrap().status();
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let res = json_body(res).await;
+        assert_eq!(res["error"]["data"]["code"], "PAYLOAD_TOO_LARGE");
     }
 }
 
@@ -181,6 +193,172 @@ async fn each_remote_client_has_its_own_request_budget() {
         status("192.168.1.51:5000").await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
+}
+
+#[tokio::test]
+async fn only_api_calls_spend_the_request_budget() {
+    let mut shop = Shop::new("");
+    std::fs::write(shop.dir.path().join("index.html"), "<html></html>").unwrap();
+    shop.config.static_web_dir = Some(shop.dir.path().to_path_buf());
+    shop.config.authority_mode = "site_hub".to_string();
+    shop.config.internal_publish_token = Some("token".to_string());
+    shop.config.global_rate_limit_max = 1;
+    let app = shop.router();
+    let status = |req: Request<Body>| {
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    let page = |path: &str| {
+        let peer = ConnectInfo(REMOTE.parse::<SocketAddr>().unwrap());
+        Request::get(path)
+            .extension(peer)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let publish = |peer: &str| {
+        let event = json!({ "eventName": "sales.changed", "tenantId": "t", "data": {} });
+        let mut req = request("x", peer, &event);
+        *req.uri_mut() = edge::INTERNAL_PUBLISH_PATH.parse().unwrap();
+        req.headers_mut()
+            .insert("x-puntovivo-internal-token", "token".parse().unwrap());
+        req
+    };
+    for _ in 0..3 {
+        assert_eq!(status(page("/assets/app.js")).await, StatusCode::OK);
+        for peer in [LOCAL, "[::ffff:127.0.0.1]:5000"] {
+            assert_eq!(status(publish(peer)).await, StatusCode::ACCEPTED, "{peer}");
+        }
+    }
+    let call = |peer: &str| status(request("sites.list", peer, &json!({})));
+    for peer in [LOCAL, REMOTE] {
+        assert_ne!(call(peer).await, StatusCode::TOO_MANY_REQUESTS, "{peer}");
+        assert_eq!(call(peer).await, StatusCode::TOO_MANY_REQUESTS, "{peer}");
+    }
+    assert_eq!(status(publish(REMOTE)).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_logins_cannot_outrun_the_account_limit() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let attempts = (0..30).map(|i| {
+        let input = json!({ "email": "u@t.co", "password": format!("guess-{i}") });
+        let app = app.clone();
+        tokio::spawn(async move { send(&app, request("auth.login", LOCAL, &input)).await })
+    });
+    let mut verified = 0;
+    for attempt in futures_util::future::join_all(attempts).await {
+        match attempt.unwrap()["error"]["data"]["errorCode"].as_str() {
+            Some("AUTH_INVALID_CREDENTIALS") => verified += 1,
+            other => assert_eq!(other, Some("AUTH_RATE_LIMIT_EXCEEDED")),
+        }
+    }
+    // The limit is 5, and up to 4 attempts hash at the same time.
+    assert!((5..=8).contains(&verified), "{verified} guesses verified");
+}
+
+#[tokio::test]
+async fn a_busy_database_ends_no_session_and_lets_a_command_retry() {
+    let mut shop = Shop::new("");
+    shop.config.busy_timeout_ms = 200;
+    let app = shop.router();
+    let input = json!({ "email": "u@t.co", "password": PASSWORD });
+    let logged_in = app
+        .clone()
+        .oneshot(request("auth.login", LOCAL, &input))
+        .await
+        .unwrap();
+    let cookies: Vec<String> = logged_in
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|c| c.to_str().unwrap().split(';').next().unwrap().to_string())
+        .collect();
+    let csrf = cookies
+        .iter()
+        .find_map(|c| c.strip_prefix("puntovivo_csrf="))
+        .unwrap()
+        .to_string();
+    let body = json_body(logged_in).await;
+    let token = body["result"]["data"]["token"].as_str().unwrap();
+
+    let writer = Connection::open(shop.dir.path().join("shop.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut refresh = request("auth.refresh", LOCAL, &json!({}));
+    refresh
+        .headers_mut()
+        .insert(header::COOKIE, cookies.join("; ").parse().unwrap());
+    refresh
+        .headers_mut()
+        .insert("x-csrf-token", csrf.parse().unwrap());
+    let refresh = app.clone().oneshot(refresh).await.unwrap();
+    assert_eq!(refresh.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        json_body(refresh).await["error"]["data"]["errorCode"],
+        "COMMAND_DATABASE_BUSY"
+    );
+
+    let item = json!({ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 });
+    let mut sale = signed(
+        token,
+        request("sales.create", LOCAL, &json!({ "items": [item] })),
+    );
+    let envelope = json!({
+        "operationId": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "idempotencyKey": "sale-key-1",
+        "clientCreatedAt": "2026-12-28T10:00:00.000Z",
+    });
+    for (name, value) in [
+        ("x-site-id", "s".to_string()),
+        ("x-device-id", "d".to_string()),
+        ("x-puntovivo-envelope", envelope.to_string()),
+    ] {
+        sale.headers_mut().insert(name, value.parse().unwrap());
+    }
+    let sale = app.clone().oneshot(sale).await.unwrap();
+    assert_eq!(sale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        json_body(sale).await["error"]["data"]["errorCode"],
+        "COMMAND_DATABASE_BUSY"
+    );
+}
+
+#[test]
+fn an_attempt_that_lost_its_lease_leaves_the_journal_to_the_retry() {
+    let failure = |err: TrpcError, status: &str| -> String {
+        let shop = Shop::new(&format!(
+            "INSERT INTO operation_events (id, tenant_id, operation_id, operation_kind, device_id,
+                                           user_id, request_hash, status, started_at, created_at)
+             VALUES ('e', 't', 'op', 'purchases.create', 'd', 'u', 'hash', '{status}', '2026-01-01', '2026-01-01')"
+        ));
+        let state = AppState::open(shop.config.clone()).unwrap();
+        let cmd = ActiveCommand {
+            device_id: "d".to_string(),
+            user_id: "u".to_string(),
+            role: "cashier".to_string(),
+            session_version: 1,
+            device_identity_version: 1,
+            envelope: serde_json::from_value(json!({
+                "operationId": "op", "idempotencyKey": "key-1", "clientCreatedAt": "",
+            }))
+            .unwrap(),
+            operation_event_id: "e".to_string(),
+            reservation_id: "gone".to_string(),
+            request_hash: "hash".to_string(),
+        };
+        finish_critical_command_err(&state.db, "t", "purchases.create", &cmd, &err);
+        let sql = "SELECT status FROM operation_events";
+        state
+            .db
+            .with_conn(|conn| conn.query_row(sql, [], |r| r.get(0)).map_err(DbError::from))
+            .unwrap()
+    };
+    let lost = || TrpcError::from(DbError::CommandLeaseLost);
+    let broken = || TrpcError::new(TrpcCode::InternalServerError, "broken");
+    assert_eq!(failure(lost(), "started"), "started");
+    assert_eq!(failure(broken(), "succeeded"), "succeeded");
+    assert_eq!(failure(broken(), "started"), "failed");
 }
 
 #[tokio::test]

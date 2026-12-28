@@ -12,7 +12,7 @@ use pv_db::auth::{
     register_login_failure, register_login_success, resolve_password_change_state,
     rotate_refresh_family, update_user_password_hash,
 };
-use pv_db::{now_epoch_ms, now_iso_utc};
+use pv_db::{Connection, now_epoch_ms, now_iso_utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 use crate::security::{
     ACCESS_TOKEN_TTL_SECS, AuthTokenPayload, REFRESH_TOKEN_TTL_SECS, SessionCsrfIdentity,
-    create_session_csrf_token, dummy_password_hash_blocking, format_clear_csrf_cookie,
+    argon2_slot, create_session_csrf_token, dummy_password_hash_blocking, format_clear_csrf_cookie,
     format_clear_refresh_cookie, format_csrf_set_cookie, format_refresh_set_cookie,
     hash_password_blocking, needs_rehash, sign_jwt, verify_password_blocking,
 };
@@ -109,6 +109,31 @@ fn build_refresh_claims(
     }
 }
 
+fn assert_login_allowed(conn: &Connection, ip: &str, email: &str) -> Result<(), TrpcError> {
+    let now_ms = now_epoch_ms();
+    let exceeded = match check_login_ip(conn, ip, now_ms)? {
+        None => check_login_username(conn, email, now_ms)?,
+        by_ip => by_ip,
+    };
+    let Some(exc) = exceeded else {
+        return Ok(());
+    };
+    Err(TrpcError::new(
+        TrpcCode::TooManyRequests,
+        format!(
+            "Too many credential attempts. Try again in {} seconds.",
+            exc.seconds_until_reset
+        ),
+    )
+    .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+    .with_details(json!({
+        "kind": exc.kind,
+        "key": exc.key,
+        "max": exc.max,
+        "secondsUntilReset": exc.seconds_until_reset,
+    })))
+}
+
 pub async fn login(
     state: &AppState,
     ctx: &RequestContext,
@@ -155,52 +180,34 @@ pub async fn login(
     let secure_cookies = ctx.secure_cookies;
     let password = parsed.password;
 
+    // Refuse a blocked client before it queues for a hashing slot.
+    let check = {
+        let (db, ip, email) = (db.clone(), ip.clone(), email.clone());
+        move || -> Result<&'static str, TrpcError> {
+            db.with_conn(|conn| assert_login_allowed(conn, &ip, &email))?;
+            Ok(dummy_password_hash_blocking())
+        }
+    };
+    let dummy_hash = match tokio::task::spawn_blocking(check).await {
+        Ok(Ok(hash)) => hash,
+        Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
+        Err(e) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                format!("task join: {e}"),
+            )));
+        }
+    };
+    let slot = argon2_slot().await;
+
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let now_ms = now_epoch_ms();
-
-        // Rate-limit gate before any credential work.
-        db.with_conn(|conn| -> Result<(), TrpcError> {
-            if let Some(exc) = check_login_ip(conn, &ip, now_ms)? {
-                return Err(TrpcError::new(
-                    TrpcCode::TooManyRequests,
-                    format!(
-                        "Too many credential attempts. Try again in {} seconds.",
-                        exc.seconds_until_reset
-                    ),
-                )
-                .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
-                .with_details(json!({
-                    "kind": exc.kind,
-                    "key": exc.key,
-                    "max": exc.max,
-                    "secondsUntilReset": exc.seconds_until_reset,
-                })));
-            }
-            if let Some(exc) = check_login_username(conn, &email, now_ms)? {
-                return Err(TrpcError::new(
-                    TrpcCode::TooManyRequests,
-                    format!(
-                        "Too many credential attempts. Try again in {} seconds.",
-                        exc.seconds_until_reset
-                    ),
-                )
-                .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
-                .with_details(json!({
-                    "kind": exc.kind,
-                    "key": exc.key,
-                    "max": exc.max,
-                    "secondsUntilReset": exc.seconds_until_reset,
-                })));
-            }
-            Ok(())
-        })?;
-
-        let dummy_hash = dummy_password_hash_blocking();
+        // Check again: attempts that shared the queue may have used up the limit since.
+        db.with_conn(|conn| assert_login_allowed(conn, &ip, &email))?;
         let user_opt = db.with_conn(|conn| find_user_by_email(conn, &email))?;
 
         let Some(user) = user_opt else {
             // Equalize timing against unknown-email probes.
-            let _ = verify_password_blocking(dummy_hash, &password);
+            let _ = verify_password_blocking(&slot, dummy_hash, &password);
             db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()))?;
             return Err(
                 TrpcError::new(TrpcCode::Unauthorized, "Email or password is incorrect")
@@ -209,7 +216,7 @@ pub async fn login(
         };
 
         // Verify password BEFORE checking is_active to prevent timing enumeration.
-        let valid_password = verify_password_blocking(&user.password_hash, &password);
+        let valid_password = verify_password_blocking(&slot, &user.password_hash, &password);
         if !valid_password {
             db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()))?;
             return Err(
@@ -238,6 +245,7 @@ pub async fn login(
         };
 
         db.with_conn(|conn| register_login_success(conn, &email))?;
+        drop(slot);
 
         // Best-effort lazy rehash if stored Argon2 params are weaker than pinned defaults.
         if needs_rehash(&user.password_hash)

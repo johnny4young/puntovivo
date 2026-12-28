@@ -144,8 +144,26 @@ impl TrpcError {
     }
 }
 
-/// The web client keeps the command envelope and retries when it sees this code.
+/// A critical command that fails with this code can be retried with the same envelope.
 pub const COMMAND_DATABASE_BUSY: &str = "COMMAND_DATABASE_BUSY";
+pub const COMMAND_IN_PROGRESS: &str = "COMMAND_IN_PROGRESS";
+
+impl TrpcError {
+    /// Fastify answers a busy database with a conflict only for critical commands. Elsewhere
+    /// it must stay a server error, or the web client ends the session on a failed refresh.
+    pub fn for_command(self) -> Self {
+        if self.error_code.as_deref() != Some(COMMAND_DATABASE_BUSY) {
+            return self;
+        }
+        Self {
+            code: TrpcCode::Conflict,
+            message:
+                "The local command store is temporarily busy. Retry the same command envelope."
+                    .to_string(),
+            ..self
+        }
+    }
+}
 
 impl From<pv_db::DbError> for TrpcError {
     fn from(err: pv_db::DbError) -> Self {
@@ -156,12 +174,12 @@ impl From<pv_db::DbError> for TrpcError {
             }
             pv_db::DbError::CommandLeaseLost => {
                 return Self::new(TrpcCode::Conflict, err.to_string())
-                    .with_error_code("COMMAND_IN_PROGRESS");
+                    .with_error_code(COMMAND_IN_PROGRESS);
             }
             _ if err.is_busy() => {
                 return Self::new(
-                    TrpcCode::Conflict,
-                    "The local command store is temporarily busy. Retry the same command envelope.",
+                    TrpcCode::InternalServerError,
+                    "The database is temporarily busy",
                 )
                 .with_error_code(COMMAND_DATABASE_BUSY);
             }

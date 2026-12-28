@@ -176,6 +176,13 @@ fn resolve_bind_addr(host: &str, port: u16) -> Option<SocketAddr> {
 }
 
 impl ServerConfig {
+    /// The built web app, when this process serves it instead of forwarding to Fastify.
+    pub fn web_app_dir(&self) -> Option<&std::path::Path> {
+        self.static_web_dir
+            .as_deref()
+            .filter(|dir| dir.join("index.html").is_file())
+    }
+
     pub fn from_env() -> Self {
         let host = std::env::var("PUNTOVIVO_RS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
         let port: u16 = std::env::var("PUNTOVIVO_RS_PORT")
@@ -413,22 +420,15 @@ pub fn build_router(state: AppState) -> Router {
         .expose_headers([header::RETRY_AFTER])
         .allow_credentials(true);
 
-    let static_web_dir = state.config.static_web_dir.clone();
-
     let base = Router::new()
         .route("/api/health", get(procedures::health::http_health))
         .route("/api/realtime/subscribe", get(sse::subscribe))
         .route("/api/realtime/status", get(sse::status))
-        .route(
-            "/api/internal/realtime/publish",
-            post(sse::internal_publish),
-        )
+        .route(edge::INTERNAL_PUBLISH_PATH, post(sse::internal_publish))
         .route("/api/trpc/{*path}", any(trpc::handle_trpc))
         .route("/api/{*rest}", any(trpc::proxy_fallback));
 
-    let routed = if let Some(dir) = static_web_dir
-        && dir.join("index.html").is_file()
-    {
+    let routed = if let Some(dir) = state.config.web_app_dir() {
         let index_file = dir.join("index.html");
         base.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index_file)))
     } else {
@@ -826,8 +826,8 @@ mod tests {
             .unwrap();
 
         let slots = tokio::task::spawn_blocking(|| {
-            std::array::from_fn::<_, { security::Argon2Slots::MAX }, _>(|_| {
-                security::Argon2Slots::acquire()
+            std::array::from_fn::<_, { security::MAX_ARGON2_JOBS }, _>(|_| {
+                futures_executor::block_on(security::argon2_slot())
             })
         })
         .await
@@ -892,16 +892,18 @@ mod tests {
         ] {
             assert!(is_placeholder_secret(secret), "{secret}");
         }
-        assert!(!is_placeholder_secret("kP9x-Qz27-vLm4-Tn8w-Rb63-Yd1c-Hs5f"));
+        assert!(!is_placeholder_secret(&generate_ephemeral_jwt_secret()));
     }
 
     #[test]
-    fn a_busy_database_asks_for_a_retry_of_the_same_command() {
+    fn a_busy_database_is_a_conflict_only_for_a_command() {
         let busy = rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
             None,
         );
         let err = error::TrpcError::from(DbError::from(busy));
+        assert_eq!(err.code.http_status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let err = err.for_command();
         assert_eq!(err.error_code.as_deref(), Some("COMMAND_DATABASE_BUSY"));
         assert_eq!(err.code.http_status(), StatusCode::CONFLICT);
     }

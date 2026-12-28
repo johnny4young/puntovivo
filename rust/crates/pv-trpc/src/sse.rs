@@ -736,7 +736,7 @@ pub async fn internal_publish(
 
     let is_loopback = extensions
         .get::<ConnectInfo<SocketAddr>>()
-        .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback());
+        .is_some_and(|ConnectInfo(addr)| addr.ip().to_canonical().is_loopback());
     if !is_loopback {
         return (
             StatusCode::FORBIDDEN,
