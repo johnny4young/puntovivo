@@ -2,7 +2,7 @@
 
 **Idioma:** Español · [English](../../architecture/0033-desktop-stack-stays-on-electron.md)
 
-> Estado: aceptada
+> Estado: sustituida por [ADR-0042](./0042-rust-backend-strangler-and-webview-path.md)
 > Fecha: 5 de noviembre de 2026
 
 ## Contexto

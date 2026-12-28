@@ -53,7 +53,7 @@ estimates, and private work queues do not belong in ADRs.
 | [ADR-0030](./0030-colombia-pre-payroll-evidence.md)                      | Colombia pre-payroll evidence              | Accepted |
 | [ADR-0031](./0031-human-review-of-ai-payment-proposals.md)               | Human review of AI payment proposals       | Accepted |
 | [ADR-0032](./0032-embedded-server-worker-thread.md)                      | Embedded server in a worker thread         | Accepted |
-| [ADR-0033](./0033-desktop-stack-stays-on-electron.md)                    | Desktop stack stays on Electron            | Accepted |
+| [ADR-0033](./0033-desktop-stack-stays-on-electron.md)                    | Desktop stack stays on Electron            | Superseded |
 | [ADR-0034](./0034-server-worker-restart.md)                              | Restart the server worker after a crash    | Proposed |
 | [ADR-0035](./0035-backups-off-the-main-thread.md)                        | Build backup bundles off the main thread   | Proposed |
 | [ADR-0036](./0036-mid-day-register-handoff.md)                           | Mid-day register handoff                   | Accepted |
@@ -62,6 +62,7 @@ estimates, and private work queues do not belong in ADRs.
 | [ADR-0039](./0039-serial-scale-reader.md)                                | Serial scale reader in the main process    | Accepted |
 | [ADR-0040](./0040-owner-web-push.md)                                     | Owner web push from the local server       | Accepted |
 | [ADR-0041](./0041-single-canonical-drizzle-snapshot.md)                  | Single canonical Drizzle snapshot          | Accepted |
+| [ADR-0042](./0042-rust-backend-strangler-and-webview-path.md)            | Rust backend strangler and WebView path    | Accepted |
 
 ## Reusable implementation patterns
 
