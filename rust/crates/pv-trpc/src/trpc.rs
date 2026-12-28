@@ -88,6 +88,10 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("inventory.getMovement", ProcedureKind::Query),
     ("inventory.productStock", ProcedureKind::Query),
     ("inventory.listBalancesBySite", ProcedureKind::Query),
+    ("inventory.listEntries", ProcedureKind::Query),
+    ("inventory.adjustStock", ProcedureKind::Mutation),
+    ("inventory.createMovement", ProcedureKind::Mutation),
+    ("inventory.recordEntry", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -455,6 +459,18 @@ async fn dispatch_rust_procedure(
         }
         "inventory.listBalancesBySite" => {
             procedures::wave4::inventory_list_balances_by_site(state, ctx, input).await
+        }
+        "inventory.listEntries" => {
+            procedures::wave5::inventory_list_entries(state, ctx, input).await
+        }
+        "inventory.adjustStock" => {
+            procedures::wave5::inventory_adjust_stock(state, ctx, input).await
+        }
+        "inventory.createMovement" => {
+            procedures::wave5::inventory_create_movement(state, ctx, input).await
+        }
+        "inventory.recordEntry" => {
+            procedures::wave5::inventory_record_entry(state, ctx, input).await
         }
         _ => ProcedureOutcome::FallbackToFastify,
     }

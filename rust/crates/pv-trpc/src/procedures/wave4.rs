@@ -279,11 +279,27 @@ pub async fn inventory_list_movements(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
+    let effective_site_id = match ctx.paired_site_id {
+        Some(ref psid) => {
+            if let Some(ref req_sid) = parsed.site_id
+                && req_sid != psid
+            {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::Forbidden,
+                    "This terminal is paired to a different site and cannot operate on the requested site",
+                )
+                .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+            }
+            Some(psid.clone())
+        }
+        None => parsed.site_id,
+    };
+
     let input = ListMovementsInput {
         page: parsed.page,
         per_page: parsed.per_page,
         product_id: parsed.product_id,
-        site_id: parsed.site_id,
+        site_id: effective_site_id,
         movement_type: parsed.movement_type,
         from_date: parsed.from_date,
         to_date: parsed.to_date,
@@ -361,10 +377,20 @@ pub async fn inventory_get_movement(
 
     let db = state.db.clone();
     let id = parsed.id;
+    let paired_site_id = ctx.paired_site_id.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let movement = db
             .with_conn(|conn| get_inventory_movement(conn, &tenant_id, &id))?
             .ok_or_else(|| TrpcError::new(TrpcCode::NotFound, "Inventory movement not found"))?;
+        if let Some(ref psid) = paired_site_id
+            && movement.site_id.as_deref() != Some(psid.as_str())
+        {
+            return Err(TrpcError::new(
+                TrpcCode::Forbidden,
+                "This terminal is paired to a different site and cannot operate on the requested site",
+            )
+            .with_error_code("DEVICE_PAIRED_SITE_MISMATCH"));
+        }
         let val = serde_json::to_value(movement)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))
