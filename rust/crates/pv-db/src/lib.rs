@@ -33,6 +33,7 @@ pub mod sales_read;
 pub mod sales_void;
 pub mod sites;
 pub mod sync;
+pub mod transfers;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};

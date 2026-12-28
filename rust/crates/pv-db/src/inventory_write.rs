@@ -281,7 +281,7 @@ pub(crate) struct ProductValuationState {
     cogs_value_cents: i128,
     initial_cost: f64,
     cost: f64,
-    version: i64,
+    pub(crate) version: i64,
     stored_inventory_cents: Option<i64>,
     stored_cogs_cents: Option<i64>,
     stored_quantity: Option<f64>,
@@ -430,7 +430,7 @@ fn debit_value_cents(
     Ok(pool_cents + excess_cents)
 }
 
-fn plan_product_value_delta(
+pub(crate) fn plan_product_value_delta(
     state: &ProductValuationState,
     delta: f64,
 ) -> Result<ValueDeltaCents, InventoryWriteError> {
@@ -458,7 +458,7 @@ fn plan_product_value_delta(
     }
 }
 
-fn apply_product_value_delta(
+pub(crate) fn apply_product_value_delta(
     tx: &Transaction<'_>,
     before: &ProductValuationState,
     quantity_delta: f64,

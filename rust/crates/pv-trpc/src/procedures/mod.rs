@@ -17,6 +17,7 @@ pub mod purchasing;
 pub mod reference;
 pub mod reports;
 pub mod sales;
+pub mod transfers;
 
 use axum::http::HeaderValue;
 use serde_json::Value;

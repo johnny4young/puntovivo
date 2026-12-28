@@ -115,6 +115,12 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("inventory.adjustStock", ProcedureKind::Mutation),
     ("inventory.createMovement", ProcedureKind::Mutation),
     ("inventory.recordEntry", ProcedureKind::Mutation),
+    ("transfers.destinations", ProcedureKind::Query),
+    ("transfers.list", ProcedureKind::Query),
+    ("transfers.getById", ProcedureKind::Query),
+    ("transfers.create", ProcedureKind::Mutation),
+    ("transfers.receive", ProcedureKind::Mutation),
+    ("transfers.void", ProcedureKind::Mutation),
     ("reports.cash.reconciliation", ProcedureKind::Query),
     ("reports.receivables.negativeBalances", ProcedureKind::Query),
     ("reports.dayClose.checklist", ProcedureKind::Query),
@@ -542,6 +548,12 @@ async fn dispatch_rust_procedure(
         "inventory.recordEntry" => {
             procedures::inventory::inventory_record_entry(state, ctx, input).await
         }
+        "transfers.destinations" => procedures::transfers::destinations(state, ctx).await,
+        "transfers.list" => procedures::transfers::list(state, ctx, input).await,
+        "transfers.getById" => procedures::transfers::get_by_id(state, ctx, input).await,
+        "transfers.create" => procedures::transfers::create(state, ctx, input).await,
+        "transfers.receive" => procedures::transfers::receive(state, ctx, input).await,
+        "transfers.void" => procedures::transfers::void_transfer(state, ctx, input).await,
         "reports.cash.reconciliation" => {
             procedures::reports::cash_reconciliation(state, ctx, input).await
         }
