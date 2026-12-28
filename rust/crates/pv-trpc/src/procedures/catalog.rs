@@ -1,10 +1,10 @@
-//! Catalog procedures: full `categories.*` CRUD (`list`, `getById`, `tree`,
-//! `create`, `update`, `delete`), `products.categoryCounts`, and `products.topSelling`.
+//! Catalog and register-settings procedures: `categories.*`, `products.categoryCounts`,
+//! `products.topSelling`, `quickKeys.list`, and `cashCloseSettings.get`.
 
 use pv_db::catalog::{
     CategoryWriteError, ListCategoriesInput, create_category_tx, delete_category_tx,
-    get_category_by_id, list_categories, list_categories_tree, product_category_counts,
-    top_selling_products, update_category_tx,
+    get_cash_close_settings, get_category_by_id, list_categories, list_categories_tree,
+    list_site_quick_keys, product_category_counts, top_selling_products, update_category_tx,
 };
 use pv_db::ensure_tenant_site;
 use serde::Deserialize;
@@ -556,6 +556,108 @@ pub async fn products_top_selling(
             )?)
         })?;
         let val = serde_json::to_value(rows)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawListQuickKeysInput {
+    site_id: String,
+}
+
+pub async fn quick_keys_list(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawListQuickKeysInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid quickKeys.list input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "siteId is required",
+            )
+            .with_zod_field_error("siteId", "siteId is required")));
+        }
+    };
+    if parsed.site_id.is_empty() || parsed.site_id.len() > 64 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "siteId is required",
+        )
+        .with_zod_field_error("siteId", "siteId is required")));
+    }
+
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "quickKeys.list", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+
+    let db = state.db.clone();
+    let site_id = parsed.site_id;
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let rows = db.with_conn(|conn| -> Result<_, TrpcError> {
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
+            Ok(list_site_quick_keys(conn, &tenant_id, &site_id)?)
+        })?;
+        let val = serde_json::to_value(rows)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn cash_close_settings_get(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "cashCloseSettings.get", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_conn(|conn| get_cash_close_settings(conn, &tenant_id))?;
+        let val = serde_json::to_value(out)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))
     })

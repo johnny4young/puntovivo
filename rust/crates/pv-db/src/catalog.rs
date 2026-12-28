@@ -576,3 +576,158 @@ pub fn delete_category_tx(
     tx.commit()?;
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteQuickKeyRow {
+    pub id: String,
+    pub position: i64,
+    pub kind: String,
+    pub product_id: String,
+    pub product_name: String,
+    pub product_sku: String,
+    pub category_id: Option<String>,
+    pub sellable: bool,
+    pub unit_id: Option<String>,
+    pub unit_abbreviation: Option<String>,
+    pub label: Option<String>,
+    pub colour: Option<String>,
+    pub catalog_price: f64,
+}
+
+pub fn list_site_quick_keys(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<Vec<SiteQuickKeyRow>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT qk.id, qk.position, qk.kind, qk.product_id,
+                p.name, p.sku, p.category_id, p.is_active, p.catalog_type, p.price,
+                uxp.unit_id, u.abbreviation, uxp.price,
+                qk.label, qk.colour
+         FROM site_quick_keys qk
+         INNER JOIN products p
+           ON p.id = qk.product_id AND p.tenant_id = ?1
+         LEFT JOIN unit_x_product uxp
+           ON uxp.product_id = qk.product_id AND uxp.unit_id = qk.unit_id
+         LEFT JOIN units u
+           ON u.id = uxp.unit_id AND u.tenant_id = ?1
+         WHERE qk.tenant_id = ?1 AND qk.site_id = ?2
+         ORDER BY qk.position ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![tenant_id, site_id], |r| {
+            let is_active: Option<i64> = r.get(7)?;
+            let catalog_type: String = r.get(8)?;
+            let product_price: f64 = r.get(9)?;
+            let unit_price: Option<f64> = r.get(12)?;
+            Ok(SiteQuickKeyRow {
+                id: r.get(0)?,
+                position: r.get(1)?,
+                kind: r.get(2)?,
+                product_id: r.get(3)?,
+                product_name: r.get(4)?,
+                product_sku: r.get(5)?,
+                category_id: r.get(6)?,
+                sellable: is_active != Some(0) && catalog_type != "variant_parent",
+                unit_id: r.get(10)?,
+                unit_abbreviation: r.get(11)?,
+                label: r.get(13)?,
+                colour: r.get(14)?,
+                catalog_price: unit_price.unwrap_or(product_price),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CashCloseSettingsView {
+    pub blind_close: bool,
+    pub cash_rounding_step: Option<i64>,
+    pub allow_managers_profit_in_day_close: bool,
+    pub payment_fee_rates: serde_json::Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CashCloseSettingsResponse {
+    pub blind_close: bool,
+    pub cash_rounding_step: Option<i64>,
+    pub allow_managers_profit_in_day_close: bool,
+    pub payment_fee_rates: serde_json::Map<String, Value>,
+    pub defaults: CashCloseSettingsView,
+}
+
+const FEE_METHODS: &[&str] = &[
+    "cash",
+    "card",
+    "transfer",
+    "credit",
+    "loyalty",
+    "store_credit",
+    "other",
+];
+
+pub fn get_cash_close_settings(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<CashCloseSettingsResponse, DbError> {
+    let settings_raw: Option<String> = conn
+        .query_row(
+            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let root: Value = settings_raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| json!({}));
+    let cc = root.get("cashClose").and_then(Value::as_object);
+
+    let blind_close = cc
+        .and_then(|o| o.get("blindClose"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let cash_rounding_step = cc
+        .and_then(|o| o.get("cashRoundingStep"))
+        .and_then(Value::as_i64)
+        .filter(|&s| crate::money::is_valid_cash_rounding_step(s));
+    let allow_managers_profit_in_day_close = cc
+        .and_then(|o| o.get("allowManagersProfitInDayClose"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut fee_rates = serde_json::Map::new();
+    if let Some(raw_rates) = cc
+        .and_then(|o| o.get("paymentFeeRates"))
+        .and_then(Value::as_object)
+    {
+        for &method in FEE_METHODS {
+            if let Some(val) = raw_rates.get(method).and_then(Value::as_f64)
+                && val.is_finite()
+            {
+                let rounded = crate::money::round_money(val);
+                if rounded > 0.0 && rounded <= 100.0 {
+                    fee_rates.insert(method.to_string(), json!(rounded));
+                }
+            }
+        }
+    }
+
+    Ok(CashCloseSettingsResponse {
+        blind_close,
+        cash_rounding_step,
+        allow_managers_profit_in_day_close,
+        payment_fee_rates: fee_rates,
+        defaults: CashCloseSettingsView {
+            blind_close: true,
+            cash_rounding_step: None,
+            allow_managers_profit_in_day_close: false,
+            payment_fee_rates: serde_json::Map::new(),
+        },
+    })
+}
