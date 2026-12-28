@@ -19,6 +19,8 @@ pub mod quotations;
 pub mod reference;
 pub mod reports;
 pub mod sales;
+pub mod sequentials;
+pub mod sites;
 pub mod transfers;
 
 use axum::http::HeaderValue;
