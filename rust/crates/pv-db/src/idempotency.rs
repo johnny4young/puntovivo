@@ -463,6 +463,19 @@ pub fn mark_operation_completed(
     Ok(())
 }
 
+pub fn update_operation_summary(
+    conn: &Connection,
+    operation_event_id: &str,
+    summary: &Value,
+) -> Result<(), DbError> {
+    let summary_json = serde_json::to_string(summary).unwrap_or_else(|_| "null".into());
+    conn.execute(
+        "UPDATE operation_events SET summary = ?1 WHERE id = ?2",
+        params![summary_json, operation_event_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

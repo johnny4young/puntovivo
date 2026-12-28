@@ -90,7 +90,7 @@ pub struct NextLotHintDto {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SearchProductItem {
+pub struct ProductBaseRow {
     pub id: String,
     pub tenant_id: String,
     pub name: String,
@@ -142,6 +142,148 @@ pub struct SearchProductItem {
     pub provider_name: Option<String>,
     pub vat_rate_name: Option<String>,
     pub pharmacy: Option<PharmacyProfileDto>,
+}
+
+impl ProductBaseRow {
+    pub fn mask_cost_if_needed(&mut self, role: Option<&str>) {
+        if !can_view_product_cost(role) {
+            self.cost = None;
+            self.initial_cost = None;
+            self.margin_percent1 = None;
+            self.margin_percent2 = None;
+            self.margin_percent3 = None;
+            self.margin_amount1 = None;
+            self.margin_amount2 = None;
+            self.margin_amount3 = None;
+        }
+    }
+}
+
+const PRODUCT_SELECT_COLS: &str = "
+    products.id, products.tenant_id, products.name, products.sku, products.description,
+    products.category_id, products.price, products.price2, products.price3, products.cost,
+    products.margin_percent1, products.margin_percent2, products.margin_percent3,
+    products.margin_amount1, products.margin_amount2, products.margin_amount3,
+    products.tax_rate, products.tax_kind, products.vat_rate_id, products.provider_id,
+    products.location_id, products.initial_cost,
+    COALESCE((
+        SELECT product_stock_totals.total FROM product_stock_totals
+        WHERE product_stock_totals.product_id = products.id
+          AND product_stock_totals.tenant_id = products.tenant_id
+    ), 0) AS stock,
+    products.min_stock, products.sell_by_fraction, products.fraction_step,
+    products.fraction_minimum, products.tracks_stock, products.tracks_lots,
+    products.tracks_serials, products.is_returnable_container,
+    products.returnable_deposit_amount, products.catalog_type, products.variant_parent_id,
+    products.variant_axes, products.variant_values, products.variant_signature,
+    products.is_active, products.barcode, products.image_url, products.sync_status,
+    products.sync_version, products.version, products.created_at, products.updated_at,
+    categories.name, locations.code, locations.name, providers.name, vat_rates.name,
+    pharmacy_product_profiles.product_id,
+    pharmacy_product_profiles.active_ingredient,
+    pharmacy_product_profiles.generic_name,
+    pharmacy_product_profiles.concentration,
+    pharmacy_product_profiles.dosage_form,
+    pharmacy_product_profiles.administration_route,
+    pharmacy_product_profiles.presentation,
+    pharmacy_product_profiles.doses_per_pack,
+    pharmacy_product_profiles.cum_code,
+    pharmacy_product_profiles.manufacturer,
+    pharmacy_product_profiles.authorization_holder,
+    pharmacy_product_profiles.sanitary_registration,
+    pharmacy_product_profiles.registration_expires_at,
+    pharmacy_product_profiles.classification,
+    pharmacy_product_profiles.storage_conditions,
+    pharmacy_product_profiles.requires_cold_chain
+";
+
+fn map_product_base_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProductBaseRow> {
+    let variant_axes: Option<String> = r.get(34)?;
+    let variant_values: Option<String> = r.get(35)?;
+    let is_active_raw: Option<i64> = r.get(37)?;
+    let pharm_marker: Option<String> = r.get(50)?;
+    let pharmacy = if pharm_marker.is_some() {
+        let cold: Option<i64> = r.get(65)?;
+        Some(PharmacyProfileDto {
+            active_ingredient: r.get(51)?,
+            generic_name: r.get(52)?,
+            concentration: r.get(53)?,
+            dosage_form: r.get(54)?,
+            administration_route: r.get(55)?,
+            presentation: r.get(56)?,
+            doses_per_pack: r.get(57)?,
+            cum_code: r.get(58)?,
+            manufacturer: r.get(59)?,
+            authorization_holder: r.get(60)?,
+            sanitary_registration: r.get(61)?,
+            registration_expires_at: r.get(62)?,
+            classification: r.get(63)?,
+            storage_conditions: r.get(64)?,
+            requires_cold_chain: cold.map(|v| v != 0),
+        })
+    } else {
+        None
+    };
+    Ok(ProductBaseRow {
+        id: r.get(0)?,
+        tenant_id: r.get(1)?,
+        name: r.get(2)?,
+        sku: r.get(3)?,
+        description: r.get(4)?,
+        category_id: r.get(5)?,
+        price: r.get(6)?,
+        price2: r.get(7)?,
+        price3: r.get(8)?,
+        cost: Some(r.get(9)?),
+        margin_percent1: Some(r.get(10)?),
+        margin_percent2: Some(r.get(11)?),
+        margin_percent3: Some(r.get(12)?),
+        margin_amount1: Some(r.get(13)?),
+        margin_amount2: Some(r.get(14)?),
+        margin_amount3: Some(r.get(15)?),
+        tax_rate: r.get(16)?,
+        tax_kind: r.get(17)?,
+        vat_rate_id: r.get(18)?,
+        provider_id: r.get(19)?,
+        location_id: r.get(20)?,
+        initial_cost: Some(r.get(21)?),
+        stock: r.get(22)?,
+        min_stock: r.get(23)?,
+        sell_by_fraction: r.get::<_, i64>(24)? != 0,
+        fraction_step: r.get(25)?,
+        fraction_minimum: r.get(26)?,
+        tracks_stock: r.get::<_, i64>(27)? != 0,
+        tracks_lots: r.get::<_, i64>(28)? != 0,
+        tracks_serials: r.get::<_, i64>(29)? != 0,
+        is_returnable_container: r.get::<_, i64>(30)? != 0,
+        returnable_deposit_amount: r.get(31)?,
+        catalog_type: r.get(32)?,
+        variant_parent_id: r.get(33)?,
+        variant_axes: variant_axes.and_then(|s| serde_json::from_str(&s).ok()),
+        variant_values: variant_values.and_then(|s| serde_json::from_str(&s).ok()),
+        variant_signature: r.get(36)?,
+        is_active: is_active_raw.map(|v| v != 0),
+        barcode: r.get(38)?,
+        image_url: r.get(39)?,
+        sync_status: r.get(40)?,
+        sync_version: r.get(41)?,
+        version: r.get(42)?,
+        created_at: r.get(43)?,
+        updated_at: r.get(44)?,
+        category_name: r.get(45)?,
+        location_code: r.get(46)?,
+        location_name: r.get(47)?,
+        provider_name: r.get(48)?,
+        vat_rate_name: r.get(49)?,
+        pharmacy,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchProductItem {
+    #[serde(flatten)]
+    pub base: ProductBaseRow,
     pub site_stock: Option<f64>,
     pub other_sites: Option<Vec<SiteStockDto>>,
     pub unit_assignments: Vec<UnitAssignmentDto>,
@@ -564,42 +706,7 @@ fn hydrate_products(
     }
 
     let sql = format!(
-        "SELECT
-            products.id, products.tenant_id, products.name, products.sku, products.description,
-            products.category_id, products.price, products.price2, products.price3, products.cost,
-            products.margin_percent1, products.margin_percent2, products.margin_percent3,
-            products.margin_amount1, products.margin_amount2, products.margin_amount3,
-            products.tax_rate, products.tax_kind, products.vat_rate_id, products.provider_id,
-            products.location_id, products.initial_cost,
-            COALESCE((
-                SELECT product_stock_totals.total FROM product_stock_totals
-                WHERE product_stock_totals.product_id = products.id
-                  AND product_stock_totals.tenant_id = products.tenant_id
-            ), 0) AS stock,
-            products.min_stock, products.sell_by_fraction, products.fraction_step,
-            products.fraction_minimum, products.tracks_stock, products.tracks_lots,
-            products.tracks_serials, products.is_returnable_container,
-            products.returnable_deposit_amount, products.catalog_type, products.variant_parent_id,
-            products.variant_axes, products.variant_values, products.variant_signature,
-            products.is_active, products.barcode, products.image_url, products.sync_status,
-            products.sync_version, products.version, products.created_at, products.updated_at,
-            categories.name, locations.code, locations.name, providers.name, vat_rates.name,
-            pharmacy_product_profiles.product_id,
-            pharmacy_product_profiles.active_ingredient,
-            pharmacy_product_profiles.generic_name,
-            pharmacy_product_profiles.concentration,
-            pharmacy_product_profiles.dosage_form,
-            pharmacy_product_profiles.administration_route,
-            pharmacy_product_profiles.presentation,
-            pharmacy_product_profiles.doses_per_pack,
-            pharmacy_product_profiles.cum_code,
-            pharmacy_product_profiles.manufacturer,
-            pharmacy_product_profiles.authorization_holder,
-            pharmacy_product_profiles.sanitary_registration,
-            pharmacy_product_profiles.registration_expires_at,
-            pharmacy_product_profiles.classification,
-            pharmacy_product_profiles.storage_conditions,
-            pharmacy_product_profiles.requires_cold_chain
+        "SELECT {PRODUCT_SELECT_COLS}
          FROM (SELECT DISTINCT value AS id FROM json_each(?)) AS search_ids
          CROSS JOIN products
          LEFT JOIN categories ON products.category_id = categories.id
@@ -616,85 +723,10 @@ fn hydrate_products(
     let mut stmt = conn.prepare(&sql)?;
     let mut by_id: HashMap<String, SearchProductItem> = HashMap::new();
     let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
-        let variant_axes: Option<String> = r.get(34)?;
-        let variant_values: Option<String> = r.get(35)?;
-        let is_active_raw: Option<i64> = r.get(37)?;
-        let pharm_marker: Option<String> = r.get(50)?;
-        let pharmacy = if pharm_marker.is_some() {
-            let cold: Option<i64> = r.get(65)?;
-            Some(PharmacyProfileDto {
-                active_ingredient: r.get(51)?,
-                generic_name: r.get(52)?,
-                concentration: r.get(53)?,
-                dosage_form: r.get(54)?,
-                administration_route: r.get(55)?,
-                presentation: r.get(56)?,
-                doses_per_pack: r.get(57)?,
-                cum_code: r.get(58)?,
-                manufacturer: r.get(59)?,
-                authorization_holder: r.get(60)?,
-                sanitary_registration: r.get(61)?,
-                registration_expires_at: r.get(62)?,
-                classification: r.get(63)?,
-                storage_conditions: r.get(64)?,
-                requires_cold_chain: cold.map(|v| v != 0),
-            })
-        } else {
-            None
-        };
-        let price: f64 = r.get(6)?;
+        let base = map_product_base_row(r)?;
+        let price = base.price;
         Ok(SearchProductItem {
-            id: r.get(0)?,
-            tenant_id: r.get(1)?,
-            name: r.get(2)?,
-            sku: r.get(3)?,
-            description: r.get(4)?,
-            category_id: r.get(5)?,
-            price,
-            price2: r.get(7)?,
-            price3: r.get(8)?,
-            cost: Some(r.get(9)?),
-            margin_percent1: Some(r.get(10)?),
-            margin_percent2: Some(r.get(11)?),
-            margin_percent3: Some(r.get(12)?),
-            margin_amount1: Some(r.get(13)?),
-            margin_amount2: Some(r.get(14)?),
-            margin_amount3: Some(r.get(15)?),
-            tax_rate: r.get(16)?,
-            tax_kind: r.get(17)?,
-            vat_rate_id: r.get(18)?,
-            provider_id: r.get(19)?,
-            location_id: r.get(20)?,
-            initial_cost: Some(r.get(21)?),
-            stock: r.get(22)?,
-            min_stock: r.get(23)?,
-            sell_by_fraction: r.get::<_, i64>(24)? != 0,
-            fraction_step: r.get(25)?,
-            fraction_minimum: r.get(26)?,
-            tracks_stock: r.get::<_, i64>(27)? != 0,
-            tracks_lots: r.get::<_, i64>(28)? != 0,
-            tracks_serials: r.get::<_, i64>(29)? != 0,
-            is_returnable_container: r.get::<_, i64>(30)? != 0,
-            returnable_deposit_amount: r.get(31)?,
-            catalog_type: r.get(32)?,
-            variant_parent_id: r.get(33)?,
-            variant_axes: variant_axes.and_then(|s| serde_json::from_str(&s).ok()),
-            variant_values: variant_values.and_then(|s| serde_json::from_str(&s).ok()),
-            variant_signature: r.get(36)?,
-            is_active: is_active_raw.map(|v| v != 0),
-            barcode: r.get(38)?,
-            image_url: r.get(39)?,
-            sync_status: r.get(40)?,
-            sync_version: r.get(41)?,
-            version: r.get(42)?,
-            created_at: r.get(43)?,
-            updated_at: r.get(44)?,
-            category_name: r.get(45)?,
-            location_code: r.get(46)?,
-            location_name: r.get(47)?,
-            provider_name: r.get(48)?,
-            vat_rate_name: r.get(49)?,
-            pharmacy,
+            base,
             site_stock: None,
             other_sites: None,
             unit_assignments: Vec::new(),
@@ -707,7 +739,7 @@ fn hydrate_products(
     })?;
     for row in rows {
         let item = row?;
-        by_id.insert(item.id.clone(), item);
+        by_id.insert(item.base.id.clone(), item);
     }
 
     let mut ordered = Vec::with_capacity(product_ids.len());
@@ -971,11 +1003,10 @@ pub fn search_products(
         return Ok(items);
     }
 
-    let hydrated_ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+    let hydrated_ids: Vec<String> = items.iter().map(|i| i.base.id.clone()).collect();
     let mut assignments_map = load_unit_assignments(conn, &hydrated_ids)?;
 
     let sales_role = is_sales_role(user_role);
-    let can_view_cost = can_view_product_cost(user_role);
 
     let next_lots = if input.include_next_lot
         && sales_role
@@ -983,8 +1014,8 @@ pub fn search_products(
     {
         let lot_ids: Vec<String> = items
             .iter()
-            .filter(|i| i.tracks_lots)
-            .map(|i| i.id.clone())
+            .filter(|i| i.base.tracks_lots)
+            .map(|i| i.base.id.clone())
             .collect();
         resolve_next_lot_hints(conn, tenant_id, site_id, &lot_ids)?
     } else {
@@ -994,7 +1025,10 @@ pub fn search_products(
     if let Some(ref site_id) = input.site_id {
         let balances_map = load_site_balances(conn, tenant_id, &hydrated_ids)?;
         for item in &mut items {
-            let balances = balances_map.get(&item.id).map(Vec::as_slice).unwrap_or(&[]);
+            let balances = balances_map
+                .get(&item.base.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let on_hand = balances
                 .iter()
                 .find(|(b, _)| b.site_id == *site_id)
@@ -1019,7 +1053,7 @@ pub fn search_products(
     }
 
     for item in &mut items {
-        let assignments = assignments_map.remove(&item.id).unwrap_or_default();
+        let assignments = assignments_map.remove(&item.base.id).unwrap_or_default();
         let base_unit = assignments
             .iter()
             .find(|a| a.is_base)
@@ -1027,23 +1061,1029 @@ pub fn search_products(
         item.base_unit_id = base_unit.map(|u| u.unit_id.clone());
         item.base_unit_name = base_unit.and_then(|u| u.unit_name.clone());
         item.base_unit_abbreviation = base_unit.and_then(|u| u.unit_abbreviation.clone());
-        item.base_unit_price = base_unit.map_or(item.price, |u| u.price);
+        item.base_unit_price = base_unit.map_or(item.base.price, |u| u.price);
         item.unit_assignments = assignments;
-        item.next_lot = next_lots.get(&item.id).cloned();
-
-        if !can_view_cost {
-            item.cost = None;
-            item.initial_cost = None;
-            item.margin_percent1 = None;
-            item.margin_percent2 = None;
-            item.margin_percent3 = None;
-            item.margin_amount1 = None;
-            item.margin_amount2 = None;
-            item.margin_amount3 = None;
-        }
+        item.next_lot = next_lots.get(&item.base.id).cloned();
+        item.base.mask_cost_if_needed(user_role);
     }
 
     Ok(items)
+}
+
+#[derive(Debug, Clone)]
+pub struct ProductListInput {
+    pub page: i64,
+    pub per_page: i64,
+    pub search: Option<String>,
+    pub category_id: Option<String>,
+    pub is_active: Option<bool>,
+    pub include_variant_parents: bool,
+    pub pharmacy_only: Option<bool>,
+    pub site_id: Option<String>,
+    pub low_stock: Option<bool>,
+    pub max_margin_percent: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductListItem {
+    #[serde(flatten)]
+    pub base: ProductBaseRow,
+    pub site_stock: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductListResult {
+    pub items: Vec<ProductListItem>,
+    pub page: i64,
+    pub per_page: i64,
+    pub total_items: i64,
+    pub total_pages: i64,
+}
+
+pub fn list_products(
+    conn: &Connection,
+    tenant_id: &str,
+    user_role: Option<&str>,
+    input: &ProductListInput,
+) -> Result<ProductListResult, DbError> {
+    let searches_pharmacy = input.search.as_deref().is_some_and(|s| !s.is_empty())
+        && has_pharmacy_product_profiles(conn, tenant_id)?;
+
+    let mut conds = vec!["products.tenant_id = ?".to_string()];
+    let mut filter_vals: Vec<SqlValue> = vec![SqlValue::Text(tenant_id.to_string())];
+
+    if !input.include_variant_parents {
+        conds.push("products.catalog_type <> 'variant_parent'".to_string());
+    }
+    if let Some(ref s) = input.search
+        && !s.is_empty()
+    {
+        let pat = escape_like_literal(s);
+        if searches_pharmacy {
+            conds.push(
+                "(products.name LIKE ? ESCAPE '!'
+                  OR products.sku LIKE ? ESCAPE '!'
+                  OR pharmacy_product_profiles.active_ingredient LIKE ? ESCAPE '!'
+                  OR pharmacy_product_profiles.generic_name LIKE ? ESCAPE '!'
+                  OR pharmacy_product_profiles.sanitary_registration LIKE ? ESCAPE '!'
+                  OR pharmacy_product_profiles.manufacturer LIKE ? ESCAPE '!')"
+                    .to_string(),
+            );
+            for _ in 0..6 {
+                filter_vals.push(SqlValue::Text(pat.clone()));
+            }
+        } else {
+            conds.push(
+                "(products.name LIKE ? ESCAPE '!' OR products.sku LIKE ? ESCAPE '!')".to_string(),
+            );
+            filter_vals.push(SqlValue::Text(pat.clone()));
+            filter_vals.push(SqlValue::Text(pat));
+        }
+    }
+    if let Some(ref cat) = input.category_id {
+        conds.push("products.category_id = ?".to_string());
+        filter_vals.push(SqlValue::Text(cat.clone()));
+    }
+    if let Some(active) = input.is_active {
+        conds.push("products.is_active = ?".to_string());
+        filter_vals.push(SqlValue::Integer(i64::from(active)));
+    }
+    if input.pharmacy_only == Some(true) {
+        conds.push("pharmacy_product_profiles.product_id IS NOT NULL".to_string());
+    }
+    if input.low_stock == Some(true) {
+        conds.push("products.tracks_stock = 1".to_string());
+        conds.push(
+            "COALESCE((
+                SELECT product_stock_totals.total FROM product_stock_totals
+                WHERE product_stock_totals.product_id = products.id
+                  AND product_stock_totals.tenant_id = products.tenant_id
+            ), 0) <= products.min_stock"
+                .to_string(),
+        );
+    }
+    if let Some(max_margin) = input.max_margin_percent
+        && can_view_product_cost(user_role)
+    {
+        conds.push(
+            "products.price > 0 AND (products.price - products.cost) * 100.0 / products.price < ?"
+                .to_string(),
+        );
+        filter_vals.push(SqlValue::Real(max_margin));
+    }
+
+    let where_sql = conds.join(" AND ");
+    let counts_through_pharmacy = input.pharmacy_only == Some(true) || searches_pharmacy;
+    let total_items: i64 = if counts_through_pharmacy {
+        let mut count_vals = vec![SqlValue::Text(tenant_id.to_string())];
+        count_vals.extend(filter_vals.iter().cloned());
+        let count_sql = format!(
+            "SELECT COUNT(*) FROM products
+             LEFT JOIN pharmacy_product_profiles
+               ON pharmacy_product_profiles.product_id = products.id
+              AND pharmacy_product_profiles.tenant_id = ?
+             WHERE {where_sql}"
+        );
+        conn.query_row(&count_sql, rusqlite::params_from_iter(count_vals), |r| {
+            r.get(0)
+        })?
+    } else {
+        let count_sql = format!("SELECT COUNT(*) FROM products WHERE {where_sql}");
+        conn.query_row(
+            &count_sql,
+            rusqlite::params_from_iter(filter_vals.iter().cloned()),
+            |r| r.get(0),
+        )?
+    };
+
+    let (site_stock_expr, mut query_vals): (&str, Vec<SqlValue>) =
+        if let Some(ref sid) = input.site_id {
+            (
+                "COALESCE((
+                SELECT inventory_balances.on_hand FROM inventory_balances
+                WHERE inventory_balances.tenant_id = ?
+                  AND inventory_balances.site_id = ?
+                  AND inventory_balances.product_id = products.id
+            ), 0)",
+                vec![
+                    SqlValue::Text(tenant_id.to_string()),
+                    SqlValue::Text(sid.clone()),
+                ],
+            )
+        } else {
+            ("NULL", Vec::new())
+        };
+    query_vals.push(SqlValue::Text(tenant_id.to_string()));
+    query_vals.extend(filter_vals);
+    query_vals.push(SqlValue::Integer(input.per_page));
+    query_vals.push(SqlValue::Integer((input.page - 1) * input.per_page));
+
+    let list_sql = format!(
+        "SELECT {PRODUCT_SELECT_COLS}, {site_stock_expr} AS site_stock
+         FROM products
+         LEFT JOIN categories ON products.category_id = categories.id
+         LEFT JOIN locations ON products.location_id = locations.id
+         LEFT JOIN providers ON products.provider_id = providers.id
+         LEFT JOIN vat_rates ON products.vat_rate_id = vat_rates.id
+         LEFT JOIN pharmacy_product_profiles
+           ON pharmacy_product_profiles.product_id = products.id
+          AND pharmacy_product_profiles.tenant_id = ?
+         WHERE {where_sql}
+         ORDER BY products.rowid
+         LIMIT ? OFFSET ?"
+    );
+    let mut stmt = conn.prepare(&list_sql)?;
+    let items = stmt
+        .query_map(rusqlite::params_from_iter(query_vals), |r| {
+            let mut base = map_product_base_row(r)?;
+            base.mask_cost_if_needed(user_role);
+            let site_stock: Option<f64> = r.get(66)?;
+            Ok(ProductListItem { base, site_stock })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let total_pages = if total_items == 0 {
+        0
+    } else {
+        (total_items + input.per_page - 1) / input.per_page
+    };
+
+    Ok(ProductListResult {
+        items,
+        page: input.page,
+        per_page: input.per_page,
+        total_items,
+        total_pages,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderAssignmentDto {
+    pub id: String,
+    pub product_id: String,
+    pub provider_id: String,
+    pub provider_name: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaxComponentDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_id: Option<String>,
+    pub component_key: String,
+    pub vat_rate_id: Option<String>,
+    pub tax_kind: String,
+    pub tax_rate: f64,
+    pub position: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductDetail {
+    #[serde(flatten)]
+    pub base: ProductBaseRow,
+    pub unit_assignments: Vec<UnitAssignmentDto>,
+    pub provider_assignments: Vec<ProviderAssignmentDto>,
+    pub tax_components: Vec<TaxComponentDto>,
+    pub pharmacy_profile_locks: Vec<String>,
+    pub site_stock: Option<f64>,
+}
+
+fn load_single_product_base(
+    conn: &Connection,
+    tenant_id: &str,
+    product_id: &str,
+) -> Result<Option<ProductBaseRow>, DbError> {
+    let sql = format!(
+        "SELECT {PRODUCT_SELECT_COLS}
+         FROM products
+         LEFT JOIN categories ON products.category_id = categories.id
+         LEFT JOIN locations ON products.location_id = locations.id
+         LEFT JOIN providers ON products.provider_id = providers.id
+         LEFT JOIN vat_rates ON products.vat_rate_id = vat_rates.id
+         LEFT JOIN pharmacy_product_profiles
+           ON pharmacy_product_profiles.product_id = products.id
+          AND pharmacy_product_profiles.tenant_id = ?1
+         WHERE products.id = ?2 AND products.tenant_id = ?1
+         LIMIT 1"
+    );
+    Ok(conn
+        .query_row(&sql, params![tenant_id, product_id], map_product_base_row)
+        .optional()?)
+}
+
+fn load_site_stock_for_one(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: Option<&str>,
+    product_id: &str,
+) -> Result<Option<f64>, DbError> {
+    let Some(sid) = site_id else {
+        return Ok(None);
+    };
+    let on_hand: Option<f64> = conn
+        .query_row(
+            "SELECT on_hand FROM inventory_balances
+             WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3
+             LIMIT 1",
+            params![tenant_id, sid, product_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(Some(on_hand.unwrap_or(0.0)))
+}
+
+fn resolve_pharmacy_profile_locks(
+    conn: &Connection,
+    tenant_id: &str,
+    product_id: &str,
+    current_stock: f64,
+    sanitary_registration: Option<&str>,
+) -> Result<Vec<String>, DbError> {
+    let mut reasons = Vec::new();
+    if !current_stock.is_finite() || current_stock.abs() > 1e-9 {
+        reasons.push("stock".to_string());
+    }
+    let has_open_draft: Option<String> = conn
+        .query_row(
+            "SELECT si.id FROM sale_items si
+             INNER JOIN sales s ON s.id = si.sale_id AND s.tenant_id = ?1
+             WHERE si.product_id = ?2 AND s.status = 'draft'
+             LIMIT 1",
+            params![tenant_id, product_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_open_draft.is_some() {
+        reasons.push("open_draft".to_string());
+    }
+    let has_lot_history: Option<String> = conn
+        .query_row(
+            "SELECT id FROM inventory_lots
+             WHERE tenant_id = ?1 AND product_id = ?2
+             LIMIT 1",
+            params![tenant_id, product_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_lot_history.is_some() {
+        reasons.push("lot_history".to_string());
+    }
+    let has_evidence: Option<String> = conn
+        .query_row(
+            "SELECT id FROM pharmacy_prescription_evidence
+             WHERE tenant_id = ?1 AND product_id = ?2
+             LIMIT 1",
+            params![tenant_id, product_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_evidence.is_some() {
+        reasons.push("evidence_history".to_string());
+    }
+
+    let norm_reg = sanitary_registration
+        .filter(|s| !s.trim().is_empty())
+        .map(normalize_sanitary_registration);
+    let scopes: Vec<String> = if let Some(ref reg) = norm_reg {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT scope_type FROM pharmacy_recalls
+             WHERE tenant_id = ?1 AND status = 'active'
+               AND ((scope_type = 'product' AND product_id = ?2)
+                 OR (scope_type = 'sanitary_registration' AND sanitary_registration = ?3))
+             LIMIT 2",
+        )?;
+        stmt.query_map(params![tenant_id, product_id, reg], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT scope_type FROM pharmacy_recalls
+             WHERE tenant_id = ?1 AND status = 'active'
+               AND scope_type = 'product' AND product_id = ?2
+             LIMIT 2",
+        )?;
+        stmt.query_map(params![tenant_id, product_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if scopes.iter().any(|s| s == "product") {
+        reasons.push("active_product_recall".to_string());
+    }
+    if scopes.iter().any(|s| s == "sanitary_registration") {
+        reasons.push("active_registration_recall".to_string());
+    }
+    Ok(reasons)
+}
+
+pub fn get_product_by_id(
+    conn: &Connection,
+    tenant_id: &str,
+    user_role: Option<&str>,
+    product_id: &str,
+    site_id: Option<&str>,
+) -> Result<Option<ProductDetail>, DbError> {
+    let Some(mut base) = load_single_product_base(conn, tenant_id, product_id)? else {
+        return Ok(None);
+    };
+
+    let unit_assignments = load_unit_assignments(conn, &[product_id.to_string()])?
+        .remove(product_id)
+        .unwrap_or_default();
+
+    let mut prov_stmt = conn.prepare(
+        "SELECT pxp.id, pxp.product_id, pxp.provider_id, p.name, pxp.created_at, pxp.updated_at
+         FROM product_x_provider pxp
+         INNER JOIN providers p ON pxp.provider_id = p.id
+         WHERE pxp.product_id = ?1",
+    )?;
+    let provider_assignments = prov_stmt
+        .query_map(params![product_id], |r| {
+            Ok(ProviderAssignmentDto {
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                provider_id: r.get(2)?,
+                provider_name: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut tax_stmt = conn.prepare(
+        "SELECT product_id, component_key, vat_rate_id, tax_kind, tax_rate, position
+         FROM product_tax_components
+         WHERE tenant_id = ?1 AND product_id = ?2
+         ORDER BY position ASC",
+    )?;
+    let mut tax_components = tax_stmt
+        .query_map(params![tenant_id, product_id], |r| {
+            Ok(TaxComponentDto {
+                product_id: Some(r.get(0)?),
+                component_key: r.get(1)?,
+                vat_rate_id: r.get(2)?,
+                tax_kind: r.get(3)?,
+                tax_rate: r.get(4)?,
+                position: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if tax_components.is_empty() {
+        let component_key = match &base.vat_rate_id {
+            Some(vid) => format!("vat:{vid}"),
+            None => format!("legacy:{}:{:.6}", base.tax_kind, base.tax_rate),
+        };
+        tax_components.push(TaxComponentDto {
+            product_id: None,
+            component_key,
+            vat_rate_id: base.vat_rate_id.clone(),
+            tax_kind: base.tax_kind.clone(),
+            tax_rate: base.tax_rate,
+            position: 0,
+        });
+    }
+
+    let pharmacy_profile_locks = if let Some(ref pharm) = base.pharmacy {
+        resolve_pharmacy_profile_locks(
+            conn,
+            tenant_id,
+            product_id,
+            base.stock,
+            pharm.sanitary_registration.as_deref(),
+        )?
+    } else {
+        Vec::new()
+    };
+
+    let site_stock = load_site_stock_for_one(conn, tenant_id, site_id, product_id)?;
+    base.mask_cost_if_needed(user_role);
+
+    Ok(Some(ProductDetail {
+        base,
+        unit_assignments,
+        provider_assignments,
+        tax_components,
+        pharmacy_profile_locks,
+        site_stock,
+    }))
+}
+
+// =============================================================================
+// GS1 barcode parser & lookupByBarcode
+// =============================================================================
+
+#[derive(Debug, Clone)]
+pub struct Gs1PrefixConfig {
+    pub weight: Vec<String>,
+    pub price: Vec<String>,
+}
+
+impl Default for Gs1PrefixConfig {
+    fn default() -> Self {
+        Self {
+            weight: ["20", "22", "24", "26", "28"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            price: ["21", "23", "25", "27", "29"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SiteGs1ParseOptions {
+    pub gs1_scheme: String,
+    pub gs1_prefixes: Option<Gs1PrefixConfig>,
+    pub gs1_price_divisor: f64,
+}
+
+impl Default for SiteGs1ParseOptions {
+    fn default() -> Self {
+        Self {
+            gs1_scheme: "generic".to_string(),
+            gs1_prefixes: None,
+            gs1_price_divisor: 100.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedScan {
+    pub kind: String,
+    pub code: String,
+    pub lookup_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_kg: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_major: Option<f64>,
+    pub checksum_valid: bool,
+}
+
+fn validate_ean13_checksum(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    if bytes.len() != 13 || !bytes.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    for (i, &b) in bytes[..12].iter().enumerate() {
+        let d = u32::from(b - b'0');
+        sum += if i % 2 == 0 { d } else { d * 3 };
+    }
+    let check = (10 - (sum % 10)) % 10;
+    check == u32::from(bytes[12] - b'0')
+}
+
+fn validate_ean8_checksum(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    if bytes.len() != 8 || !bytes.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    for (i, &b) in bytes[..7].iter().enumerate() {
+        let d = u32::from(b - b'0');
+        sum += if i % 2 == 0 { d * 3 } else { d };
+    }
+    let check = (10 - (sum % 10)) % 10;
+    check == u32::from(bytes[7] - b'0')
+}
+
+fn validate_upca_checksum(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    if bytes.len() != 12 || !bytes.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    for (i, &b) in bytes[..11].iter().enumerate() {
+        let d = u32::from(b - b'0');
+        sum += if i % 2 == 0 { d * 3 } else { d };
+    }
+    let check = (10 - (sum % 10)) % 10;
+    check == u32::from(bytes[11] - b'0')
+}
+
+pub fn parse_scan(raw_code: &str, options: Option<&SiteGs1ParseOptions>) -> ParsedScan {
+    let code = raw_code.trim().to_string();
+    let scheme = options.map(|o| o.gs1_scheme.as_str()).unwrap_or("generic");
+
+    if code.is_empty() || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return ParsedScan {
+            kind: "unknown".to_string(),
+            code: code.clone(),
+            lookup_code: code,
+            weight_kg: None,
+            price_major: None,
+            checksum_valid: false,
+        };
+    }
+
+    match code.len() {
+        8 => {
+            let ok = validate_ean8_checksum(&code);
+            ParsedScan {
+                kind: if ok { "ean8" } else { "unknown" }.to_string(),
+                code: code.clone(),
+                lookup_code: code,
+                weight_kg: None,
+                price_major: None,
+                checksum_valid: ok,
+            }
+        }
+        12 => {
+            let ok = validate_upca_checksum(&code);
+            ParsedScan {
+                kind: if ok { "upc-a" } else { "unknown" }.to_string(),
+                code: code.clone(),
+                lookup_code: code,
+                weight_kg: None,
+                price_major: None,
+                checksum_valid: ok,
+            }
+        }
+        13 => {
+            let ean13_ok = validate_ean13_checksum(&code);
+            if code.starts_with('2') && matches!(scheme, "generic" | "co" | "mx" | "cl") {
+                let default_cfg = Gs1PrefixConfig::default();
+                let cfg = options
+                    .and_then(|o| o.gs1_prefixes.as_ref())
+                    .unwrap_or(&default_cfg);
+                let prefix = &code[0..2];
+                let is_weight = cfg.weight.iter().any(|p| p == prefix);
+                let is_price = cfg.price.iter().any(|p| p == prefix);
+                if is_weight != is_price
+                    && let Ok(payload) = code[7..12].parse::<f64>()
+                {
+                    let sku = code[2..7].to_string();
+                    if is_weight {
+                        let weight_kg = ((payload / 1000.0) * 1000.0).round() / 1000.0;
+                        return ParsedScan {
+                            kind: "gs1-weight".to_string(),
+                            code,
+                            lookup_code: sku,
+                            weight_kg: Some(weight_kg),
+                            price_major: None,
+                            checksum_valid: ean13_ok,
+                        };
+                    }
+                    let divisor = options.map(|o| o.gs1_price_divisor).unwrap_or(100.0);
+                    let price_major = ((payload / divisor) * 100.0).round() / 100.0;
+                    return ParsedScan {
+                        kind: "gs1-price".to_string(),
+                        code,
+                        lookup_code: sku,
+                        weight_kg: None,
+                        price_major: Some(price_major),
+                        checksum_valid: ean13_ok,
+                    };
+                }
+            }
+            ParsedScan {
+                kind: if ean13_ok { "ean13" } else { "unknown" }.to_string(),
+                code: code.clone(),
+                lookup_code: code,
+                weight_kg: None,
+                price_major: None,
+                checksum_valid: ean13_ok,
+            }
+        }
+        _ => ParsedScan {
+            kind: "unknown".to_string(),
+            code: code.clone(),
+            lookup_code: code,
+            weight_kg: None,
+            price_major: None,
+            checksum_valid: false,
+        },
+    }
+}
+
+fn parse_valid_gs1_prefix_config(val: &Value) -> Option<Gs1PrefixConfig> {
+    let obj = val.as_object()?;
+    if obj.len() != 2 || !obj.contains_key("weight") || !obj.contains_key("price") {
+        return None;
+    }
+    let valid_prefixes = ["20", "21", "22", "23", "24", "25", "26", "27", "28", "29"];
+    let mut seen = HashSet::new();
+    let parse_arr = |key: &str, seen: &mut HashSet<String>| -> Option<Vec<String>> {
+        let arr = obj.get(key)?.as_array()?;
+        if arr.len() > 10 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for v in arr {
+            let s = v.as_str()?;
+            if !valid_prefixes.contains(&s) || !seen.insert(s.to_string()) {
+                return None;
+            }
+            out.push(s.to_string());
+        }
+        Some(out)
+    };
+    let weight = parse_arr("weight", &mut seen)?;
+    let price = parse_arr("price", &mut seen)?;
+    if seen.is_empty() {
+        return None;
+    }
+    Some(Gs1PrefixConfig { weight, price })
+}
+
+fn resolve_site_gs1_parse_options(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: Option<&str>,
+) -> Result<SiteGs1ParseOptions, DbError> {
+    let Some(sid) = site_id else {
+        return Ok(SiteGs1ParseOptions {
+            gs1_scheme: "none".to_string(),
+            gs1_prefixes: None,
+            gs1_price_divisor: 100.0,
+        });
+    };
+    let config_raw: Option<String> = conn
+        .query_row(
+            "SELECT config FROM site_peripherals
+             WHERE tenant_id = ?1 AND site_id = ?2
+               AND kind = 'scanner' AND driver = 'wedge' AND is_active = 1
+             LIMIT 1",
+            params![tenant_id, sid],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(raw) = config_raw else {
+        return Ok(SiteGs1ParseOptions::default());
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(SiteGs1ParseOptions {
+            gs1_scheme: "none".to_string(),
+            gs1_prefixes: None,
+            gs1_price_divisor: 100.0,
+        });
+    };
+    let Some(obj) = val.as_object() else {
+        return Ok(SiteGs1ParseOptions {
+            gs1_scheme: "none".to_string(),
+            gs1_prefixes: None,
+            gs1_price_divisor: 100.0,
+        });
+    };
+    let gs1_scheme = match obj.get("gs1Scheme") {
+        None => "generic".to_string(),
+        Some(Value::String(s)) if matches!(s.as_str(), "none" | "generic" | "co" | "mx" | "cl") => {
+            s.clone()
+        }
+        _ => {
+            return Ok(SiteGs1ParseOptions {
+                gs1_scheme: "none".to_string(),
+                gs1_prefixes: None,
+                gs1_price_divisor: 100.0,
+            });
+        }
+    };
+    let gs1_prefixes = match obj.get("gs1Prefixes") {
+        None | Some(Value::Null) => None,
+        Some(v) => match parse_valid_gs1_prefix_config(v) {
+            Some(cfg) => Some(cfg),
+            None => {
+                return Ok(SiteGs1ParseOptions {
+                    gs1_scheme: "none".to_string(),
+                    gs1_prefixes: None,
+                    gs1_price_divisor: 100.0,
+                });
+            }
+        },
+    };
+    let gs1_price_divisor = match obj.get("gs1PriceDivisor") {
+        None => 100.0,
+        Some(v) => match v.as_f64() {
+            Some(1.0) => 1.0,
+            Some(100.0) => 100.0,
+            _ => {
+                return Ok(SiteGs1ParseOptions {
+                    gs1_scheme: "none".to_string(),
+                    gs1_prefixes: None,
+                    gs1_price_divisor: 100.0,
+                });
+            }
+        },
+    };
+    Ok(SiteGs1ParseOptions {
+        gs1_scheme,
+        gs1_prefixes,
+        gs1_price_divisor,
+    })
+}
+
+fn round_quantity_12(val: f64) -> f64 {
+    let factor = 1e12_f64;
+    (val * factor).round() / factor
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BarcodeProductDto {
+    #[serde(flatten)]
+    pub base: ProductBaseRow,
+    pub site_stock: Option<f64>,
+    pub unit_assignments: Vec<UnitAssignmentDto>,
+    pub base_unit_id: Option<String>,
+    pub base_unit_name: Option<String>,
+    pub base_unit_abbreviation: Option<String>,
+    pub base_unit_price: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BarcodeLookupResult {
+    pub product: BarcodeProductDto,
+    pub parsed: ParsedScan,
+    pub resolved_unit_id: Option<String>,
+    pub resolved_unit_price: Option<f64>,
+    pub suggested_quantity: Option<f64>,
+    pub suggested_price: Option<f64>,
+}
+
+#[derive(Debug)]
+pub enum BarcodeLookupError {
+    CheckDigitInvalid,
+    PriceFractionalUnsupported {
+        product: String,
+    },
+    WeightUnitUnsupported {
+        product: String,
+    },
+    QuantityInvalid {
+        product: String,
+        quantity: f64,
+    },
+    QuantityNotWhole {
+        product: String,
+        quantity: f64,
+    },
+    FractionPolicyMissing {
+        product: String,
+    },
+    QuantityBelowMinimum {
+        product: String,
+        fraction_minimum: f64,
+        quantity: f64,
+    },
+    QuantityNotAligned {
+        product: String,
+        fraction_step: f64,
+        quantity: f64,
+    },
+    Db(DbError),
+}
+
+impl From<DbError> for BarcodeLookupError {
+    fn from(e: DbError) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl From<rusqlite::Error> for BarcodeLookupError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(e))
+    }
+}
+
+fn validate_sale_quantity_for_product(
+    quantity: f64,
+    product: &ProductBaseRow,
+) -> Result<(), BarcodeLookupError> {
+    const FRACTION_EPSILON: f64 = 1e-9;
+    if !quantity.is_finite() || quantity <= 0.0 {
+        return Err(BarcodeLookupError::QuantityInvalid {
+            product: product.name.clone(),
+            quantity,
+        });
+    }
+    if !product.sell_by_fraction {
+        if (quantity - quantity.round()).abs() >= FRACTION_EPSILON {
+            return Err(BarcodeLookupError::QuantityNotWhole {
+                product: product.name.clone(),
+                quantity,
+            });
+        }
+        return Ok(());
+    }
+    let (Some(step), Some(minimum)) = (product.fraction_step, product.fraction_minimum) else {
+        return Err(BarcodeLookupError::FractionPolicyMissing {
+            product: product.name.clone(),
+        });
+    };
+    if quantity + FRACTION_EPSILON < minimum {
+        return Err(BarcodeLookupError::QuantityBelowMinimum {
+            product: product.name.clone(),
+            fraction_minimum: minimum,
+            quantity,
+        });
+    }
+    let ratio = quantity / step;
+    if (ratio - ratio.round()).abs() >= FRACTION_EPSILON {
+        return Err(BarcodeLookupError::QuantityNotAligned {
+            product: product.name.clone(),
+            fraction_step: step,
+            quantity,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn lookup_product_by_barcode(
+    conn: &Connection,
+    tenant_id: &str,
+    user_role: Option<&str>,
+    raw_barcode: &str,
+    parse_policy: &str,
+    explicit_site_id: Option<&str>,
+    context_site_id: Option<&str>,
+) -> Result<Option<BarcodeLookupResult>, BarcodeLookupError> {
+    let trimmed = raw_barcode.trim();
+    let is_gs1_prefix2 = trimmed.len() == 13
+        && trimmed.starts_with('2')
+        && trimmed.bytes().all(|b| b.is_ascii_digit());
+    let scanner_opts = if is_gs1_prefix2 {
+        Some(resolve_site_gs1_parse_options(
+            conn,
+            tenant_id,
+            explicit_site_id.or(context_site_id),
+        )?)
+    } else {
+        None
+    };
+    let parsed = parse_scan(raw_barcode, scanner_opts.as_ref());
+
+    let failed_known_checksum = !parsed.checksum_valid
+        && !parsed.code.is_empty()
+        && parsed.code.bytes().all(|b| b.is_ascii_digit())
+        && matches!(parsed.code.len(), 8 | 12 | 13);
+    if parse_policy == "strict" && failed_known_checksum {
+        return Err(BarcodeLookupError::CheckDigitInvalid);
+    }
+
+    let lookup_code = &parsed.lookup_code;
+    let base_sql = format!(
+        "SELECT {PRODUCT_SELECT_COLS}
+         FROM products
+         LEFT JOIN categories ON products.category_id = categories.id
+         LEFT JOIN locations ON products.location_id = locations.id
+         LEFT JOIN providers ON products.provider_id = providers.id
+         LEFT JOIN vat_rates ON products.vat_rate_id = vat_rates.id
+         LEFT JOIN pharmacy_product_profiles
+           ON pharmacy_product_profiles.product_id = products.id
+          AND pharmacy_product_profiles.tenant_id = ?1
+         WHERE products.tenant_id = ?1
+           AND products.is_active = 1
+           AND products.catalog_type <> 'variant_parent'
+           AND products.barcode = ?2
+         LIMIT 1"
+    );
+    let mut item: Option<ProductBaseRow> = conn
+        .query_row(
+            &base_sql,
+            params![tenant_id, lookup_code],
+            map_product_base_row,
+        )
+        .optional()?;
+
+    let mut resolved_unit_id: Option<String> = None;
+    if item.is_none() && parsed.kind != "gs1-weight" && parsed.kind != "gs1-price" {
+        let packaging: Option<(String, String)> = conn
+            .query_row(
+                "SELECT uxp.product_id, uxp.unit_id
+                 FROM unit_x_product uxp
+                 INNER JOIN products p ON uxp.product_id = p.id
+                 WHERE p.tenant_id = ?1
+                   AND p.is_active = 1
+                   AND p.catalog_type <> 'variant_parent'
+                   AND uxp.barcode = ?2
+                 ORDER BY uxp.is_base DESC, uxp.unit_id ASC, uxp.product_id ASC
+                 LIMIT 1",
+                params![tenant_id, lookup_code],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((product_id, unit_id)) = packaging {
+            resolved_unit_id = Some(unit_id);
+            item = load_single_product_base(conn, tenant_id, &product_id)?;
+        }
+    }
+
+    let Some(mut base) = item else {
+        return Ok(None);
+    };
+
+    if parsed.kind == "gs1-price" && base.sell_by_fraction {
+        return Err(BarcodeLookupError::PriceFractionalUnsupported { product: base.name });
+    }
+
+    let unit_assignments = load_unit_assignments(conn, &[base.id.clone()])?
+        .remove(&base.id)
+        .unwrap_or_default();
+    let base_unit = unit_assignments
+        .iter()
+        .find(|a| a.is_base)
+        .or_else(|| unit_assignments.first());
+    let explicit_base_unit = unit_assignments.iter().find(|a| a.is_base);
+
+    let mut suggested_quantity: Option<f64> = None;
+    if parsed.kind == "gs1-weight"
+        && let Some(weight_kg) = parsed.weight_kg
+    {
+        let valid_mass_unit = explicit_base_unit.filter(|u| {
+            u.unit_dimension.as_deref() == Some("mass")
+                && u.unit_is_active != Some(false)
+                && u.unit_reference_factor
+                    .is_some_and(|f| f.is_finite() && f > 0.0)
+        });
+        let Some(mass_unit) = valid_mass_unit else {
+            return Err(BarcodeLookupError::WeightUnitUnsupported { product: base.name });
+        };
+        let factor = mass_unit.unit_reference_factor.unwrap_or(1000.0);
+        let qty = round_quantity_12((weight_kg * 1000.0) / factor);
+        validate_sale_quantity_for_product(qty, &base)?;
+        suggested_quantity = Some(qty);
+    }
+
+    let resolved_unit_price = resolved_unit_id.as_deref().and_then(|uid| {
+        unit_assignments
+            .iter()
+            .find(|a| a.unit_id == uid)
+            .map(|a| a.price)
+    });
+    let site_stock = load_site_stock_for_one(conn, tenant_id, explicit_site_id, &base.id)?;
+    let base_unit_id = base_unit.map(|u| u.unit_id.clone());
+    let base_unit_name = base_unit.and_then(|u| u.unit_name.clone());
+    let base_unit_abbreviation = base_unit.and_then(|u| u.unit_abbreviation.clone());
+    let base_unit_price = base_unit.map_or(base.price, |u| u.price);
+    base.mask_cost_if_needed(user_role);
+
+    let suggested_price = parsed.price_major;
+    Ok(Some(BarcodeLookupResult {
+        product: BarcodeProductDto {
+            base,
+            site_stock,
+            unit_assignments,
+            base_unit_id,
+            base_unit_name,
+            base_unit_abbreviation,
+            base_unit_price,
+        },
+        parsed,
+        resolved_unit_id,
+        resolved_unit_price,
+        suggested_quantity,
+        suggested_price,
+    }))
 }
 
 #[cfg(test)]
@@ -1072,5 +2112,30 @@ mod tests {
     #[test]
     fn encodes_tenant_scope_hex() {
         assert_eq!(product_search_tenant_scope("t1"), "t7431");
+    }
+
+    #[test]
+    fn parses_ean13_and_gs1_weight_and_price_labels() {
+        let ean = parse_scan("7701234567897", None);
+        assert_eq!(ean.kind, "ean13");
+        assert!(ean.checksum_valid);
+        assert_eq!(ean.lookup_code, "7701234567897");
+
+        // Prefix 20 (weight): SKU 01234, 1250g -> 1.25 kg
+        let w = parse_scan("2001234012507", None);
+        assert_eq!(w.kind, "gs1-weight");
+        assert_eq!(w.lookup_code, "01234");
+        assert_eq!(w.weight_kg, Some(1.25));
+
+        // Prefix 21 (price): SKU 01234, 15000 with divisor 1 -> 15000 COP
+        let opts = SiteGs1ParseOptions {
+            gs1_scheme: "co".to_string(),
+            gs1_prefixes: None,
+            gs1_price_divisor: 1.0,
+        };
+        let p = parse_scan("2101234150003", Some(&opts));
+        assert_eq!(p.kind, "gs1-price");
+        assert_eq!(p.lookup_code, "01234");
+        assert_eq!(p.price_major, Some(15000.0));
     }
 }

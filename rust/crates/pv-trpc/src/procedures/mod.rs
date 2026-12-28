@@ -4,6 +4,7 @@ pub mod auth;
 pub mod bootstrap;
 pub mod cash_sessions;
 pub mod catalog;
+pub mod customers;
 pub mod health;
 pub mod locale;
 pub mod products;

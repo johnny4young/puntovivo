@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auth;
 pub mod cash_sessions;
 pub mod catalog;
+pub mod customers;
 pub mod health;
 pub mod idempotency;
 pub mod locale;

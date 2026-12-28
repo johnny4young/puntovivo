@@ -92,7 +92,7 @@ pub fn sha256_hex(input: &str) -> String {
 /// Normalizes whole-valued floats (e.g. `15000.0`) to JSON integers (`15000`) so
 /// Rust `serde_json` matches JavaScript `JSON.stringify` byte-for-byte when
 /// Fastify's `verifyAuditChain` re-parses and re-hashes stored JSON snapshots.
-fn normalize_js_json(value: &Value) -> Value {
+pub(crate) fn normalize_js_json(value: &Value) -> Value {
     match value {
         Value::Number(n) => {
             if let Some(f) = n.as_f64()

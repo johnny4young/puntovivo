@@ -16,7 +16,7 @@ use crate::context::{RequestContext, build_request_context, enforce_csrf_hook};
 use crate::error::{TrpcCode, TrpcError, wrap_success};
 use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
 
-/// Procedures implemented natively in Rust across Wave 1 + Wave 2A/2B.
+/// Procedures implemented natively in Rust across Wave 1 + Wave 2A/2B/2C.
 pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("health.check", ProcedureKind::Query),
     ("auth.login", ProcedureKind::Mutation),
@@ -33,6 +33,10 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("cashSessions.listRecent", ProcedureKind::Query),
     ("cashSessions.report", ProcedureKind::Query),
     ("cashSessions.movements", ProcedureKind::Query),
+    ("cashSessions.pendingChecks", ProcedureKind::Query),
+    ("cashSessions.registerAssignments", ProcedureKind::Query),
+    ("cashSessions.open", ProcedureKind::Mutation),
+    ("cashSessions.close", ProcedureKind::Mutation),
     ("cashSessions.recordMovement", ProcedureKind::Mutation),
     ("categories.list", ProcedureKind::Query),
     ("categories.getById", ProcedureKind::Query),
@@ -40,9 +44,15 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("categories.create", ProcedureKind::Mutation),
     ("categories.update", ProcedureKind::Mutation),
     ("categories.delete", ProcedureKind::Mutation),
+    ("products.list", ProcedureKind::Query),
+    ("products.getById", ProcedureKind::Query),
     ("products.search", ProcedureKind::Query),
+    ("products.lookupByBarcode", ProcedureKind::Query),
     ("products.categoryCounts", ProcedureKind::Query),
     ("products.topSelling", ProcedureKind::Query),
+    ("customers.list", ProcedureKind::Query),
+    ("customers.getById", ProcedureKind::Query),
+    ("customers.search", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -332,6 +342,14 @@ async fn dispatch_rust_procedure(
         "cashSessions.listRecent" => procedures::cash_sessions::list_recent(state, ctx).await,
         "cashSessions.report" => procedures::cash_sessions::report(state, ctx, input).await,
         "cashSessions.movements" => procedures::cash_sessions::movements(state, ctx, input).await,
+        "cashSessions.pendingChecks" => {
+            procedures::cash_sessions::pending_checks(state, ctx, input).await
+        }
+        "cashSessions.registerAssignments" => {
+            procedures::cash_sessions::register_assignments(state, ctx).await
+        }
+        "cashSessions.open" => procedures::cash_sessions::open(state, ctx, input).await,
+        "cashSessions.close" => procedures::cash_sessions::close(state, ctx, input).await,
         "cashSessions.recordMovement" => {
             procedures::cash_sessions::record_movement(state, ctx, input).await
         }
@@ -341,11 +359,19 @@ async fn dispatch_rust_procedure(
         "categories.create" => procedures::catalog::categories_create(state, ctx, input).await,
         "categories.update" => procedures::catalog::categories_update(state, ctx, input).await,
         "categories.delete" => procedures::catalog::categories_delete(state, ctx, input).await,
+        "products.list" => procedures::products::list(state, ctx, input).await,
+        "products.getById" => procedures::products::get_by_id(state, ctx, input).await,
         "products.search" => procedures::products::search(state, ctx, input).await,
+        "products.lookupByBarcode" => {
+            procedures::products::lookup_by_barcode(state, ctx, input).await
+        }
         "products.categoryCounts" => {
             procedures::catalog::products_category_counts(state, ctx).await
         }
         "products.topSelling" => procedures::catalog::products_top_selling(state, ctx, input).await,
+        "customers.list" => procedures::customers::list(state, ctx, input).await,
+        "customers.getById" => procedures::customers::get_by_id(state, ctx, input).await,
+        "customers.search" => procedures::customers::search(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }
