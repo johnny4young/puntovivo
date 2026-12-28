@@ -48,6 +48,9 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("products.getById", ProcedureKind::Query),
     ("products.search", ProcedureKind::Query),
     ("products.lookupByBarcode", ProcedureKind::Query),
+    ("products.create", ProcedureKind::Mutation),
+    ("products.update", ProcedureKind::Mutation),
+    ("products.delete", ProcedureKind::Mutation),
     ("products.categoryCounts", ProcedureKind::Query),
     ("products.topSelling", ProcedureKind::Query),
     ("customers.list", ProcedureKind::Query),
@@ -380,6 +383,9 @@ async fn dispatch_rust_procedure(
         "products.lookupByBarcode" => {
             procedures::products::lookup_by_barcode(state, ctx, input).await
         }
+        "products.create" => procedures::products::create(state, ctx, input).await,
+        "products.update" => procedures::products::update(state, ctx, input).await,
+        "products.delete" => procedures::products::delete(state, ctx, input).await,
         "products.categoryCounts" => {
             procedures::catalog::products_category_counts(state, ctx).await
         }

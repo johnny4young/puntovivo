@@ -16,6 +16,7 @@ pub mod locale;
 pub mod modules;
 pub mod money;
 pub mod products;
+pub mod products_write;
 pub mod reference;
 pub mod sales;
 pub mod sales_create;
