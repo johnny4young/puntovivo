@@ -1,5 +1,5 @@
 //! Sales procedures: `sales.list`, `sales.summary`, `sales.findByReceipt`,
-//! `sales.getById`, and `sales.create` (retail POS fast path).
+//! `sales.getById`, `sales.create`, and `sales.void` (retail POS fast paths).
 
 use pv_db::idempotency::update_operation_summary;
 use pv_db::now_iso_utc;
@@ -11,6 +11,9 @@ use pv_db::sales_create::{
 use pv_db::sales_read::{
     DraftAccessError, GetSaleRecordOutcome, check_can_view_sale_draft, get_sale_record,
     site_of_sale,
+};
+use pv_db::sales_void::{
+    VoidSaleError, VoidSaleInput, is_void_fast_path_eligible, void_retail_sale_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -755,6 +758,275 @@ pub async fn create(
                     &json!({
                         "scope": "sales",
                         "changedAt": completed_at,
+                    }),
+                    &tenant_for_sse,
+                    None,
+                );
+            }
+            outcome
+        }
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+fn map_void_sale_error(err: VoidSaleError) -> TrpcError {
+    match err {
+        VoidSaleError::NotFound => {
+            TrpcError::new(TrpcCode::NotFound, "Sale not found").with_error_code("SALE_NOT_FOUND")
+        }
+        VoidSaleError::AlreadyVoided => {
+            TrpcError::new(TrpcCode::BadRequest, "Sale is already voided")
+                .with_error_code("SALE_VOID_ALREADY_VOIDED")
+        }
+        VoidSaleError::RefundedForbidden => {
+            TrpcError::new(TrpcCode::BadRequest, "Refunded sales cannot be voided")
+                .with_error_code("SALE_VOID_REFUNDED_FORBIDDEN")
+        }
+        VoidSaleError::NotCompleted => {
+            TrpcError::new(TrpcCode::BadRequest, "Only completed sales can be voided")
+                .with_error_code("SALE_VOID_NOT_COMPLETED")
+        }
+        VoidSaleError::WithoutItems => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Cannot void a sale without line items",
+        )
+        .with_error_code("SALE_WITHOUT_ITEMS"),
+        VoidSaleError::SiteMismatch => TrpcError::new(
+            TrpcCode::Conflict,
+            "Cash voids for closed shifts must be processed at the original sale site",
+        )
+        .with_error_code("SALE_VOID_SITE_MISMATCH"),
+        VoidSaleError::CashSessionRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "An open cash session is required for a cash refund",
+        )
+        .with_error_code("CASH_SESSION_REQUIRED"),
+        VoidSaleError::CashSessionInsufficientBalance => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Active cash session does not have enough cash balance for this refund",
+        )
+        .with_error_code("CASH_SESSION_INSUFFICIENT_BALANCE"),
+        VoidSaleError::ReversalProductMissing { product_id } => TrpcError::new(
+            TrpcCode::NotFound,
+            format!("Product {product_id} was not found while voiding the sale"),
+        )
+        .with_error_code("SALE_REVERSAL_PRODUCT_MISSING")
+        .with_details(json!({ "productId": product_id, "operation": "void" })),
+        VoidSaleError::InventoryValueChanged => TrpcError::new(
+            TrpcCode::Conflict,
+            "Inventory valuation changed concurrently; retry the void",
+        )
+        .with_error_code("INVENTORY_VALUE_CHANGED"),
+        VoidSaleError::Db(e) => TrpcError::from(e),
+    }
+}
+
+struct VoidBroadcastPayload {
+    sale_id: String,
+    sale_number: String,
+    site_id: Option<String>,
+}
+
+pub async fn void_sale(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.void", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+    let Some(site_id) = ctx.site_id.clone() else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Select an active site before voiding a sale",
+        )
+        .with_error_code("CASH_SESSION_SITE_REQUIRED")));
+    };
+
+    let Some(raw_for_hash) = raw_input else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+    let mut parsed: VoidSaleInput = match serde_json::from_value(raw_for_hash.clone()) {
+        Ok(i) => i,
+        Err(_) => return ProcedureOutcome::FallbackToFastify,
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+    if let Some(ref r) = parsed.reason {
+        let trimmed = r.trim().to_string();
+        if trimmed.chars().count() > 500 {
+            return ProcedureOutcome::FallbackToFastify;
+        }
+        parsed.reason = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let ctx_clone = ctx.clone();
+    let tenant_for_sse = tenant_id.clone();
+
+    let res = tokio::task::spawn_blocking(
+        move || -> (ProcedureOutcome, Option<VoidBroadcastPayload>) {
+            // Check fast-path eligibility BEFORE reserving the idempotency key.
+            let eligible = db.with_conn(|conn| {
+                is_void_fast_path_eligible(conn, &tenant_id, &user.role, &parsed)
+            });
+            match eligible {
+                Ok(false) => return (ProcedureOutcome::FallbackToFastify, None),
+                Err(err) => return (ProcedureOutcome::Handled(Err(TrpcError::from(err))), None),
+                Ok(true) => {}
+            }
+
+            let cmd = match begin_critical_command(
+                &db,
+                &ctx_clone,
+                &user,
+                &tenant_id,
+                "sales.void",
+                &raw_for_hash,
+            ) {
+                Ok(CriticalCommandGate::Cached(cached)) => {
+                    return (
+                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached))),
+                        None,
+                    );
+                }
+                Ok(CriticalCommandGate::Proceed(c)) => c,
+                Err(err) => return (ProcedureOutcome::Handled(Err(err)), None),
+            };
+
+            let void_res = db.with_conn(|conn| {
+                void_retail_sale_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &site_id,
+                    &user.id,
+                    Some(&cmd.device_id),
+                    Some(&cmd.envelope.operation_id),
+                    &parsed,
+                )
+            });
+
+            match void_res {
+                Ok(outcome) => {
+                    let sale = outcome.sale;
+                    let response_val = match serde_json::to_value(&*sale) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let err = TrpcError::new(TrpcCode::InternalServerError, e.to_string());
+                            finish_critical_command_err(&db, &tenant_id, "sales.void", &cmd, &err);
+                            return (ProcedureOutcome::Handled(Err(err)), None);
+                        }
+                    };
+
+                    let mut effects = Vec::with_capacity(4 + outcome.inventory_movement_ids.len());
+                    effects.push(JournalEffect {
+                        kind: "sale_row",
+                        resource_type: "sales",
+                        resource_id: sale.id.clone(),
+                        effect_data: Some(json!({
+                            "saleNumber": sale.sale_number,
+                            "status": "voided",
+                            "reversedCashSessionId": outcome.reversed_cash_session_id,
+                        })),
+                    });
+                    for mv_id in &outcome.inventory_movement_ids {
+                        effects.push(JournalEffect {
+                            kind: "inventory_movement",
+                            resource_type: "inventory_movements",
+                            resource_id: mv_id.clone(),
+                            effect_data: None,
+                        });
+                    }
+                    if let Some(ref cm_id) = outcome.cash_movement_id {
+                        effects.push(JournalEffect {
+                            kind: "cash_movement",
+                            resource_type: "cash_movements",
+                            resource_id: cm_id.clone(),
+                            effect_data: Some(json!({
+                                "sessionId": outcome.reversed_cash_session_id,
+                                "amount": outcome.refund_cash_amount,
+                            })),
+                        });
+                    }
+                    effects.push(JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: outcome.audit_log_id.clone(),
+                        effect_data: Some(json!({ "action": "sale.void" })),
+                    });
+                    effects.push(JournalEffect {
+                        kind: "outbox_enqueue:sync",
+                        resource_type: "sync_outbox",
+                        resource_id: outcome.sync_outbox_id.clone(),
+                        effect_data: None,
+                    });
+
+                    finish_critical_command_ok(
+                        &db,
+                        &tenant_id,
+                        "sales.void",
+                        &cmd,
+                        &response_val,
+                        &effects,
+                    );
+
+                    let broadcast = VoidBroadcastPayload {
+                        sale_id: sale.id,
+                        sale_number: sale.sale_number,
+                        site_id: outcome.sale_site_id,
+                    };
+                    (
+                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(response_val))),
+                        Some(broadcast),
+                    )
+                }
+                Err(err) => {
+                    let trpc_err = map_void_sale_error(err);
+                    finish_critical_command_err(&db, &tenant_id, "sales.void", &cmd, &trpc_err);
+                    (ProcedureOutcome::Handled(Err(trpc_err)), None)
+                }
+            }
+        },
+    )
+    .await;
+
+    match res {
+        Ok((outcome, broadcast)) => {
+            if let Some(ev) = broadcast {
+                let retracted_at = now_iso_utc();
+                state.sse.broadcast(
+                    "sales.retracted",
+                    &json!({
+                        "saleId": ev.sale_id,
+                        "saleNumber": ev.sale_number,
+                        "reason": "voided",
+                        "retractedAt": retracted_at,
+                    }),
+                    &tenant_for_sse,
+                    ev.site_id.as_deref(),
+                );
+                state.sse.broadcast(
+                    "companion.invalidated",
+                    &json!({
+                        "scope": "sales",
+                        "changedAt": retracted_at,
                     }),
                     &tenant_for_sse,
                     None,
