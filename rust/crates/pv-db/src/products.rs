@@ -356,12 +356,11 @@ fn escape_like_literal(value: &str) -> String {
 }
 
 fn has_pharmacy_product_profiles(conn: &Connection, tenant_id: &str) -> Result<bool, DbError> {
-    let found: Option<String> = conn
-        .query_row(
-            "SELECT product_id FROM pharmacy_product_profiles WHERE tenant_id = ?1 LIMIT 1",
-            params![tenant_id],
-            |r| r.get(0),
-        )
+    let mut stmt = conn.prepare_cached(
+        "SELECT product_id FROM pharmacy_product_profiles WHERE tenant_id = ?1 LIMIT 1",
+    )?;
+    let found: Option<String> = stmt
+        .query_row(params![tenant_id], |r| r.get(0))
         .optional()?;
     Ok(found.is_some())
 }
@@ -439,7 +438,7 @@ fn find_exact_product_matches(
         ),
     );
 
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(bind_vals), |r| {
             r.get::<_, String>(0)
@@ -655,7 +654,7 @@ fn find_literal_matches(
         "SELECT products.id FROM products {join_sql} WHERE {} LIMIT ?",
         conds.join(" AND ")
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let ids = stmt
         .query_map(rusqlite::params_from_iter(values), |r| {
             r.get::<_, String>(0)
@@ -842,13 +841,13 @@ fn load_site_balances(
 
 fn resolve_near_expiry_days(conn: &Connection, tenant_id: &str) -> i64 {
     let raw: Option<String> = conn
-        .query_row(
-            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
-            params![tenant_id],
-            |r| r.get(0),
-        )
-        .optional()
+        .prepare_cached("SELECT settings FROM tenants WHERE id = ?1 LIMIT 1")
         .ok()
+        .and_then(|mut s| {
+            s.query_row(params![tenant_id], |r| r.get(0))
+                .optional()
+                .ok()
+        })
         .flatten();
     let Some(raw) = raw else {
         return 30;
@@ -1186,13 +1185,12 @@ pub fn list_products(
               AND pharmacy_product_profiles.tenant_id = ?
              WHERE {where_sql}"
         );
-        conn.query_row(&count_sql, rusqlite::params_from_iter(count_vals), |r| {
-            r.get(0)
-        })?
+        let mut count_stmt = conn.prepare_cached(&count_sql)?;
+        count_stmt.query_row(rusqlite::params_from_iter(count_vals), |r| r.get(0))?
     } else {
         let count_sql = format!("SELECT COUNT(*) FROM products WHERE {where_sql}");
-        conn.query_row(
-            &count_sql,
+        let mut count_stmt = conn.prepare_cached(&count_sql)?;
+        count_stmt.query_row(
             rusqlite::params_from_iter(filter_vals.iter().cloned()),
             |r| r.get(0),
         )?
@@ -1234,7 +1232,7 @@ pub fn list_products(
          ORDER BY products.rowid
          LIMIT ? OFFSET ?"
     );
-    let mut stmt = conn.prepare(&list_sql)?;
+    let mut stmt = conn.prepare_cached(&list_sql)?;
     let items = stmt
         .query_map(rusqlite::params_from_iter(query_vals), |r| {
             let mut base = map_product_base_row(r)?;
@@ -1312,8 +1310,9 @@ fn load_single_product_base(
          WHERE products.id = ?2 AND products.tenant_id = ?1
          LIMIT 1"
     );
-    Ok(conn
-        .query_row(&sql, params![tenant_id, product_id], map_product_base_row)
+    let mut stmt = conn.prepare_cached(&sql)?;
+    Ok(stmt
+        .query_row(params![tenant_id, product_id], map_product_base_row)
         .optional()?)
 }
 
@@ -1326,14 +1325,13 @@ fn load_site_stock_for_one(
     let Some(sid) = site_id else {
         return Ok(None);
     };
-    let on_hand: Option<f64> = conn
-        .query_row(
-            "SELECT on_hand FROM inventory_balances
-             WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3
-             LIMIT 1",
-            params![tenant_id, sid, product_id],
-            |r| r.get(0),
-        )
+    let mut stmt = conn.prepare_cached(
+        "SELECT on_hand FROM inventory_balances
+         WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3
+         LIMIT 1",
+    )?;
+    let on_hand: Option<f64> = stmt
+        .query_row(params![tenant_id, sid, product_id], |r| r.get(0))
         .optional()?;
     Ok(Some(on_hand.unwrap_or(0.0)))
 }
@@ -1434,7 +1432,7 @@ pub fn get_product_by_id(
         .remove(product_id)
         .unwrap_or_default();
 
-    let mut prov_stmt = conn.prepare(
+    let mut prov_stmt = conn.prepare_cached(
         "SELECT pxp.id, pxp.product_id, pxp.provider_id, p.name, pxp.created_at, pxp.updated_at
          FROM product_x_provider pxp
          INNER JOIN providers p ON pxp.provider_id = p.id
@@ -1453,7 +1451,7 @@ pub fn get_product_by_id(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut tax_stmt = conn.prepare(
+    let mut tax_stmt = conn.prepare_cached(
         "SELECT product_id, component_key, vat_rate_id, tax_kind, tax_rate, position
          FROM product_tax_components
          WHERE tenant_id = ?1 AND product_id = ?2

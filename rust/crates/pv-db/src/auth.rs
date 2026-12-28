@@ -152,12 +152,10 @@ pub fn find_user_created_at(
     user_id: &str,
     tenant_id: &str,
 ) -> Result<Option<String>, DbError> {
-    Ok(conn
-        .query_row(
-            "SELECT created_at FROM users WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
-            params![user_id, tenant_id],
-            |r| r.get(0),
-        )
+    let mut stmt = conn
+        .prepare_cached("SELECT created_at FROM users WHERE id = ?1 AND tenant_id = ?2 LIMIT 1")?;
+    Ok(stmt
+        .query_row(params![user_id, tenant_id], |r| r.get(0))
         .optional()?)
 }
 
@@ -197,6 +195,55 @@ pub fn update_user_password_hash(
     Ok(())
 }
 
+/// Verifies that the JWT claims match the live user + active tenant + session_version,
+/// returning `users.created_at` so callers can evaluate password expiry without a second lookup.
+pub fn verify_live_user_claims_with_created_at(
+    conn: &Connection,
+    user_id: &str,
+    tenant_id: &str,
+    email: &str,
+    role: &str,
+    session_version: i64,
+) -> Result<Option<String>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT u.email, u.role, u.tenant_id, COALESCE(u.is_active, 1), u.session_version,
+                COALESCE(t.is_active, 1), u.created_at
+         FROM users u
+         INNER JOIN tenants t ON u.tenant_id = t.id
+         WHERE u.id = ?1
+         LIMIT 1",
+    )?;
+    let row: Option<(String, String, String, i64, i64, i64, String)> = stmt
+        .query_row(params![user_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })
+        .optional()?;
+    let Some((db_email, db_role, db_tenant_id, user_active, db_sv, tenant_active, created_at)) =
+        row
+    else {
+        return Ok(None);
+    };
+    if user_active != 0
+        && tenant_active != 0
+        && db_tenant_id == tenant_id
+        && db_email == email
+        && db_role == role
+        && db_sv == session_version
+    {
+        Ok(Some(created_at))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Verifies that the JWT claims match the live user + active tenant + session_version.
 pub fn verify_live_user_claims(
     conn: &Connection,
@@ -206,36 +253,15 @@ pub fn verify_live_user_claims(
     role: &str,
     session_version: i64,
 ) -> Result<bool, DbError> {
-    let row: Option<(String, String, String, i64, i64, i64)> = conn
-        .query_row(
-            "SELECT u.email, u.role, u.tenant_id, COALESCE(u.is_active, 1), u.session_version,
-                    COALESCE(t.is_active, 1)
-             FROM users u
-             INNER JOIN tenants t ON u.tenant_id = t.id
-             WHERE u.id = ?1
-             LIMIT 1",
-            params![user_id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((db_email, db_role, db_tenant_id, user_active, db_sv, tenant_active)) = row else {
-        return Ok(false);
-    };
-    Ok(user_active != 0
-        && tenant_active != 0
-        && db_tenant_id == tenant_id
-        && db_email == email
-        && db_role == role
-        && db_sv == session_version)
+    Ok(verify_live_user_claims_with_created_at(
+        conn,
+        user_id,
+        tenant_id,
+        email,
+        role,
+        session_version,
+    )?
+    .is_some())
 }
 
 /// Mirrors `isAccessFamilyActive` in `services/devices/deviceSessions.ts`.
@@ -253,25 +279,24 @@ pub fn is_access_family_active(
         binding_status: Option<String>,
         device_active: Option<i64>,
     }
-    let row = conn
-        .query_row(
-            "SELECT f.tenant_id, f.user_id, f.expires_at, ds.status, d.is_active
-             FROM auth_refresh_families f
-             LEFT JOIN device_sessions ds ON ds.refresh_family_id = f.id
-             LEFT JOIN devices d ON d.id = ds.device_id
-             WHERE f.id = ?1
-             LIMIT 1",
-            params![family_id],
-            |r| {
-                Ok(AccessFamilyRow {
-                    tenant_id: r.get(0)?,
-                    user_id: r.get(1)?,
-                    expires_at: r.get(2)?,
-                    binding_status: r.get(3)?,
-                    device_active: r.get(4)?,
-                })
-            },
-        )
+    let mut stmt = conn.prepare_cached(
+        "SELECT f.tenant_id, f.user_id, f.expires_at, ds.status, d.is_active
+         FROM auth_refresh_families f
+         LEFT JOIN device_sessions ds ON ds.refresh_family_id = f.id
+         LEFT JOIN devices d ON d.id = ds.device_id
+         WHERE f.id = ?1
+         LIMIT 1",
+    )?;
+    let row = stmt
+        .query_row(params![family_id], |r| {
+            Ok(AccessFamilyRow {
+                tenant_id: r.get(0)?,
+                user_id: r.get(1)?,
+                expires_at: r.get(2)?,
+                binding_status: r.get(3)?,
+                device_active: r.get(4)?,
+            })
+        })
         .optional()?;
     let Some(row) = row else {
         return Ok(false);
@@ -289,16 +314,15 @@ pub fn is_refresh_family_revoked_by_device(
     conn: &Connection,
     family_id: &str,
 ) -> Result<bool, DbError> {
-    let row: Option<(String, i64)> = conn
-        .query_row(
-            "SELECT ds.status, COALESCE(d.is_active, 0)
-             FROM device_sessions ds
-             INNER JOIN devices d ON ds.device_id = d.id
-             WHERE ds.refresh_family_id = ?1
-             LIMIT 1",
-            params![family_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let mut stmt = conn.prepare_cached(
+        "SELECT ds.status, COALESCE(d.is_active, 0)
+         FROM device_sessions ds
+         INNER JOIN devices d ON ds.device_id = d.id
+         WHERE ds.refresh_family_id = ?1
+         LIMIT 1",
+    )?;
+    let row: Option<(String, i64)> = stmt
+        .query_row(params![family_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
     Ok(match row {
         None => false,
@@ -313,14 +337,15 @@ pub fn is_live_refresh_family(
     user_id: &str,
     now_iso: &str,
 ) -> Result<bool, DbError> {
-    let row: Option<String> = conn
-        .query_row(
-            "SELECT id FROM auth_refresh_families
-             WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3 AND expires_at > ?4
-             LIMIT 1",
-            params![family_id, tenant_id, user_id, now_iso],
-            |r| r.get(0),
-        )
+    let mut stmt = conn.prepare_cached(
+        "SELECT id FROM auth_refresh_families
+         WHERE id = ?1 AND tenant_id = ?2 AND user_id = ?3 AND expires_at > ?4
+         LIMIT 1",
+    )?;
+    let row: Option<String> = stmt
+        .query_row(params![family_id, tenant_id, user_id, now_iso], |r| {
+            r.get(0)
+        })
         .optional()?;
     Ok(row.is_some())
 }
@@ -394,22 +419,21 @@ pub fn resolve_device_site_confinement(
     let mut bound_device_id: Option<String> = None;
 
     if let Some(fid) = family_id {
-        let bound: Option<(String, Option<String>)> = conn
-            .query_row(
-                "SELECT d.id,
-                        CASE WHEN COALESCE(d.authority_role, d.kind) = 'hub_client'
-                             THEN d.paired_site_id END
-                 FROM device_sessions ds
-                 INNER JOIN devices d ON ds.device_id = d.id
-                 WHERE ds.refresh_family_id = ?1
-                   AND ds.tenant_id = ?2
-                   AND ds.status = 'active'
-                   AND d.tenant_id = ?2
-                   AND d.is_active = 1
-                 LIMIT 1",
-                params![fid, tenant_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+        let mut stmt = conn.prepare_cached(
+            "SELECT d.id,
+                    CASE WHEN COALESCE(d.authority_role, d.kind) = 'hub_client'
+                         THEN d.paired_site_id END
+             FROM device_sessions ds
+             INNER JOIN devices d ON ds.device_id = d.id
+             WHERE ds.refresh_family_id = ?1
+               AND ds.tenant_id = ?2
+               AND ds.status = 'active'
+               AND d.tenant_id = ?2
+               AND d.is_active = 1
+             LIMIT 1",
+        )?;
+        let bound: Option<(String, Option<String>)> = stmt
+            .query_row(params![fid, tenant_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         if let Some((dev_id, paired_site)) = bound {
             bound_device_id = Some(dev_id.clone());
@@ -425,15 +449,16 @@ pub fn resolve_device_site_confinement(
     }
 
     let paired_site_id = if let Some(dev_id) = device_id {
-        conn.query_row(
+        let mut stmt = conn.prepare_cached(
             "SELECT CASE WHEN COALESCE(authority_role, kind) = 'hub_client'
                          THEN paired_site_id END
              FROM devices
              WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
              LIMIT 1",
-            params![dev_id, tenant_id],
-            |r| r.get::<_, Option<String>>(0),
-        )
+        )?;
+        stmt.query_row(params![dev_id, tenant_id], |r| {
+            r.get::<_, Option<String>>(0)
+        })
         .optional()?
         .flatten()
     } else {
@@ -512,7 +537,7 @@ pub fn resolve_site_selection(
         });
     }
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT id FROM sites WHERE tenant_id = ?1 AND is_active = 1 ORDER BY name ASC LIMIT 2",
     )?;
     let active_sites: Vec<String> = stmt
@@ -913,20 +938,21 @@ pub fn resolve_password_change_state(
     if auth_method == Some("staff_pin") {
         return Ok(PasswordChangeState::default());
     }
-    let enforcement: Option<(Option<i64>, Option<i64>, Option<String>)> = conn
-        .query_row(
-            "SELECT
-                CASE WHEN json_type(settings, '$.passwordPolicy.expirationDays') = 'integer'
-                     THEN json_extract(settings, '$.passwordPolicy.expirationDays') END,
-                json_extract(settings, '$.passwordPolicy.requireChangeAfterAdminSet'),
-                CASE WHEN json_type(settings, '$.passwordExpirationStartedAt') = 'text'
-                     THEN json_extract(settings, '$.passwordExpirationStartedAt') END
-             FROM tenants
-             WHERE id = ?1
-             LIMIT 1",
-            params![tenant_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+    let mut policy_stmt = conn.prepare_cached(
+        "SELECT
+            CASE WHEN json_type(settings, '$.passwordPolicy.expirationDays') = 'integer'
+                 THEN json_extract(settings, '$.passwordPolicy.expirationDays') END,
+            json_extract(settings, '$.passwordPolicy.requireChangeAfterAdminSet'),
+            CASE WHEN json_type(settings, '$.passwordExpirationStartedAt') = 'text'
+                 THEN json_extract(settings, '$.passwordExpirationStartedAt') END
+         FROM tenants
+         WHERE id = ?1
+         LIMIT 1",
+    )?;
+    let enforcement: Option<(Option<i64>, Option<i64>, Option<String>)> = policy_stmt
+        .query_row(params![tenant_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
         .optional()?;
     let Some((raw_exp_days, raw_require_change, started_at)) = enforcement else {
         return Ok(PasswordChangeState::default());
@@ -937,15 +963,14 @@ pub fn resolve_password_change_state(
         return Ok(PasswordChangeState::default());
     }
 
-    let metadata: Option<(Option<String>, i64)> = conn
-        .query_row(
-            "SELECT password_changed_at, COALESCE(must_change_password, 0)
-             FROM user_password_metadata
-             WHERE user_id = ?1 AND tenant_id = ?2
-             LIMIT 1",
-            params![user_id, tenant_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+    let mut meta_stmt = conn.prepare_cached(
+        "SELECT password_changed_at, COALESCE(must_change_password, 0)
+         FROM user_password_metadata
+         WHERE user_id = ?1 AND tenant_id = ?2
+         LIMIT 1",
+    )?;
+    let metadata: Option<(Option<String>, i64)> = meta_stmt
+        .query_row(params![user_id, tenant_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()?;
 
     let (pwd_changed_at, must_change_flag) = match metadata {

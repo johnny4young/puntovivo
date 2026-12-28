@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use serde_json::{Map, Value};
 
 use crate::AppState;
-use crate::context::{RequestContext, build_request_context, enforce_csrf_hook};
+use crate::context::{RequestContext, build_request_context_and_csrf};
 use crate::error::{TrpcCode, TrpcError, wrap_success};
 use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
 
@@ -295,17 +295,16 @@ pub async fn handle_trpc(
     let pq_for_csrf = path_and_query.to_string();
 
     let ctx_and_csrf = tokio::task::spawn_blocking(move || {
-        let ctx = build_request_context(
+        build_request_context_and_csrf(
             &db,
             &jwt_secret,
             &authority_mode,
             force_secure,
             &headers_for_ctx,
             peer_addr,
-        )?;
-        let csrf_cookie =
-            enforce_csrf_hook(&db, &jwt_secret, &method_for_csrf, &pq_for_csrf, &ctx)?;
-        Ok::<(RequestContext, Option<String>), TrpcError>((ctx, csrf_cookie))
+            &method_for_csrf,
+            &pq_for_csrf,
+        )
     })
     .await;
 

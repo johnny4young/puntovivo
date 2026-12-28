@@ -5,13 +5,13 @@
 use std::net::SocketAddr;
 
 use axum::http::{HeaderMap, Method};
-use pv_db::DbPool;
+use pv_db::{Connection, DbPool, now_epoch_ms, now_iso_utc};
+
 use pv_db::auth::{
-    SiteSelectionError, find_user_created_at, is_access_family_active, is_live_refresh_family,
-    is_refresh_family_revoked_by_device, resolve_password_change_state, resolve_site_selection,
-    verify_live_user_claims,
+    PasswordChangeState, SiteSelectionError, find_user_created_at, is_access_family_active,
+    is_live_refresh_family, is_refresh_family_revoked_by_device, resolve_password_change_state,
+    resolve_site_selection, verify_live_user_claims_with_created_at,
 };
-use pv_db::{now_epoch_ms, now_iso_utc};
 
 use crate::error::{TrpcCode, TrpcError};
 use crate::security::{
@@ -59,6 +59,7 @@ pub struct RequestContext {
     pub device_header_mismatch: bool,
     pub paired_site_id: Option<String>,
     pub site_selection_error: Option<SiteSelectionError>,
+    pub password_change_state: Option<PasswordChangeState>,
     pub client_ip: String,
     pub secure_cookies: bool,
     pub refresh_cookie: Option<String>,
@@ -119,13 +120,14 @@ pub fn should_use_secure_cookies(headers: &HeaderMap, force_secure: bool) -> boo
         .is_some_and(|p| p.eq_ignore_ascii_case("https"))
 }
 
-/// Verifies either an access or refresh JWT against the live database.
-pub fn verify_token_against_db(
-    db: &DbPool,
+/// Verifies either an access or refresh JWT against an already checked-out connection,
+/// returning both the token payload and `users.created_at`.
+fn verify_token_against_conn(
+    conn: &Connection,
     jwt_secret: &str,
     token: &str,
     expected_type: &str,
-) -> Result<Option<AuthTokenPayload>, TrpcError> {
+) -> Result<Option<(AuthTokenPayload, String)>, TrpcError> {
     let Some(payload) = verify_jwt(jwt_secret, token) else {
         return Ok(None);
     };
@@ -141,37 +143,185 @@ pub fn verify_token_against_db(
     }
 
     let now_iso = now_iso_utc();
-    let valid = db.with_conn(|conn| -> Result<bool, pv_db::DbError> {
-        if !verify_live_user_claims(
-            conn,
-            &payload.user_id,
-            &payload.tenant_id,
-            &payload.email,
-            &payload.role,
-            payload.session_version,
-        )? {
-            return Ok(false);
+    let Some(created_at) = verify_live_user_claims_with_created_at(
+        conn,
+        &payload.user_id,
+        &payload.tenant_id,
+        &payload.email,
+        &payload.role,
+        payload.session_version,
+    )?
+    else {
+        return Ok(None);
+    };
+    if let Some(ref fid) = payload.family_id {
+        if expected_type == "access"
+            && !is_access_family_active(conn, fid, &payload.tenant_id, &payload.user_id, &now_iso)?
+        {
+            return Ok(None);
         }
-        if let Some(ref fid) = payload.family_id {
-            if expected_type == "access"
-                && !is_access_family_active(
-                    conn,
-                    fid,
-                    &payload.tenant_id,
-                    &payload.user_id,
-                    &now_iso,
-                )?
-            {
-                return Ok(false);
-            }
-            if expected_type == "refresh" && is_refresh_family_revoked_by_device(conn, fid)? {
-                return Ok(false);
-            }
+        if expected_type == "refresh" && is_refresh_family_revoked_by_device(conn, fid)? {
+            return Ok(None);
         }
-        Ok(true)
-    })?;
+    }
 
-    Ok(if valid { Some(payload) } else { None })
+    Ok(Some((payload, created_at)))
+}
+
+/// Verifies either an access or refresh JWT against the live database.
+pub fn verify_token_against_db(
+    db: &DbPool,
+    jwt_secret: &str,
+    token: &str,
+    expected_type: &str,
+) -> Result<Option<AuthTokenPayload>, TrpcError> {
+    if verify_jwt(jwt_secret, token).is_none() {
+        return Ok(None);
+    }
+    db.with_conn(|conn| {
+        Ok(
+            verify_token_against_conn(conn, jwt_secret, token, expected_type)?
+                .map(|(payload, _)| payload),
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_request_context_with_conn(
+    conn: Option<&Connection>,
+    jwt_secret: &str,
+    authority_mode: &str,
+    force_secure_cookies: bool,
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    refresh_cookie: Option<String>,
+    csrf_cookie: Option<String>,
+    bearer: Option<String>,
+) -> Result<RequestContext, TrpcError> {
+    let csrf_header = first_header_trimmed(headers, CSRF_HEADER_NAME);
+    let command_envelope_header = first_header_trimmed(headers, "x-puntovivo-envelope");
+    let request_device_id = first_header_trimmed(headers, "x-device-id");
+    let requested_site_id = first_header_trimmed(headers, "x-site-id");
+    let has_authorization_header = headers.contains_key(axum::http::header::AUTHORIZATION);
+
+    let (user, created_at) = match (bearer, conn) {
+        (Some(tok), Some(c)) => match verify_token_against_conn(c, jwt_secret, &tok, "access")? {
+            Some((p, created)) => (
+                Some(AuthUser {
+                    id: p.user_id,
+                    email: p.email,
+                    role: p.role,
+                    tenant_id: p.tenant_id,
+                    session_version: p.session_version,
+                    family_id: p.family_id,
+                    auth_method: p.auth_method,
+                    auth_session_expires_at: p.auth_session_expires_at,
+                }),
+                Some(created),
+            ),
+            None => (None, None),
+        },
+        _ => (None, None),
+    };
+
+    let tenant_id = user.as_ref().map(|u| u.tenant_id.clone());
+    let (
+        site_id,
+        bound_device_id,
+        paired_site_id,
+        device_header_mismatch,
+        site_selection_error,
+        password_change_state,
+    ) = if let (Some(u), Some(tid), Some(c)) = (user.as_ref(), tenant_id.as_deref(), conn) {
+        let res = resolve_site_selection(
+            c,
+            tid,
+            requested_site_id.as_deref(),
+            u.family_id.as_deref(),
+            request_device_id.as_deref(),
+        )?;
+        let pwd_state = resolve_password_change_state(
+            c,
+            &u.id,
+            tid,
+            u.auth_method.as_deref(),
+            created_at.as_deref(),
+            now_epoch_ms(),
+        )?;
+        (
+            res.site_id,
+            res.bound_device_id,
+            res.paired_site_id,
+            res.device_header_mismatch,
+            res.site_selection_error,
+            Some(pwd_state),
+        )
+    } else {
+        (None, None, None, false, None, None)
+    };
+
+    Ok(RequestContext {
+        user,
+        tenant_id,
+        site_id,
+        request_device_id,
+        bound_device_id,
+        device_header_mismatch,
+        paired_site_id,
+        site_selection_error,
+        password_change_state,
+        client_ip: resolve_client_ip(headers, peer_addr, authority_mode),
+        secure_cookies: should_use_secure_cookies(headers, force_secure_cookies),
+        refresh_cookie,
+        csrf_cookie,
+        csrf_header,
+        command_envelope_header,
+        has_authorization_header,
+    })
+}
+
+/// Builds the authenticated request context and validates the CSRF boundary
+/// using at most one pooled DB connection for the entire request preamble.
+#[allow(clippy::too_many_arguments)]
+pub fn build_request_context_and_csrf(
+    db: &DbPool,
+    jwt_secret: &str,
+    authority_mode: &str,
+    force_secure_cookies: bool,
+    headers: &HeaderMap,
+    peer_addr: Option<SocketAddr>,
+    method: &Method,
+    path_and_query: &str,
+) -> Result<(RequestContext, Option<String>), TrpcError> {
+    let cookie_header = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let refresh_cookie = parse_cookie_header(cookie_header, REFRESH_COOKIE_NAME);
+    let csrf_cookie = parse_cookie_header(cookie_header, CSRF_COOKIE_NAME);
+    let bearer = extract_bearer_token(headers);
+
+    let pooled = if bearer.is_some() || refresh_cookie.is_some() {
+        Some(db.get()?)
+    } else {
+        None
+    };
+    let conn_ref = pooled.as_deref();
+
+    let ctx = build_request_context_with_conn(
+        conn_ref,
+        jwt_secret,
+        authority_mode,
+        force_secure_cookies,
+        headers,
+        peer_addr,
+        refresh_cookie,
+        csrf_cookie,
+        bearer,
+    )?;
+    let csrf_set_cookie =
+        enforce_csrf_hook_with_conn(conn_ref, jwt_secret, method, path_and_query, &ctx)?;
+    Ok((ctx, csrf_set_cookie))
 }
 
 pub fn build_request_context(
@@ -188,75 +338,44 @@ pub fn build_request_context(
         .unwrap_or("");
     let refresh_cookie = parse_cookie_header(cookie_header, REFRESH_COOKIE_NAME);
     let csrf_cookie = parse_cookie_header(cookie_header, CSRF_COOKIE_NAME);
-    let csrf_header = first_header_trimmed(headers, CSRF_HEADER_NAME);
-    let command_envelope_header = first_header_trimmed(headers, "x-puntovivo-envelope");
-    let request_device_id = first_header_trimmed(headers, "x-device-id");
-    let requested_site_id = first_header_trimmed(headers, "x-site-id");
-    let has_authorization_header = headers.contains_key(axum::http::header::AUTHORIZATION);
-
     let bearer = extract_bearer_token(headers);
-    let user = if let Some(tok) = bearer {
-        verify_token_against_db(db, jwt_secret, &tok, "access")?.map(|p| AuthUser {
-            id: p.user_id,
-            email: p.email,
-            role: p.role,
-            tenant_id: p.tenant_id,
-            session_version: p.session_version,
-            family_id: p.family_id,
-            auth_method: p.auth_method,
-            auth_session_expires_at: p.auth_session_expires_at,
-        })
+    let pooled = if bearer.is_some() {
+        Some(db.get()?)
     } else {
         None
     };
-
-    let tenant_id = user.as_ref().map(|u| u.tenant_id.clone());
-    let (site_id, bound_device_id, paired_site_id, device_header_mismatch, site_selection_error) =
-        if let Some(ref tid) = tenant_id {
-            let fid = user.as_ref().and_then(|u| u.family_id.as_deref());
-            let res = db.with_conn(|conn| {
-                resolve_site_selection(
-                    conn,
-                    tid,
-                    requested_site_id.as_deref(),
-                    fid,
-                    request_device_id.as_deref(),
-                )
-            })?;
-            (
-                res.site_id,
-                res.bound_device_id,
-                res.paired_site_id,
-                res.device_header_mismatch,
-                res.site_selection_error,
-            )
-        } else {
-            (None, None, None, false, None)
-        };
-
-    Ok(RequestContext {
-        user,
-        tenant_id,
-        site_id,
-        request_device_id,
-        bound_device_id,
-        device_header_mismatch,
-        paired_site_id,
-        site_selection_error,
-        client_ip: resolve_client_ip(headers, peer_addr, authority_mode),
-        secure_cookies: should_use_secure_cookies(headers, force_secure_cookies),
+    build_request_context_with_conn(
+        pooled.as_deref(),
+        jwt_secret,
+        authority_mode,
+        force_secure_cookies,
+        headers,
+        peer_addr,
         refresh_cookie,
         csrf_cookie,
-        csrf_header,
-        command_envelope_header,
-        has_authorization_header,
-    })
+        bearer,
+    )
 }
 
 /// Validates the CSRF boundary on `/api/` requests handled natively in Rust,
 /// returning an optional `Set-Cookie` header when a CSRF cookie must be minted.
 pub fn enforce_csrf_hook(
     db: &DbPool,
+    jwt_secret: &str,
+    method: &Method,
+    path_and_query: &str,
+    ctx: &RequestContext,
+) -> Result<Option<String>, TrpcError> {
+    let pooled = if path_and_query.starts_with("/api/") && ctx.refresh_cookie.is_some() {
+        Some(db.get()?)
+    } else {
+        None
+    };
+    enforce_csrf_hook_with_conn(pooled.as_deref(), jwt_secret, method, path_and_query, ctx)
+}
+
+fn enforce_csrf_hook_with_conn(
+    conn: Option<&Connection>,
     jwt_secret: &str,
     method: &Method,
     path_and_query: &str,
@@ -276,8 +395,9 @@ pub fn enforce_csrf_hook(
         )
     };
 
-    if let Some(ref refresh_raw) = ctx.refresh_cookie {
-        let refresh = verify_token_against_db(db, jwt_secret, refresh_raw, "refresh")?;
+    if let (Some(refresh_raw), Some(c)) = (ctx.refresh_cookie.as_deref(), conn) {
+        let refresh =
+            verify_token_against_conn(c, jwt_secret, refresh_raw, "refresh")?.map(|(p, _)| p);
         if let Some(ref r) = refresh
             && let (Some(fid), Some(_jti)) = (r.family_id.as_deref(), r.jti.as_deref())
         {
@@ -288,9 +408,7 @@ pub fn enforce_csrf_hook(
                 session_version: r.session_version,
             };
             let now_iso = now_iso_utc();
-            let live = db.with_conn(|c| {
-                is_live_refresh_family(c, fid, &r.tenant_id, &r.user_id, &now_iso)
-            })?;
+            let live = is_live_refresh_family(c, fid, &r.tenant_id, &r.user_id, &now_iso)?;
             if !live {
                 if !unsafe_method {
                     return Ok(ensure_pre_auth_csrf_cookie(ctx));
@@ -402,17 +520,20 @@ pub fn require_protected<'a>(
     };
 
     if !PASSWORD_EXPIRED_EXEMPT_PATHS.contains(&procedure_path) {
-        let state = db.with_conn(|conn| {
-            let created_at = find_user_created_at(conn, &user.id, &user.tenant_id)?;
-            resolve_password_change_state(
-                conn,
-                &user.id,
-                &user.tenant_id,
-                user.auth_method.as_deref(),
-                created_at.as_deref(),
-                now_epoch_ms(),
-            )
-        })?;
+        let state = match ctx.password_change_state.as_ref() {
+            Some(precomputed) => precomputed.clone(),
+            None => db.with_conn(|conn| {
+                let created_at = find_user_created_at(conn, &user.id, &user.tenant_id)?;
+                resolve_password_change_state(
+                    conn,
+                    &user.id,
+                    &user.tenant_id,
+                    user.auth_method.as_deref(),
+                    created_at.as_deref(),
+                    now_epoch_ms(),
+                )
+            })?,
+        };
 
         if state.must_change {
             return Err(TrpcError::new(

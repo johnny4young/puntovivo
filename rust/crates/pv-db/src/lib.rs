@@ -45,14 +45,16 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use chrono::{SecondsFormat, Utc};
 use rand::Rng;
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+pub use rusqlite::Connection;
+use rusqlite::{OpenFlags, TransactionBehavior};
 use thiserror::Error;
 
 pub const DEFAULT_SQLITE_BUSY_TIMEOUT_MS: u32 = 5_000;
 pub const MAX_SQLITE_BUSY_TIMEOUT_MS: u32 = 60_000;
-pub const DEFAULT_POOL_SIZE: usize = 4;
-pub const DEFAULT_SQLITE_CACHE_KB: i32 = -16_000;
+pub const DEFAULT_POOL_SIZE: usize = 2;
+pub const DEFAULT_SQLITE_CACHE_KB: i32 = -4_000;
 pub const DEFAULT_SQLITE_MMAP_BYTES: u64 = 16 * 1024 * 1024;
+const DEFAULT_STMT_CACHE_CAPACITY: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -167,9 +169,13 @@ pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
     }
 
     if !is_memory {
-        let _: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
-        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        }
     }
+
+    conn.set_prepared_statement_cache_capacity(DEFAULT_STMT_CACHE_CAPACITY);
 
     let cache_size_kb = config.cache_size_kb;
     let mmap_size_bytes = config.mmap_size_bytes;
@@ -193,10 +199,12 @@ pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
     Ok(conn)
 }
 
-/// Lightweight RAII connection pool over `rusqlite::Connection`.
+/// Lightweight lazy RAII connection pool over `rusqlite::Connection`.
 ///
-/// In-memory databases are pinned to a single shared connection so every query
-/// sees the same schema and fixture rows.
+/// Opens one connection eagerly to validate path/key/WAL at startup, then grows
+/// lazily on demand up to `pool_size` so idle single-terminal POS machines keep
+/// minimal RSS while Store Hub concurrent traffic avoids head-of-line queuing.
+/// In-memory databases stay pinned to a single shared connection.
 #[derive(Clone)]
 pub struct DbPool {
     inner: Arc<PoolInner>,
@@ -204,9 +212,16 @@ pub struct DbPool {
     fingerprint: String,
 }
 
+struct PoolState {
+    conns: Vec<Connection>,
+    created: usize,
+}
+
 struct PoolInner {
-    conns: Mutex<Vec<Connection>>,
+    state: Mutex<PoolState>,
     available: Condvar,
+    config: DatabaseConfig,
+    max_size: usize,
 }
 
 pub struct PooledConnection {
@@ -231,9 +246,9 @@ impl std::ops::DerefMut for PooledConnection {
 impl Drop for PooledConnection {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take()
-            && let Ok(mut guard) = self.inner.conns.lock()
+            && let Ok(mut guard) = self.inner.state.lock()
         {
-            guard.push(conn);
+            guard.conns.push(conn);
             self.inner.available.notify_one();
         }
     }
@@ -241,20 +256,21 @@ impl Drop for PooledConnection {
 
 impl DbPool {
     pub fn open(config: &DatabaseConfig) -> Result<Self, DbError> {
-        let count = if config.db_path == ":memory:" {
+        let max_size = if config.db_path == ":memory:" {
             1
         } else {
             config.pool_size.max(1)
         };
-        let mut conns = Vec::with_capacity(count);
-        for _ in 0..count {
-            conns.push(open_connection(config)?);
-        }
+        let first = open_connection(config)?;
+        let mut conns = Vec::with_capacity(max_size);
+        conns.push(first);
         let fingerprint = health::fingerprint_db_path(&config.db_path);
         Ok(Self {
             inner: Arc::new(PoolInner {
-                conns: Mutex::new(conns),
+                state: Mutex::new(PoolState { conns, created: 1 }),
                 available: Condvar::new(),
+                config: config.clone(),
+                max_size,
             }),
             db_path: config.db_path.clone(),
             fingerprint,
@@ -269,14 +285,41 @@ impl DbPool {
         &self.fingerprint
     }
 
+    pub fn open_connections(&self) -> usize {
+        self.inner
+            .state
+            .lock()
+            .map(|g| g.created)
+            .unwrap_or_default()
+    }
+
     pub fn get(&self) -> Result<PooledConnection, DbError> {
-        let mut guard = self.inner.conns.lock().map_err(|_| DbError::PoolPoisoned)?;
+        let mut guard = self.inner.state.lock().map_err(|_| DbError::PoolPoisoned)?;
         loop {
-            if let Some(conn) = guard.pop() {
+            if let Some(conn) = guard.conns.pop() {
                 return Ok(PooledConnection {
                     inner: Arc::clone(&self.inner),
                     conn: Some(conn),
                 });
+            }
+            if guard.created < self.inner.max_size {
+                guard.created += 1;
+                drop(guard);
+                match open_connection(&self.inner.config) {
+                    Ok(conn) => {
+                        return Ok(PooledConnection {
+                            inner: Arc::clone(&self.inner),
+                            conn: Some(conn),
+                        });
+                    }
+                    Err(err) => {
+                        if let Ok(mut g) = self.inner.state.lock() {
+                            g.created = g.created.saturating_sub(1);
+                            self.inner.available.notify_one();
+                        }
+                        return Err(err);
+                    }
+                }
             }
             guard = self
                 .inner
@@ -318,11 +361,12 @@ pub fn ensure_tenant_site(
     tenant_id: &str,
     site_id: &str,
 ) -> Result<bool, DbError> {
-    let exists: Option<i64> = rusqlite::OptionalExtension::optional(conn.query_row(
+    let mut stmt = conn.prepare_cached(
         "SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 LIMIT 1",
-        rusqlite::params![site_id, tenant_id],
-        |row| row.get(0),
-    ))?;
+    )?;
+    let exists: Option<i64> = rusqlite::OptionalExtension::optional(
+        stmt.query_row(rusqlite::params![site_id, tenant_id], |row| row.get(0)),
+    )?;
     Ok(exists.is_some())
 }
 
@@ -418,6 +462,31 @@ mod tests {
             })
             .unwrap();
         assert_eq!(val, "ok");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pool_grows_lazily_up_to_max_and_recycles() {
+        let dir = std::env::temp_dir().join(format!("pv-db-lazy-{}", nanoid_21()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("lazy.db").to_string_lossy().to_string();
+
+        let cfg = DatabaseConfig::new(&db_path).with_pool_size(3);
+        let pool = DbPool::open(&cfg).expect("open lazy pool");
+        assert_eq!(pool.open_connections(), 1);
+
+        let c1 = pool.get().expect("first conn");
+        assert_eq!(pool.open_connections(), 1);
+        let c2 = pool.get().expect("second lazy conn");
+        assert_eq!(pool.open_connections(), 2);
+        drop(c2);
+        let c2_reused = pool.get().expect("reused conn");
+        assert_eq!(pool.open_connections(), 2);
+        let c3 = pool.get().expect("third lazy conn");
+        assert_eq!(pool.open_connections(), 3);
+        drop((c1, c2_reused, c3));
+        assert_eq!(pool.open_connections(), 3);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
