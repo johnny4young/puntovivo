@@ -27,6 +27,7 @@ pub mod sync;
 pub mod wave3;
 pub mod wave4;
 pub mod wave5;
+pub mod wave6;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};

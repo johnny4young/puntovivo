@@ -13,6 +13,7 @@ pub mod sales;
 pub mod wave3;
 pub mod wave4;
 pub mod wave5;
+pub mod wave6;
 
 use axum::http::HeaderValue;
 use serde_json::Value;
