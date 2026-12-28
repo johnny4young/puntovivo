@@ -86,6 +86,7 @@ jobs:
       shared: ${{ steps.filter.outputs.shared }}
       pharmacy_roles: ${{ steps.filter.outputs.pharmacy_roles }}
       pharmacy_electron_roles: ${{ steps.filter.outputs.pharmacy_electron_roles }}
+      rust: ${{ steps.filter.outputs.rust }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -237,6 +238,11 @@ jobs:
               - 'scripts/pnpm-command.test.mjs'
               - 'scripts/run-dependency-audit*.mjs'
               - 'scripts/runtime-dependency-reachability.test.mjs'
+            rust:
+              - '.github/workflows/ci.yml'
+              - 'rust/**'
+              # The Rust SQL is prepared against the schema these files build.
+              - 'packages/server/src/db/migrations/**'
             release:
               - 'scripts/**'
               # The release notes test validates every curated note here, and
@@ -288,6 +294,38 @@ jobs:
         env:
           pnpm_config_verify_deps_before_run: 'false'
         run: pnpm run ci:docs
+
+  # ============================================================================
+  # Rust Workspace
+  # ----------------------------------------------------------------------------
+  # pv-desktop is left out: it links the system WebView libraries, which this
+  # runner does not have, and it is a spike no build ships.
+  # ============================================================================
+  rust:
+    name: Rust Workspace
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.rust == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Cache Cargo build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked -p pv-db -p pv-trpc --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -p pv-db -p pv-trpc
 
   # ============================================================================
   # Release Automation Tests
