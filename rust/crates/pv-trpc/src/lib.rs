@@ -55,7 +55,10 @@ impl ServerConfig {
             .parse()
             .expect("valid PUNTOVIVO_RS_HOST:PUNTOVIVO_RS_PORT");
         let db_path = std::env::var("PUNTOVIVO_DB_PATH")
-            .unwrap_or_else(|_| "packages/server/data/local.db".to_string());
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "packages/server/data/local.db".to_string());
         let encryption_key = std::env::var("PUNTOVIVO_DB_KEY")
             .ok()
             .filter(|s| !s.is_empty());
@@ -74,7 +77,10 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.is_empty());
         let cors_origins = std::env::var("CORS_ORIGIN")
-            .unwrap_or_else(|_| "http://localhost:3000,http://127.0.0.1:3000".to_string())
+            .unwrap_or_else(|_| {
+                "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
+                    .to_string()
+            })
             .split(',')
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -177,6 +183,7 @@ pub fn build_router(state: AppState) -> Router {
             HeaderName::from_static("x-device-id"),
             HeaderName::from_static("x-puntovivo-envelope"),
             HeaderName::from_static("x-correlation-id"),
+            HeaderName::from_static("last-event-id"),
         ])
         .expose_headers([header::RETRY_AFTER])
         .allow_credentials(true);

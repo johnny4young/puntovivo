@@ -223,7 +223,10 @@ fn build_streaming_response(upstream_res: reqwest::Response) -> Response<Body> {
     let mut builder = Response::builder().status(status);
     if let Some(headers_mut) = builder.headers_mut() {
         for (name, value) in upstream_res.headers() {
-            if is_hop_by_hop(name.as_str()) {
+            let lower = name.as_str().to_ascii_lowercase();
+            // Strip hop-by-hop and upstream CORS headers so pv-trpc's CorsLayer
+            // remains the single authoritative emitter (duplicate ACAO breaks browsers).
+            if is_hop_by_hop(&lower) || lower.starts_with("access-control-") {
                 continue;
             }
             if let Ok(hn) = HeaderName::from_bytes(name.as_str().as_bytes())

@@ -42,6 +42,22 @@ const MODE_CONFIG = {
       },
     ],
   },
+  'rust-stack': {
+    ports: [3000, 8090, 8091],
+    steps: [
+      {
+        name: 'RUST_STRANGLER',
+        command: process.execPath,
+        args: ['scripts/start-rust-strangler.mjs'],
+        env: { PUNTOVIVO_FASTIFY_DEV_WATCH: '1' },
+      },
+      {
+        name: 'WEB',
+        args: ['--filter', '@puntovivo/web', 'run', 'dev'],
+        waitForUrl: 'http://127.0.0.1:8090/api/health',
+      },
+    ],
+  },
   desktop: {
     ports: [3000, 8090],
     steps: [
@@ -65,7 +81,7 @@ const MODE_CONFIG = {
     ],
   },
   stop: {
-    ports: [3000, 8090],
+    ports: [3000, 8090, 8091],
     steps: [],
   },
 };
@@ -88,7 +104,7 @@ function log(message) {
 // left alone so the Playwright e2e suite — which drives `dev:server`/`dev:web`
 // against the default packages/server/data/local.db — keeps its own isolated,
 // unencrypted database and never collides with this shared one.
-const SHARED_DB_MODES = new Set(['fullstack', 'desktop', 'desktop-only']);
+const SHARED_DB_MODES = new Set(['fullstack', 'rust-stack', 'desktop', 'desktop-only']);
 const SHARED_DB_PATH = path.join(repoRoot, 'packages', 'server', 'data', 'shared.db');
 // `.local` suffix => already covered by the `*.local` rule in .gitignore, so
 // the dev key is never committed. 64 hex chars = the 32 raw bytes the SQLCipher
@@ -303,10 +319,11 @@ async function waitForUrl(url, timeoutMs = 30_000) {
  * nested workers in one pass.
  */
 function spawnStep(step) {
-  log(`Starting ${step.name}: ${pnpmCommand} ${step.args.join(' ')}`);
-  const child = spawn(pnpmCommand, step.args, {
+  const command = step.command ?? pnpmCommand;
+  log(`Starting ${step.name}: ${command} ${step.args.join(' ')}`);
+  const child = spawn(command, step.args, {
     cwd: repoRoot,
-    env: process.env,
+    env: step.env ? { ...process.env, ...step.env } : process.env,
     stdio: 'inherit',
     detached: !isWindows,
   });
