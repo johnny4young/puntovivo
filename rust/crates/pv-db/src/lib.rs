@@ -22,6 +22,7 @@ pub mod modules;
 pub mod money;
 pub mod products;
 pub mod products_write;
+pub mod promotions;
 pub mod provider_payables;
 pub mod providers;
 pub mod purchasing;

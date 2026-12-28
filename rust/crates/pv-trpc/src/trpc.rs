@@ -177,6 +177,18 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("reports.dayClose.signoffMetadata", ProcedureKind::Query),
     ("reports.fiscal.listIntents", ProcedureKind::Query),
     ("reports.fiscal.list", ProcedureKind::Query),
+    ("auditLogs.verifyChain", ProcedureKind::Query),
+    ("auditLogs.list", ProcedureKind::Query),
+    ("auditLogs.sensitiveSummary", ProcedureKind::Query),
+    ("promotions.expiryForLots", ProcedureKind::Query),
+    ("promotions.list", ProcedureKind::Query),
+    ("promotions.create", ProcedureKind::Mutation),
+    ("promotions.update", ProcedureKind::Mutation),
+    ("promotions.transition", ProcedureKind::Mutation),
+    (
+        "promotions.activateExpirySuggestion",
+        ProcedureKind::Mutation,
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -693,6 +705,21 @@ async fn dispatch_rust_procedure(
             procedures::reports::fiscal_list_intents(state, ctx, input).await
         }
         "reports.fiscal.list" => procedures::reports::fiscal_list(state, ctx, input).await,
+        "auditLogs.verifyChain" => procedures::audit_logs::verify_chain(state, ctx).await,
+        "auditLogs.list" => procedures::audit_logs::list(state, ctx, input).await,
+        "auditLogs.sensitiveSummary" => {
+            procedures::audit_logs::sensitive_summary(state, ctx, input).await
+        }
+        "promotions.expiryForLots" => {
+            procedures::promotions::expiry_for_lots(state, ctx, input).await
+        }
+        "promotions.list" => procedures::promotions::list(state, ctx, input).await,
+        "promotions.create" => procedures::promotions::create(state, ctx, input).await,
+        "promotions.update" => procedures::promotions::update(state, ctx, input).await,
+        "promotions.transition" => procedures::promotions::transition(state, ctx, input).await,
+        "promotions.activateExpirySuggestion" => {
+            procedures::promotions::activate_expiry_suggestion(state, ctx, input).await
+        }
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }

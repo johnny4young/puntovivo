@@ -2,8 +2,11 @@
 //! cryptographically compatible with `packages/server/src/services/audit-logs.ts`
 //! and `packages/server/src/services/audit-anchor.ts`.
 
+use std::collections::{HashMap, HashSet};
+
 use hmac::{Hmac, Mac};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value as SqlValue};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -316,6 +319,913 @@ pub fn write_audit_log_in_tx(
     Ok(id)
 }
 
+// ============================================================================
+// Audit Chain Verification, Listing, and Sensitive-Event Review Summary
+// ============================================================================
+
+pub const AUDIT_REVIEW_CATEGORIES: &[&str] = &["privacy", "access", "money", "inventory", "ai"];
+
+pub fn audit_review_actions(category: &str) -> Option<&'static [&'static str]> {
+    match category {
+        "privacy" => Some(&[
+            "customer.personal_data.export",
+            "customer.personal_data.delete",
+            "customer.personal_data.anonymize",
+            "data_retention.policy.updated",
+            "data_retention.sweep.run",
+            "telemetry.opt_in.updated",
+            "data_import.customers",
+        ]),
+        "access" => Some(&[
+            "installation.owner_created",
+            "user.create",
+            "user.update",
+            "user.pin.update",
+            "auth.staff_switch",
+            "auth.recovery_code.generated",
+            "auth.recovery_code.confirmed",
+            "auth.emergency_recovery_issued",
+            "auth.emergency_recovery_acknowledged",
+            "auth.recovered_with_code",
+            "auth.owner_recovered_locally",
+            "auth.owner_recovered_via_os_auth",
+            "account_recovery.policy_update",
+            "device.revoke",
+            "device.pairing.claimed",
+            "module.toggle",
+            "register_zone.toggle",
+            "backup.restore_drill",
+            "backup.encryption_key_reveal",
+            "security.db_key_rotation",
+            "password_policy.update",
+            "webhook_subscription.create",
+            "webhook_subscription.disable",
+            "webhook_subscription.revoke",
+            "webhook_delivery.retry",
+            "operational_alert.acknowledged",
+            "operational_alert.delivery.retry",
+        ]),
+        "money" => Some(&[
+            "employment_contract.changed",
+            "pricing.tax_mode.updated",
+            "sale.void",
+            "sale.discard",
+            "sale.return",
+            "sale.price_override",
+            "sale.credit_override",
+            "sale.reprint",
+            "cash_session.open",
+            "cash_session.close",
+            "cash_session.movement",
+            "cash_session.handoff",
+            "cash_session.handoff_receive",
+            "cash_session.handoff_superseded",
+            "cash_session.explain_difference",
+            "cash_session.cashier_closing_note",
+            "cash_drawer.open",
+            "loss_prevention.settings.updated",
+            "loss_prevention.triggered",
+            "purchase.void",
+            "provider_payable.invoice.create",
+            "provider_payable.opening.create",
+            "provider_payable.payment.create",
+            "provider_payable.credit.create",
+            "order.create",
+            "order.void",
+            "payment.retry",
+            "payment.mark_settled",
+            "customer.credit_limit.update",
+            "customer.credit_term.update",
+            "customer.price_tier.update",
+            "data_import.customer_balances",
+            "data_import.opening_cash",
+            "data_import.fiscal_profile",
+            "fiscal.xml.downloaded",
+            "day_close.sign_off",
+            "transfer_destination.create",
+            "transfer_destination.update",
+            "transfer_destination.delete",
+            "transfer_destination.reorder",
+            "product.update",
+            "vat_rate.update",
+            "vat_rate.delete",
+            "sequential.adjust",
+            "sequential.delete",
+            "customer.ledger.adjust",
+            "fiscal.settings.update",
+            "cash_close.settings.update",
+            "product.delete",
+        ]),
+        "inventory" => Some(&[
+            "inventory.adjust_stock",
+            "inventory.revalue",
+            "inventory_lot.adjust_unit_cost",
+            "inventory.count.create",
+            "inventory.count.save",
+            "inventory.count.submit",
+            "inventory.count.approve",
+            "inventory.count.reject",
+            "inventory.serial.receive",
+            "product.variant_matrix.create",
+            "purchase.receive",
+            "purchase.return",
+            "transfer.create",
+            "transfer.receive",
+            "transfer.void",
+            "inventory.lot.discount_suggested",
+            "inventory.lot.discount_suggestion_dismissed",
+            "data_import.products",
+            "data_import.providers",
+        ]),
+        "ai" => Some(&[
+            "ai.anomaly.detected",
+            "ai.anomaly.silenced",
+            "ai.invoice_ocr.extract",
+            "ai.invoice_ocr.confirm",
+            "ai.copilot.query",
+            "ai.copilot.response_mode.updated",
+            "ai.budget_hold.reconciled",
+            "ai.semantic_search.regenerate_embeddings",
+        ]),
+        _ => None,
+    }
+}
+
+fn sensitive_category_for_action(action: &str) -> Option<&'static str> {
+    for &cat in AUDIT_REVIEW_CATEGORIES {
+        if let Some(actions) = audit_review_actions(cat)
+            && actions.contains(&action)
+        {
+            return Some(cat);
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditChainVerification {
+    pub valid: bool,
+    pub checked_count: i64,
+    pub unchained_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub broken_at_id: Option<String>,
+    pub anchored: bool,
+    pub freshness_anchored: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuditSnapshotHead {
+    head_hash: String,
+    head_mac: Option<String>,
+    anchor_counter: i64,
+    version: i64,
+    adopted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AuditChainStats {
+    total_count: i64,
+    chained_count: i64,
+    unchained_after_adoption: i64,
+}
+
+struct RawAuditChainRow {
+    id: String,
+    tenant_id: String,
+    actor_id: String,
+    action: String,
+    resource_type: String,
+    resource_id: String,
+    before: Option<String>,
+    after: Option<String>,
+    metadata: Option<String>,
+    operation_id: Option<String>,
+    created_at: String,
+    content_hash: String,
+    prev_hash: String,
+    chain_hash: String,
+    redacted_at: Option<String>,
+}
+
+fn minify_valid_json(raw: &str) -> Result<String, ()> {
+    serde_json::from_str::<Value>(raw).map_err(|_| ())?;
+    let mut out = String::with_capacity(raw.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if !ch.is_whitespace() {
+            out.push(ch);
+        }
+    }
+    Ok(out)
+}
+
+fn canonical_payload_preserving_order(row: &RawAuditChainRow) -> Result<String, ()> {
+    let mut out = String::with_capacity(256);
+    out.push('[');
+    let push_str = |buf: &mut String, s: &str| {
+        buf.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
+    };
+    let push_opt_str = |buf: &mut String, s: Option<&str>| match s {
+        Some(v) => buf.push_str(&serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())),
+        None => buf.push_str("null"),
+    };
+
+    if let Some(ref redacted_at) = row.redacted_at {
+        push_str(&mut out, "redacted-v1");
+        out.push(',');
+        push_str(&mut out, &row.id);
+        out.push(',');
+        push_str(&mut out, &row.tenant_id);
+        out.push(',');
+        push_str(&mut out, &row.actor_id);
+        out.push(',');
+        push_str(&mut out, &row.action);
+        out.push(',');
+        push_str(&mut out, &row.resource_type);
+        out.push(',');
+        push_str(&mut out, &row.resource_id);
+        out.push(',');
+        push_opt_str(&mut out, row.operation_id.as_deref());
+        out.push(',');
+        push_str(&mut out, &row.created_at);
+        out.push(',');
+        push_str(&mut out, redacted_at);
+        out.push(']');
+        return Ok(out);
+    }
+
+    push_str(&mut out, &row.id);
+    out.push(',');
+    push_str(&mut out, &row.tenant_id);
+    out.push(',');
+    push_str(&mut out, &row.actor_id);
+    out.push(',');
+    push_str(&mut out, &row.action);
+    out.push(',');
+    push_str(&mut out, &row.resource_type);
+    out.push(',');
+    push_str(&mut out, &row.resource_id);
+    out.push(',');
+    match row.before.as_deref() {
+        Some(raw) => out.push_str(&minify_valid_json(raw)?),
+        None => out.push_str("null"),
+    }
+    out.push(',');
+    match row.after.as_deref() {
+        Some(raw) => out.push_str(&minify_valid_json(raw)?),
+        None => out.push_str("null"),
+    }
+    out.push(',');
+    match row.metadata.as_deref() {
+        Some(raw) => out.push_str(&minify_valid_json(raw)?),
+        None => out.push_str("null"),
+    }
+    out.push(',');
+    push_opt_str(&mut out, row.operation_id.as_deref());
+    out.push(',');
+    push_str(&mut out, &row.created_at);
+    out.push(']');
+    Ok(out)
+}
+
+fn read_audit_snapshot(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<(Option<AuditSnapshotHead>, AuditChainStats), DbError> {
+    let head = conn
+        .query_row(
+            "SELECT head_hash, head_mac, anchor_counter, version, adopted_at
+             FROM audit_chain_heads
+             WHERE tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id],
+            |r| {
+                Ok(AuditSnapshotHead {
+                    head_hash: r.get(0)?,
+                    head_mac: r.get(1)?,
+                    anchor_counter: r.get(2)?,
+                    version: r.get(3)?,
+                    adopted_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    let adopted_at = head.as_ref().map(|h| h.adopted_at.as_str());
+    let stats = conn.query_row(
+        "SELECT
+           COUNT(*),
+           COUNT(chain_hash),
+           COALESCE(SUM(CASE WHEN chain_hash IS NULL AND ?2 IS NOT NULL AND created_at >= ?2 THEN 1 ELSE 0 END), 0)
+         FROM audit_logs
+         WHERE tenant_id = ?1",
+        params![tenant_id, adopted_at],
+        |r| {
+            Ok(AuditChainStats {
+                total_count: r.get(0)?,
+                chained_count: r.get(1)?,
+                unchained_after_adoption: r.get(2)?,
+            })
+        },
+    )?;
+    Ok((head, stats))
+}
+
+fn read_bounded_audit_page(
+    conn: &Connection,
+    tenant_id: &str,
+    cursor: &str,
+    page_size: i64,
+) -> Result<Vec<RawAuditChainRow>, DbError> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE chain(
+            depth, id, tenant_id, actor_id, action, resource_type, resource_id,
+            before_p, after_p, metadata_p, operation_id, created_at,
+            content_hash, prev_hash, chain_hash, redacted_at
+         ) AS (
+            SELECT
+                0, id, tenant_id, actor_id, action, resource_type, resource_id,
+                before, after, metadata, operation_id, created_at,
+                content_hash, prev_hash, chain_hash, redacted_at
+            FROM audit_logs
+            WHERE chain_hash = ?1 AND tenant_id = ?2
+            UNION ALL
+            SELECT
+                chain.depth + 1, prior.id, prior.tenant_id, prior.actor_id,
+                prior.action, prior.resource_type, prior.resource_id,
+                prior.before, prior.after, prior.metadata, prior.operation_id,
+                prior.created_at, prior.content_hash, prior.prev_hash,
+                prior.chain_hash, prior.redacted_at
+            FROM audit_logs AS prior
+            INNER JOIN chain ON prior.chain_hash = chain.prev_hash
+            WHERE prior.tenant_id = ?2
+              AND chain.prev_hash <> ?3
+              AND chain.depth + 1 < ?4
+         )
+         SELECT
+            id, tenant_id, actor_id, action, resource_type, resource_id,
+            before_p, after_p, metadata_p, operation_id, created_at,
+            content_hash, prev_hash, chain_hash, redacted_at
+         FROM chain
+         ORDER BY depth ASC
+         LIMIT ?4",
+    )?;
+    let rows = stmt
+        .query_map(
+            params![cursor, tenant_id, AUDIT_CHAIN_GENESIS, page_size],
+            |r| {
+                Ok(RawAuditChainRow {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    actor_id: r.get(2)?,
+                    action: r.get(3)?,
+                    resource_type: r.get(4)?,
+                    resource_id: r.get(5)?,
+                    before: r.get(6)?,
+                    after: r.get(7)?,
+                    metadata: r.get(8)?,
+                    operation_id: r.get(9)?,
+                    created_at: r.get(10)?,
+                    content_hash: r.get(11)?,
+                    prev_hash: r.get(12)?,
+                    chain_hash: r.get(13)?,
+                    redacted_at: r.get(14)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn verify_audit_chain_attempt(
+    conn: &Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+) -> Result<(AuditChainVerification, bool), DbError> {
+    let initial = read_audit_snapshot(conn, tenant_id)?;
+    let (ref head_opt, ref stats) = initial;
+    let unchained_count = stats.total_count - stats.chained_count;
+
+    if stats.chained_count == 0 && head_opt.is_none() {
+        let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+        return Ok((
+            AuditChainVerification {
+                valid: true,
+                checked_count: 0,
+                unchained_count,
+                broken_at_id: None,
+                anchored: false,
+                freshness_anchored: false,
+                reason: None,
+            },
+            stable,
+        ));
+    }
+    let Some(head) = head_opt else {
+        let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+        return Ok((
+            AuditChainVerification {
+                valid: false,
+                checked_count: 0,
+                unchained_count,
+                broken_at_id: None,
+                anchored: false,
+                freshness_anchored: false,
+                reason: Some("head-missing"),
+            },
+            stable,
+        ));
+    };
+
+    let mut anchored = false;
+    if let Some(key) = anchor_key {
+        let mac_ok = head.head_mac.as_deref().is_some_and(|mac| {
+            key.verify_head_mac(tenant_id, &head.head_hash, head.anchor_counter, mac)
+        });
+        if !mac_ok {
+            let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+            return Ok((
+                AuditChainVerification {
+                    valid: false,
+                    checked_count: 0,
+                    unchained_count,
+                    broken_at_id: None,
+                    anchored: false,
+                    freshness_anchored: false,
+                    reason: Some("anchor-mismatch"),
+                },
+                stable,
+            ));
+        }
+        anchored = true;
+    }
+
+    if stats.unchained_after_adoption > 0 {
+        let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+        return Ok((
+            AuditChainVerification {
+                valid: false,
+                checked_count: 0,
+                unchained_count,
+                broken_at_id: None,
+                anchored,
+                freshness_anchored: false,
+                reason: Some("unchained-after-adoption"),
+            },
+            stable,
+        ));
+    }
+
+    let mut cursor = head.head_hash.clone();
+    let mut checked_count = 0_i64;
+    let mut successor_id: Option<String> = None;
+
+    while cursor != AUDIT_CHAIN_GENESIS && checked_count <= stats.chained_count {
+        let rows = read_bounded_audit_page(conn, tenant_id, &cursor, 512)?;
+        if rows.is_empty() {
+            let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+            return Ok((
+                AuditChainVerification {
+                    valid: false,
+                    checked_count,
+                    unchained_count,
+                    broken_at_id: successor_id,
+                    anchored,
+                    freshness_anchored: false,
+                    reason: Some("missing-link"),
+                },
+                stable,
+            ));
+        }
+
+        for row in rows {
+            if row.chain_hash != cursor {
+                let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+                return Ok((
+                    AuditChainVerification {
+                        valid: false,
+                        checked_count,
+                        unchained_count,
+                        broken_at_id: successor_id,
+                        anchored,
+                        freshness_anchored: false,
+                        reason: Some("missing-link"),
+                    },
+                    stable,
+                ));
+            }
+            let redaction_invalid = row.redacted_at.is_some()
+                && (row.before.is_some() || row.after.is_some() || row.metadata.is_some());
+            if redaction_invalid {
+                let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+                return Ok((
+                    AuditChainVerification {
+                        valid: false,
+                        checked_count,
+                        unchained_count,
+                        broken_at_id: Some(row.id),
+                        anchored,
+                        freshness_anchored: false,
+                        reason: Some("redaction-invalid"),
+                    },
+                    stable,
+                ));
+            }
+            let Ok(canonical) = canonical_payload_preserving_order(&row) else {
+                let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+                return Ok((
+                    AuditChainVerification {
+                        valid: false,
+                        checked_count,
+                        unchained_count,
+                        broken_at_id: Some(row.id),
+                        anchored,
+                        freshness_anchored: false,
+                        reason: Some("content-mismatch"),
+                    },
+                    stable,
+                ));
+            };
+            if sha256_hex(&canonical) != row.content_hash {
+                let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+                return Ok((
+                    AuditChainVerification {
+                        valid: false,
+                        checked_count,
+                        unchained_count,
+                        broken_at_id: Some(row.id),
+                        anchored,
+                        freshness_anchored: false,
+                        reason: Some("content-mismatch"),
+                    },
+                    stable,
+                ));
+            }
+            if sha256_hex(&format!("{}\n{}", row.prev_hash, row.content_hash)) != row.chain_hash {
+                let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+                return Ok((
+                    AuditChainVerification {
+                        valid: false,
+                        checked_count,
+                        unchained_count,
+                        broken_at_id: Some(row.id),
+                        anchored,
+                        freshness_anchored: false,
+                        reason: Some("link-mismatch"),
+                    },
+                    stable,
+                ));
+            }
+            checked_count += 1;
+            successor_id = Some(row.id);
+            cursor = row.prev_hash;
+        }
+    }
+
+    let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+    if cursor != AUDIT_CHAIN_GENESIS {
+        return Ok((
+            AuditChainVerification {
+                valid: false,
+                checked_count,
+                unchained_count,
+                broken_at_id: None,
+                anchored,
+                freshness_anchored: false,
+                reason: Some("missing-link"),
+            },
+            stable,
+        ));
+    }
+    if checked_count != stats.chained_count {
+        return Ok((
+            AuditChainVerification {
+                valid: false,
+                checked_count,
+                unchained_count,
+                broken_at_id: None,
+                anchored,
+                freshness_anchored: false,
+                reason: Some("orphan-rows"),
+            },
+            stable,
+        ));
+    }
+    Ok((
+        AuditChainVerification {
+            valid: true,
+            checked_count,
+            unchained_count,
+            broken_at_id: None,
+            anchored,
+            freshness_anchored: false,
+            reason: None,
+        },
+        stable,
+    ))
+}
+
+pub fn verify_audit_chain(
+    conn: &Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+) -> Result<AuditChainVerification, DbError> {
+    for _ in 0..=2 {
+        let (result, stable) = verify_audit_chain_attempt(conn, anchor_key, tenant_id)?;
+        if stable {
+            return Ok(result);
+        }
+    }
+    let (_, stats) = read_audit_snapshot(conn, tenant_id)?;
+    Ok(AuditChainVerification {
+        valid: false,
+        checked_count: 0,
+        unchained_count: stats.total_count - stats.chained_count,
+        broken_at_id: None,
+        anchored: false,
+        freshness_anchored: false,
+        reason: Some("snapshot-changed"),
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ListAuditLogsInput {
+    pub limit: Option<i64>,
+    pub action: Option<String>,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+    pub actor_id: Option<String>,
+    pub created_after: Option<String>,
+    pub created_before: Option<String>,
+    pub sensitive_category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntryDto {
+    pub id: String,
+    pub actor_id: String,
+    pub actor_name: Option<String>,
+    pub actor_email: Option<String>,
+    pub action: String,
+    pub resource_type: String,
+    pub resource_id: String,
+    pub resource_name: Option<String>,
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+    pub metadata: Option<Value>,
+    pub created_at: String,
+}
+
+fn resolve_audit_resource_names(
+    conn: &Connection,
+    tenant_id: &str,
+    entries: &[AuditLogEntryDto],
+) -> Result<HashMap<(String, String), String>, DbError> {
+    let mut ids_by_type: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for entry in entries {
+        ids_by_type
+            .entry(entry.resource_type.as_str())
+            .or_default()
+            .insert(entry.resource_id.as_str());
+    }
+
+    let mut names = HashMap::new();
+    for (resource_type, ids) in ids_by_type {
+        let Some((table, label_col)) = (match resource_type {
+            "product" => Some(("products", "name")),
+            "category" => Some(("categories", "name")),
+            "unit" => Some(("units", "name")),
+            "vat_rate" => Some(("vat_rates", "name")),
+            "user" => Some(("users", "name")),
+            "site" => Some(("sites", "name")),
+            "customer" => Some(("customers", "name")),
+            "sale" => Some(("sales", "sale_number")),
+            "purchase" => Some(("purchases", "purchase_number")),
+            "order" => Some(("orders", "order_number")),
+            "quotation" => Some(("quotations", "quotation_number")),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let id_vec: Vec<&str> = ids.into_iter().collect();
+        let ids_json = serde_json::to_string(&id_vec).unwrap_or_else(|_| "[]".to_string());
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, {label_col} FROM {table}
+             WHERE tenant_id = ?1 AND id IN (SELECT value FROM json_each(?2))"
+        ))?;
+        let rows = stmt.query_map(params![tenant_id, ids_json], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        for row in rows {
+            let (id, label) = row?;
+            if let Some(l) = label
+                && !l.is_empty()
+            {
+                names.insert((resource_type.to_string(), id), l);
+            }
+        }
+    }
+    Ok(names)
+}
+
+pub fn list_audit_logs(
+    conn: &Connection,
+    tenant_id: &str,
+    input: &ListAuditLogsInput,
+) -> Result<Vec<AuditLogEntryDto>, DbError> {
+    let limit = input.limit.unwrap_or(100).clamp(1, 500);
+    let mut conds = vec!["al.tenant_id = ?".to_string()];
+    let mut vals: Vec<SqlValue> = vec![SqlValue::Text(tenant_id.to_string())];
+
+    if let Some(ref action) = input.action {
+        conds.push("al.action = ?".to_string());
+        vals.push(SqlValue::Text(action.clone()));
+    }
+    if let Some(ref rt) = input.resource_type {
+        conds.push("al.resource_type = ?".to_string());
+        vals.push(SqlValue::Text(rt.clone()));
+    }
+    if let Some(ref rid) = input.resource_id {
+        conds.push("al.resource_id = ?".to_string());
+        vals.push(SqlValue::Text(rid.clone()));
+    }
+    if let Some(ref actor) = input.actor_id {
+        conds.push("al.actor_id = ?".to_string());
+        vals.push(SqlValue::Text(actor.clone()));
+    }
+    if let Some(ref after) = input.created_after {
+        conds.push("al.created_at >= ?".to_string());
+        vals.push(SqlValue::Text(after.clone()));
+    }
+    if let Some(ref before) = input.created_before {
+        conds.push("al.created_at <= ?".to_string());
+        vals.push(SqlValue::Text(before.clone()));
+    }
+    if let Some(ref cat) = input.sensitive_category
+        && let Some(actions) = audit_review_actions(cat)
+    {
+        let actions_json = serde_json::to_string(actions).unwrap_or_else(|_| "[]".to_string());
+        conds.push("al.action IN (SELECT value FROM json_each(?))".to_string());
+        vals.push(SqlValue::Text(actions_json));
+    }
+
+    let mut query_vals = vec![SqlValue::Text(tenant_id.to_string())];
+    query_vals.extend(vals);
+    query_vals.push(SqlValue::Integer(limit));
+
+    let sql = format!(
+        "SELECT al.id, al.actor_id, u.name, u.email, al.action, al.resource_type,
+                al.resource_id, al.before, al.after, al.metadata, al.created_at
+         FROM audit_logs al
+         LEFT JOIN users u ON al.actor_id = u.id AND u.tenant_id = ?
+         WHERE {}
+         ORDER BY al.created_at DESC
+         LIMIT ?",
+        conds.join(" AND ")
+    );
+
+    let mut stmt = conn.prepare(&sql)?;
+    let mut entries: Vec<AuditLogEntryDto> = stmt
+        .query_map(rusqlite::params_from_iter(query_vals), |r| {
+            let before_raw: Option<String> = r.get(7)?;
+            let after_raw: Option<String> = r.get(8)?;
+            let meta_raw: Option<String> = r.get(9)?;
+            Ok(AuditLogEntryDto {
+                id: r.get(0)?,
+                actor_id: r.get(1)?,
+                actor_name: r.get(2)?,
+                actor_email: r.get(3)?,
+                action: r.get(4)?,
+                resource_type: r.get(5)?,
+                resource_id: r.get(6)?,
+                resource_name: None,
+                before: before_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                after: after_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                metadata: meta_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                created_at: r.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let resource_names = resolve_audit_resource_names(conn, tenant_id, &entries)?;
+    for entry in &mut entries {
+        entry.resource_name = resource_names
+            .get(&(entry.resource_type.clone(), entry.resource_id.clone()))
+            .cloned();
+    }
+    Ok(entries)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensitiveAuditCategorySummary {
+    pub category: &'static str,
+    pub count: i64,
+    pub latest_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensitiveAuditSummary {
+    pub total: i64,
+    pub categories: Vec<SensitiveAuditCategorySummary>,
+}
+
+pub fn get_sensitive_audit_summary(
+    conn: &Connection,
+    tenant_id: &str,
+    created_after: Option<&str>,
+    created_before: Option<&str>,
+) -> Result<SensitiveAuditSummary, DbError> {
+    let mut all_actions: Vec<&str> = Vec::new();
+    for &cat in AUDIT_REVIEW_CATEGORIES {
+        if let Some(actions) = audit_review_actions(cat) {
+            all_actions.extend_from_slice(actions);
+        }
+    }
+    let actions_json = serde_json::to_string(&all_actions).unwrap_or_else(|_| "[]".to_string());
+
+    let mut conds = vec![
+        "tenant_id = ?".to_string(),
+        "action IN (SELECT value FROM json_each(?))".to_string(),
+    ];
+    let mut vals: Vec<SqlValue> = vec![
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Text(actions_json),
+    ];
+    if let Some(after) = created_after {
+        conds.push("created_at >= ?".to_string());
+        vals.push(SqlValue::Text(after.to_string()));
+    }
+    if let Some(before) = created_before {
+        conds.push("created_at <= ?".to_string());
+        vals.push(SqlValue::Text(before.to_string()));
+    }
+
+    let sql = format!(
+        "SELECT action, COUNT(*), MAX(created_at)
+         FROM audit_logs
+         WHERE {}
+         GROUP BY action",
+        conds.join(" AND ")
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(vals), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+
+    let mut agg: HashMap<&'static str, (i64, Option<String>)> = HashMap::new();
+    for row in rows {
+        let (action, cnt, latest) = row?;
+        let Some(cat) = sensitive_category_for_action(&action) else {
+            continue;
+        };
+        let entry = agg.entry(cat).or_insert((0, None));
+        entry.0 += cnt;
+        if let Some(ts) = latest
+            && entry.1.as_deref().is_none_or(|cur| ts.as_str() > cur)
+        {
+            entry.1 = Some(ts);
+        }
+    }
+
+    let mut total = 0_i64;
+    let categories = AUDIT_REVIEW_CATEGORIES
+        .iter()
+        .map(|&cat| {
+            let (cnt, latest) = agg.remove(cat).unwrap_or((0, None));
+            total += cnt;
+            SensitiveAuditCategorySummary {
+                category: cat,
+                count: cnt,
+                latest_at: latest,
+            }
+        })
+        .collect();
+
+    Ok(SensitiveAuditSummary { total, categories })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,6 +1309,30 @@ mod tests {
             assert_eq!(counter, 2);
             assert_eq!(version, 2);
             assert!(key.verify_head_mac("t1", &head_hash, counter, &head_mac));
+
+            let verified = verify_audit_chain(tx, Some(&key), "t1")?;
+            assert!(verified.valid);
+            assert!(verified.anchored);
+            assert_eq!(verified.checked_count, 2);
+
+            let summary = get_sensitive_audit_summary(tx, "t1", None, None)?;
+            assert_eq!(summary.total, 2);
+            let money = summary
+                .categories
+                .iter()
+                .find(|c| c.category == "money")
+                .unwrap();
+            assert_eq!(money.count, 2);
+
+            // Tampering with stored content breaks content_hash detection.
+            tx.execute(
+                "UPDATE audit_logs SET after = '{\"status\":\"tampered\"}' WHERE id = ?1",
+                params![id1],
+            )?;
+            let broken = verify_audit_chain(tx, Some(&key), "t1")?;
+            assert!(!broken.valid);
+            assert_eq!(broken.reason, Some("content-mismatch"));
+            assert_eq!(broken.broken_at_id.as_deref(), Some(id1.as_str()));
             Ok(())
         })
         .unwrap();

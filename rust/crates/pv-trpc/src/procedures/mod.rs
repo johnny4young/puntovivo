@@ -1,5 +1,6 @@
 //! Native Rust tRPC procedure implementations organized by business domain.
 
+pub mod audit_logs;
 pub mod auth;
 pub mod bootstrap;
 pub mod cash_sessions;
@@ -13,6 +14,7 @@ pub mod inventory;
 pub mod locale;
 pub mod modules;
 pub mod products;
+pub mod promotions;
 pub mod provider_payables;
 pub mod providers;
 pub mod purchasing;
