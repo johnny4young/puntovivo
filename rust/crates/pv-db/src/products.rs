@@ -549,7 +549,7 @@ fn find_fts_product_matches(
     params_fast.push(SqlValue::Integer(input.limit));
     params_fast.push(SqlValue::Text(tenant_id.to_string()));
 
-    let mut stmt = conn.prepare(&fast_sql)?;
+    let mut stmt = conn.prepare_cached(&fast_sql)?;
     let rows = stmt
         .query_map(rusqlite::params_from_iter(params_fast), |r| {
             Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?))
@@ -576,7 +576,7 @@ fn find_fts_product_matches(
     params_guarded.push(SqlValue::Text(tenant_id.to_string()));
     params_guarded.push(SqlValue::Integer(input.limit));
 
-    let mut stmt2 = conn.prepare(&guarded_sql)?;
+    let mut stmt2 = conn.prepare_cached(&guarded_sql)?;
     let ids = stmt2
         .query_map(rusqlite::params_from_iter(params_guarded), |r| {
             r.get::<_, String>(0)
@@ -720,7 +720,7 @@ fn hydrate_products(
         conds.join(" AND ")
     );
 
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let mut by_id: HashMap<String, SearchProductItem> = HashMap::new();
     let rows = stmt.query_map(rusqlite::params_from_iter(values), |r| {
         let base = map_product_base_row(r)?;
@@ -760,7 +760,7 @@ fn load_unit_assignments(
         return Ok(map);
     }
     let ids_json = serde_json::to_string(product_ids).unwrap_or_else(|_| "[]".to_string());
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT
             uxp.id, uxp.product_id, uxp.unit_id,
             u.name, u.abbreviation, u.dimension, u.reference_factor, u.is_active,
@@ -808,7 +808,7 @@ fn load_site_balances(
         return Ok(map);
     }
     let ids_json = serde_json::to_string(product_ids).unwrap_or_else(|_| "[]".to_string());
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT ib.product_id, ib.site_id, s.name, COALESCE(s.is_active, 1), ib.on_hand
          FROM inventory_balances ib
          INNER JOIN sites s ON s.id = ib.site_id AND s.tenant_id = ?1
@@ -925,7 +925,7 @@ fn resolve_next_lot_hints(
     let near_expiry_days = resolve_near_expiry_days(conn, tenant_id);
     let ids_json = serde_json::to_string(product_ids).unwrap_or_else(|_| "[]".to_string());
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT product_id, lot_number, expires_at, received_at, id
          FROM inventory_lots
          WHERE tenant_id = ?1

@@ -35,6 +35,9 @@ pub struct ServerConfig {
     pub db_path: String,
     pub encryption_key: Option<String>,
     pub busy_timeout_ms: u32,
+    pub db_pool_size: usize,
+    pub db_cache_size_kb: i32,
+    pub db_mmap_size_bytes: u64,
     pub jwt_secret: String,
     pub authority_mode: String,
     pub app_version: String,
@@ -69,6 +72,19 @@ impl ServerConfig {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(pv_db::DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
+        let db_pool_size = std::env::var("PUNTOVIVO_DB_POOL_SIZE")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(pv_db::DEFAULT_POOL_SIZE);
+        let db_cache_size_kb = std::env::var("PUNTOVIVO_SQLITE_CACHE_KB")
+            .ok()
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(pv_db::DEFAULT_SQLITE_CACHE_KB);
+        let db_mmap_size_bytes = std::env::var("PUNTOVIVO_SQLITE_MMAP_BYTES")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(pv_db::DEFAULT_SQLITE_MMAP_BYTES);
         let jwt_secret = std::env::var("JWT_SECRET")
             .or_else(|_| std::env::var("PUNTOVIVO_JWT_SECRET"))
             .unwrap_or_else(|_| "puntovivo-dev-jwt-secret".to_string());
@@ -115,6 +131,9 @@ impl ServerConfig {
             db_path,
             encryption_key,
             busy_timeout_ms,
+            db_pool_size,
+            db_cache_size_kb,
+            db_mmap_size_bytes,
             jwt_secret,
             authority_mode,
             app_version,
@@ -143,7 +162,10 @@ impl AppState {
     pub fn open(config: ServerConfig) -> Result<Self, DbError> {
         let db_cfg = DatabaseConfig::new(&config.db_path)
             .with_encryption_key(config.encryption_key.clone())
-            .with_busy_timeout_ms(config.busy_timeout_ms);
+            .with_busy_timeout_ms(config.busy_timeout_ms)
+            .with_pool_size(config.db_pool_size)
+            .with_cache_size_kb(config.db_cache_size_kb)
+            .with_mmap_size_bytes(config.db_mmap_size_bytes);
         let db = DbPool::open(&db_cfg)?;
         let routes = RouteTable::wave1(&config.disabled_procedures);
         let proxy = config
@@ -537,6 +559,9 @@ mod tests {
             db_path: ":memory:".to_string(),
             encryption_key: None,
             busy_timeout_ms: 5_000,
+            db_pool_size: 1,
+            db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
+            db_mmap_size_bytes: pv_db::DEFAULT_SQLITE_MMAP_BYTES,
             jwt_secret: "test-jwt-secret-32-bytes-minimum!".to_string(),
             authority_mode: "device_local".to_string(),
             app_version: "1.25.0-test".to_string(),

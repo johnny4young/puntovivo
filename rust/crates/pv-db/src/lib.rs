@@ -36,6 +36,8 @@ use thiserror::Error;
 pub const DEFAULT_SQLITE_BUSY_TIMEOUT_MS: u32 = 5_000;
 pub const MAX_SQLITE_BUSY_TIMEOUT_MS: u32 = 60_000;
 pub const DEFAULT_POOL_SIZE: usize = 4;
+pub const DEFAULT_SQLITE_CACHE_KB: i32 = -16_000;
+pub const DEFAULT_SQLITE_MMAP_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -57,6 +59,8 @@ pub struct DatabaseConfig {
     pub encryption_key: Option<String>,
     pub busy_timeout_ms: u32,
     pub pool_size: usize,
+    pub cache_size_kb: i32,
+    pub mmap_size_bytes: u64,
 }
 
 impl DatabaseConfig {
@@ -66,6 +70,8 @@ impl DatabaseConfig {
             encryption_key: None,
             busy_timeout_ms: DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
             pool_size: DEFAULT_POOL_SIZE,
+            cache_size_kb: DEFAULT_SQLITE_CACHE_KB,
+            mmap_size_bytes: DEFAULT_SQLITE_MMAP_BYTES,
         }
     }
 
@@ -81,6 +87,16 @@ impl DatabaseConfig {
 
     pub fn with_pool_size(mut self, pool_size: usize) -> Self {
         self.pool_size = pool_size.max(1);
+        self
+    }
+
+    pub fn with_cache_size_kb(mut self, cache_size_kb: i32) -> Self {
+        self.cache_size_kb = cache_size_kb;
+        self
+    }
+
+    pub fn with_mmap_size_bytes(mut self, mmap_size_bytes: u64) -> Self {
+        self.mmap_size_bytes = mmap_size_bytes;
         self
     }
 }
@@ -140,21 +156,23 @@ pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
         conn.execute_batch("PRAGMA journal_mode = WAL;")?;
     }
 
+    let cache_size_kb = config.cache_size_kb;
+    let mmap_size_bytes = config.mmap_size_bytes;
     conn.execute_batch(&format!(
         "PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = {busy_timeout_ms};
-         PRAGMA cache_size = -64000;
+         PRAGMA cache_size = {cache_size_kb};
          PRAGMA temp_store = MEMORY;
          PRAGMA analysis_limit = 400;"
     ))?;
 
     if !is_memory {
-        conn.execute_batch(
-            "PRAGMA mmap_size = 33554432;
+        conn.execute_batch(&format!(
+            "PRAGMA mmap_size = {mmap_size_bytes};
              PRAGMA wal_autocheckpoint = 1000;
              PRAGMA synchronous = NORMAL;
-             PRAGMA journal_size_limit = 67108864;",
-        )?;
+             PRAGMA journal_size_limit = 67108864;"
+        ))?;
     }
 
     Ok(conn)

@@ -626,7 +626,7 @@ pub fn get_sale_record(
     }
 
     // Load sale items in rowid order.
-    let mut item_stmt = conn.prepare(
+    let mut item_stmt = conn.prepare_cached(
         "SELECT
             si.id, si.sale_id, si.product_id, p.name, p.sku,
             si.product_name_snapshot, si.product_sku_snapshot,
@@ -1168,7 +1168,7 @@ pub fn get_sale_record(
     }
 
     // Payments
-    let mut pay_stmt = conn.prepare(
+    let mut pay_stmt = conn.prepare_cached(
         "SELECT id, method, amount, loyalty_points, reference, created_at,
                 confirmation_status, confirmation_source, confirmed_at, destination_snapshot
          FROM sale_payments
@@ -1215,7 +1215,7 @@ pub fn get_sale_record(
     }
 
     // Persisted cash contribution
-    let mut cm_stmt = conn.prepare(
+    let mut cm_stmt = conn.prepare_cached(
         "SELECT amount FROM cash_movements
          WHERE tenant_id = ?1 AND reference_id = ?2 AND type = 'sale'",
     )?;

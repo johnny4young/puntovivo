@@ -52,9 +52,12 @@ fn main() {
         .and_then(|s| s.parse().ok());
 
     let mut cfg = ServerConfig::from_env();
-    // Default to ephemeral loopback port in embedded desktop mode unless explicitly overridden.
+    // Default to ephemeral loopback port and 2-connection SQLCipher pool in desktop mode.
     if std::env::var("PUNTOVIVO_RS_PORT").is_err() {
         cfg.bind_addr = "127.0.0.1:0".parse().expect("valid loopback addr");
+    }
+    if std::env::var("PUNTOVIVO_DB_POOL_SIZE").is_err() {
+        cfg.db_pool_size = 2;
     }
     if cfg.static_web_dir.is_none() {
         cfg.static_web_dir = resolve_web_dist_dir();
