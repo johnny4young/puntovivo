@@ -1745,7 +1745,7 @@ fn resolve_site_gs1_parse_options(
     };
     let config_raw: Option<String> = conn
         .query_row(
-            "SELECT config FROM site_peripherals
+            "SELECT config_json FROM site_peripherals
              WHERE tenant_id = ?1 AND site_id = ?2
                AND kind = 'scanner' AND driver = 'wedge' AND is_active = 1
              LIMIT 1",

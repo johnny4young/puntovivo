@@ -504,7 +504,7 @@ pub fn is_retail_fast_path_eligible(
     for item in &input.items {
         let uxp: Option<(f64, f64, f64, i64, f64, f64)> = conn
             .query_row(
-                "SELECT uxp.price, uxp.price2, uxp.price3, uxp.is_base_unit,
+                "SELECT uxp.price, uxp.price2, uxp.price3, uxp.is_base,
                         p.price2, p.price3
                  FROM unit_x_product uxp
                  INNER JOIN products p ON p.id = uxp.product_id AND p.tenant_id = ?1
@@ -1230,7 +1230,7 @@ pub fn create_retail_sale_tx(
 
         let unit_row: Option<SaleUnitRow> = conn
             .query_row(
-                "SELECT uxp.equivalence, uxp.price, uxp.price2, uxp.price3, uxp.is_base_unit,
+                "SELECT uxp.equivalence, uxp.price, uxp.price2, uxp.price3, uxp.is_base,
                         u.standard_code, u.is_active
                  FROM unit_x_product uxp
                  INNER JOIN units u ON u.id = uxp.unit_id AND u.tenant_id = ?1
@@ -1888,7 +1888,7 @@ pub fn create_retail_sale_tx(
             data: &sync_data,
             operation_id,
             device_id,
-            idempotency_key: None,
+            idempotency_key: idempotency.map(|idem| idem.idempotency_key),
         },
     )?;
 

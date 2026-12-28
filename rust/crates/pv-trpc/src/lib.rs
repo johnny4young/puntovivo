@@ -737,6 +737,46 @@ mod tests {
         state
     }
 
+    async fn post_trpc(app: &Router, path: &str, token: Option<&str>, input: Value) -> Value {
+        let mut req = Request::post(format!("/api/trpc/{path}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(token) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let resp = app
+            .clone()
+            .oneshot(req.body(Body::from(input.to_string())).unwrap())
+            .await
+            .unwrap();
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn identity_is_settled_before_the_input_is_read() {
+        let app = build_router(test_state(None));
+        let res = post_trpc(&app, "sites.create", None, json!({})).await;
+        assert_eq!(res["error"]["data"]["code"], "UNAUTHORIZED");
+    }
+
+    #[tokio::test]
+    async fn clearing_a_nullable_field_needs_an_explicit_null() {
+        let app = build_router(test_state(None));
+        let login = json!({"email": "cashier@tienda.co", "password": "CashierPass1!"});
+        let res = post_trpc(&app, "auth.login", None, login).await;
+        let token = res["result"]["data"]["token"].as_str().unwrap();
+        for (path, input, key) in [
+            ("users.setStaffPin", json!({"id": "u"}), "pin"),
+            ("companies.setLogo", json!({}), "logoId"),
+        ] {
+            let res = post_trpc(&app, path, Some(token), input).await;
+            let message = res["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("missing field `{key}`")),
+                "{path}: {message}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn health_auth_and_products_search_vertical_slice() {
         let state = test_state(None);
@@ -1283,9 +1323,11 @@ mod tests {
                         tenant_id TEXT NOT NULL,
                         site_id TEXT NOT NULL
                      );
-                     ALTER TABLE sales ADD COLUMN site_id TEXT;
+                     CREATE TABLE restaurant_checks (sale_id TEXT, service_id TEXT, tenant_id TEXT);
+                     CREATE TABLE restaurant_services (id TEXT, site_id TEXT, tenant_id TEXT);
                      ALTER TABLE sales ADD COLUMN cash_session_id TEXT;
-                     INSERT OR IGNORE INTO sales (id, tenant_id, site_id, status) VALUES ('sale-s2', 't1', 's2', 'completed');",
+                     INSERT INTO cash_sessions (id, tenant_id, site_id) VALUES ('drawer-s2', 't1', 's2');
+                     INSERT OR IGNORE INTO sales (id, tenant_id, cash_session_id, status) VALUES ('sale-s2', 't1', 'drawer-s2', 'completed');",
                 )?;
                 Ok::<_, pv_db::DbError>(())
             })

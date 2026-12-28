@@ -392,17 +392,17 @@ pub async fn create_invoice(
         )
         .with_zod_field_error("purchaseId", "purchaseId cannot be empty")));
     }
-    if let Some(ref pids) = parsed.purchase_ids {
-        if pids.is_empty() || pids.len() > 50 || pids.iter().any(|s| s.is_empty()) {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "purchaseIds must contain between 1 and 50 non-empty IDs",
-            )
-            .with_zod_field_error(
-                "purchaseIds",
-                "purchaseIds must contain between 1 and 50 non-empty IDs",
-            )));
-        }
+    if let Some(ref pids) = parsed.purchase_ids
+        && (pids.is_empty() || pids.len() > 50 || pids.iter().any(|s| s.is_empty()))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "purchaseIds must contain between 1 and 50 non-empty IDs",
+        )
+        .with_zod_field_error(
+            "purchaseIds",
+            "purchaseIds must contain between 1 and 50 non-empty IDs",
+        )));
     }
     let document_number = parsed.document_number.trim().to_string();
     if document_number.is_empty() || document_number.chars().count() > 80 {

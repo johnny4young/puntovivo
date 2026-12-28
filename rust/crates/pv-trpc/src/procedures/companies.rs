@@ -204,6 +204,7 @@ struct RawUpsertCompanyInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawSetCompanyLogoInput {
+    #[serde(deserialize_with = "super::required_nullable")]
     logo_id: Option<String>,
 }
 

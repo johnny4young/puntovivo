@@ -12,7 +12,9 @@ use http_body_util::BodyExt;
 use serde_json::{Map, Value};
 
 use crate::AppState;
-use crate::context::{RequestContext, build_request_context_and_csrf, confine_to_paired_site};
+use crate::context::{
+    RequestContext, build_request_context_and_csrf, confine_to_paired_site, require_tenant,
+};
 use crate::error::{TrpcCode, TrpcError, wrap_success};
 use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
 
@@ -522,6 +524,13 @@ async fn dispatch_rust_procedure(
     path: &str,
     input: Option<Value>,
 ) -> ProcedureOutcome {
+    // Same order as `tenantProcedure`: settle identity before reading the input.
+    if path != "health.check"
+        && !path.starts_with("auth.")
+        && let Err(err) = require_tenant(&state.db, ctx, path, None)
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let input = if ctx.paired_site_id.is_some() && ctx.tenant_id.is_some() {
         let db = state.db.clone();
         let ctx_clone = ctx.clone();

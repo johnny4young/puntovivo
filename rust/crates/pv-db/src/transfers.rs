@@ -285,29 +285,18 @@ pub fn is_transfer_aggregate_only(
     if has_lot_prov.is_some() {
         return Ok(false);
     }
-    let has_serial_table: Option<String> = conn
+    let has_serial_prov: Option<i64> = conn
         .query_row(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'product_serial_transfers' LIMIT 1",
-            [],
+            "SELECT 1
+             FROM product_serial_transfers pst
+             INNER JOIN transfer_order_items toi ON pst.transfer_order_item_id = toi.id
+             WHERE pst.tenant_id = ?1 AND toi.transfer_order_id = ?2
+             LIMIT 1",
+            params![tenant_id, transfer_id],
             |r| r.get(0),
         )
         .optional()?;
-    if has_serial_table.is_some() {
-        let has_serial_prov: Option<i64> = conn
-            .query_row(
-                "SELECT 1
-                 FROM product_serial_transfers
-                 WHERE tenant_id = ?1 AND transfer_order_id = ?2
-                 LIMIT 1",
-                params![tenant_id, transfer_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if has_serial_prov.is_some() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(has_serial_prov.is_none())
 }
 
 pub fn get_transfer_endpoint_site_id(

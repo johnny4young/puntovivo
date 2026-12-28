@@ -1412,9 +1412,38 @@ mod tests {
         let mut out = String::new();
         let val = json!({"b": 1, "10": "ten", "2": 2.0, "a": "A/B"});
         serialize_js_canonical_json(&val, &mut out);
-        assert_eq!(out, r#"{"2":2,"10":"ten","a":"A/B","b":1}"#);
+        assert_eq!(out, r#"{"2":2,"10":"ten","b":1,"a":"A/B"}"#);
 
         let minified = minify_valid_json(r#"{ "10": 1.0, "2": "\u0041\/B" }"#).unwrap();
         assert_eq!(minified, r#"{"2":"A/B","10":1}"#);
+    }
+
+    #[test]
+    fn row_hash_matches_a_fastify_row_with_unsorted_metadata_keys() {
+        let tenant = "Pptp2aQSeB3_cFlwba1M1";
+        // Golden vector: hash written by Fastify's `writeAuditLog`.
+        let row = RawAuditChainRow {
+            id: format!("0125_unique_product_barcodes:finished:{tenant}:tq6_fKsDrxz2lcM52Eean"),
+            tenant_id: tenant.to_string(),
+            actor_id: "7WoK_uTuXnvducWnP_MlG".to_string(),
+            action: "data_migration.finished".to_string(),
+            resource_type: "tenant".to_string(),
+            resource_id: tenant.to_string(),
+            before: None,
+            after: None,
+            metadata: Some(
+                r#"{"source":"migration","migration":"0125_unique_product_barcodes"}"#.to_string(),
+            ),
+            operation_id: None,
+            created_at: "2026-12-28T20:46:54.697Z".to_string(),
+            content_hash: String::new(),
+            prev_hash: String::new(),
+            chain_hash: String::new(),
+            redacted_at: None,
+        };
+        assert_eq!(
+            sha256_hex(&canonical_payload_preserving_order(&row).unwrap()),
+            "bee281c8076a1ad897cd937faa23e5b69578c3c9a3961ed7c2b2e818814f34c6"
+        );
     }
 }

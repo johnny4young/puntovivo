@@ -956,10 +956,14 @@ pub fn resolve_record_site_for_paired_guard(
     }
     let sql = match table_kind {
         "sales" => {
-            "SELECT COALESCE(s.site_id, cs.site_id)
+            "SELECT COALESCE(cs.site_id, rs.site_id)
              FROM sales s
              LEFT JOIN cash_sessions cs
                ON cs.id = s.cash_session_id AND cs.tenant_id = s.tenant_id
+             LEFT JOIN restaurant_checks rc
+               ON rc.sale_id = s.id AND rc.tenant_id = s.tenant_id
+             LEFT JOIN restaurant_services rs
+               ON rs.id = rc.service_id AND rs.tenant_id = s.tenant_id
              WHERE s.id = ?1 AND s.tenant_id = ?2
              LIMIT 1"
         }

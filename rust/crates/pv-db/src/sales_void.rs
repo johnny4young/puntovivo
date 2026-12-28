@@ -868,7 +868,7 @@ pub fn void_retail_sale_tx(
             data: &sync_data,
             operation_id,
             device_id,
-            idempotency_key: None,
+            idempotency_key: idempotency.map(|idem| idem.idempotency_key),
         },
     )?;
 

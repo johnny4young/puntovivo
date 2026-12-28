@@ -69,8 +69,8 @@ pub struct TrpcError {
     pub code: TrpcCode,
     pub message: String,
     pub error_code: Option<String>,
-    pub error_details: Option<Value>,
-    pub zod_error: Option<Value>,
+    pub error_details: Option<Box<Value>>,
+    pub zod_error: Option<Box<Value>>,
 }
 
 impl TrpcError {
@@ -90,15 +90,15 @@ impl TrpcError {
     }
 
     pub fn with_details(mut self, details: Value) -> Self {
-        self.error_details = Some(details);
+        self.error_details = Some(Box::new(details));
         self
     }
 
     pub fn with_zod_field_error(mut self, field: &str, msg: &str) -> Self {
-        self.zod_error = Some(json!({
+        self.zod_error = Some(Box::new(json!({
             "formErrors": [],
             "fieldErrors": { field: [msg] }
-        }));
+        })));
         self
     }
 
@@ -114,7 +114,7 @@ impl TrpcError {
         }
         data.insert(
             "zodError".to_string(),
-            self.zod_error.clone().unwrap_or(Value::Null),
+            self.zod_error.as_deref().cloned().unwrap_or(Value::Null),
         );
         data.insert(
             "errorCode".to_string(),
@@ -124,7 +124,10 @@ impl TrpcError {
         );
         data.insert(
             "errorDetails".to_string(),
-            self.error_details.clone().unwrap_or(Value::Null),
+            self.error_details
+                .as_deref()
+                .cloned()
+                .unwrap_or(Value::Null),
         );
 
         json!({

@@ -238,6 +238,7 @@ struct RawResetPasswordInput {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawSetStaffPinInput {
     id: String,
+    #[serde(deserialize_with = "super::required_nullable")]
     pin: Option<String>,
 }
 

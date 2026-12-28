@@ -28,9 +28,16 @@ pub mod transfers;
 pub mod users;
 
 use axum::http::HeaderValue;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::error::TrpcError;
+
+/// `z.string().nullable()`: null clears the value, but a missing key is an error.
+/// Serde defaults a missing `Option` to `None`, which would clear it silently.
+fn required_nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcedureKind {
