@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
+chrono-tz.workspace = true
 hex.workspace = true
 hmac.workspace = true
 rand.workspace = true

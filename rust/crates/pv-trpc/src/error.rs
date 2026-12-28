@@ -13,6 +13,7 @@ pub enum TrpcCode {
     NotFound,
     MethodNotSupported,
     Conflict,
+    PreconditionFailed,
     TooManyRequests,
     InternalServerError,
 }
@@ -27,6 +28,7 @@ impl TrpcCode {
             Self::NotFound => "NOT_FOUND",
             Self::MethodNotSupported => "METHOD_NOT_SUPPORTED",
             Self::Conflict => "CONFLICT",
+            Self::PreconditionFailed => "PRECONDITION_FAILED",
             Self::TooManyRequests => "TOO_MANY_REQUESTS",
             Self::InternalServerError => "INTERNAL_SERVER_ERROR",
         }
@@ -41,6 +43,7 @@ impl TrpcCode {
             Self::NotFound => -32004,
             Self::MethodNotSupported => -32005,
             Self::Conflict => -32009,
+            Self::PreconditionFailed => -32012,
             Self::TooManyRequests => -32029,
             Self::InternalServerError => -32603,
         }
@@ -54,6 +57,7 @@ impl TrpcCode {
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::MethodNotSupported => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict => StatusCode::CONFLICT,
+            Self::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
         }

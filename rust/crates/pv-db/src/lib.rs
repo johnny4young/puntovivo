@@ -25,6 +25,7 @@ pub mod sales_void;
 pub mod sites;
 pub mod sync;
 pub mod wave3;
+pub mod wave4;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};

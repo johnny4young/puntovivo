@@ -82,6 +82,12 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("units.getById", ProcedureKind::Query),
     ("locations.list", ProcedureKind::Query),
     ("locations.getById", ProcedureKind::Query),
+    ("dashboard.summary", ProcedureKind::Query),
+    ("inventory.listStock", ProcedureKind::Query),
+    ("inventory.listMovements", ProcedureKind::Query),
+    ("inventory.getMovement", ProcedureKind::Query),
+    ("inventory.productStock", ProcedureKind::Query),
+    ("inventory.listBalancesBySite", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -436,6 +442,20 @@ async fn dispatch_rust_procedure(
         "units.getById" => procedures::reference::units_get_by_id(state, ctx, input).await,
         "locations.list" => procedures::reference::locations_list(state, ctx, input).await,
         "locations.getById" => procedures::reference::locations_get_by_id(state, ctx, input).await,
+        "dashboard.summary" => procedures::wave4::dashboard_summary(state, ctx).await,
+        "inventory.listStock" => procedures::wave4::inventory_list_stock(state, ctx, input).await,
+        "inventory.listMovements" => {
+            procedures::wave4::inventory_list_movements(state, ctx, input).await
+        }
+        "inventory.getMovement" => {
+            procedures::wave4::inventory_get_movement(state, ctx, input).await
+        }
+        "inventory.productStock" => {
+            procedures::wave4::inventory_product_stock(state, ctx, input).await
+        }
+        "inventory.listBalancesBySite" => {
+            procedures::wave4::inventory_list_balances_by_site(state, ctx, input).await
+        }
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }
