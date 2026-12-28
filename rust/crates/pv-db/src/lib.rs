@@ -1,0 +1,375 @@
+//! SQLite / SQLCipher database layer for Puntovivo's Rust backend.
+//!
+//! Opens the shared SQLCipher v4 WAL database using the same key format and
+//! PRAGMA cluster as `packages/server/src/db/connection.ts`, and groups SQL
+//! queries into domain repository modules (`health`, `auth`, `products`) so a
+//! future cloud deployment can introduce an alternative storage backend cleanly.
+
+pub mod auth;
+pub mod health;
+pub mod products;
+
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+
+use chrono::{SecondsFormat, Utc};
+use rand::Rng;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use thiserror::Error;
+
+pub const DEFAULT_SQLITE_BUSY_TIMEOUT_MS: u32 = 5_000;
+pub const MAX_SQLITE_BUSY_TIMEOUT_MS: u32 = 60_000;
+pub const DEFAULT_POOL_SIZE: usize = 4;
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("encryptionKey must be a 64-character hex string (32 raw bytes)")]
+    InvalidEncryptionKey,
+    #[error("sqliteBusyTimeoutMs must be an integer from 0 to {MAX_SQLITE_BUSY_TIMEOUT_MS} ms")]
+    InvalidBusyTimeout,
+    #[error("failed to create database directory: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("database pool poisoned")]
+    PoolPoisoned,
+}
+
+#[derive(Debug, Clone)]
+pub struct DatabaseConfig {
+    pub db_path: String,
+    pub encryption_key: Option<String>,
+    pub busy_timeout_ms: u32,
+    pub pool_size: usize,
+}
+
+impl DatabaseConfig {
+    pub fn new(db_path: impl Into<String>) -> Self {
+        Self {
+            db_path: db_path.into(),
+            encryption_key: None,
+            busy_timeout_ms: DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+            pool_size: DEFAULT_POOL_SIZE,
+        }
+    }
+
+    pub fn with_encryption_key(mut self, key: Option<String>) -> Self {
+        self.encryption_key = key;
+        self
+    }
+
+    pub fn with_busy_timeout_ms(mut self, timeout_ms: u32) -> Self {
+        self.busy_timeout_ms = timeout_ms;
+        self
+    }
+
+    pub fn with_pool_size(mut self, pool_size: usize) -> Self {
+        self.pool_size = pool_size.max(1);
+        self
+    }
+}
+
+/// Validates the raw 32-byte (64 hex char) SQLCipher key before touching SQLite.
+pub fn assert_encryption_key_shape(key: &str) -> Result<(), DbError> {
+    if key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(DbError::InvalidEncryptionKey)
+    }
+}
+
+pub fn normalize_busy_timeout_ms(value: u32) -> Result<u32, DbError> {
+    if value > MAX_SQLITE_BUSY_TIMEOUT_MS {
+        return Err(DbError::InvalidBusyTimeout);
+    }
+    Ok(value)
+}
+
+/// Opens a single SQLite/SQLCipher connection configured with Puntovivo's PRAGMA cluster.
+pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
+    let busy_timeout_ms = normalize_busy_timeout_ms(config.busy_timeout_ms)?;
+    let is_memory = config.db_path == ":memory:";
+
+    if !is_memory {
+        if let Some(key) = config.encryption_key.as_deref() {
+            assert_encryption_key_shape(key)?;
+        }
+        if let Some(parent) = Path::new(&config.db_path).parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let conn = if is_memory {
+        Connection::open_in_memory()?
+    } else {
+        Connection::open_with_flags(
+            &config.db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?
+    };
+
+    // Apply SQLCipher raw key before any page-reading PRAGMA so wrong keys fail fast.
+    if !is_memory && let Some(key) = config.encryption_key.as_deref() {
+        conn.pragma_update(None, "key", format!("x'{key}'"))?;
+        let _: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+    }
+
+    if !is_memory {
+        let _: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+    }
+
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = {busy_timeout_ms};
+         PRAGMA cache_size = -64000;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA analysis_limit = 400;"
+    ))?;
+
+    if !is_memory {
+        conn.execute_batch(
+            "PRAGMA mmap_size = 33554432;
+             PRAGMA wal_autocheckpoint = 1000;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA journal_size_limit = 67108864;",
+        )?;
+    }
+
+    Ok(conn)
+}
+
+/// Lightweight RAII connection pool over `rusqlite::Connection`.
+///
+/// In-memory databases are pinned to a single shared connection so every query
+/// sees the same schema and fixture rows.
+#[derive(Clone)]
+pub struct DbPool {
+    inner: Arc<PoolInner>,
+    db_path: String,
+    fingerprint: String,
+}
+
+struct PoolInner {
+    conns: Mutex<Vec<Connection>>,
+    available: Condvar,
+}
+
+pub struct PooledConnection {
+    inner: Arc<PoolInner>,
+    conn: Option<Connection>,
+}
+
+impl std::ops::Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.conn.as_ref().expect("connection present until drop")
+    }
+}
+
+impl std::ops::DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("connection present until drop")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take()
+            && let Ok(mut guard) = self.inner.conns.lock()
+        {
+            guard.push(conn);
+            self.inner.available.notify_one();
+        }
+    }
+}
+
+impl DbPool {
+    pub fn open(config: &DatabaseConfig) -> Result<Self, DbError> {
+        let count = if config.db_path == ":memory:" {
+            1
+        } else {
+            config.pool_size.max(1)
+        };
+        let mut conns = Vec::with_capacity(count);
+        for _ in 0..count {
+            conns.push(open_connection(config)?);
+        }
+        let fingerprint = health::fingerprint_db_path(&config.db_path);
+        Ok(Self {
+            inner: Arc::new(PoolInner {
+                conns: Mutex::new(conns),
+                available: Condvar::new(),
+            }),
+            db_path: config.db_path.clone(),
+            fingerprint,
+        })
+    }
+
+    pub fn db_path(&self) -> &str {
+        &self.db_path
+    }
+
+    pub fn db_path_fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    pub fn get(&self) -> Result<PooledConnection, DbError> {
+        let mut guard = self.inner.conns.lock().map_err(|_| DbError::PoolPoisoned)?;
+        loop {
+            if let Some(conn) = guard.pop() {
+                return Ok(PooledConnection {
+                    inner: Arc::clone(&self.inner),
+                    conn: Some(conn),
+                });
+            }
+            guard = self
+                .inner
+                .available
+                .wait(guard)
+                .map_err(|_| DbError::PoolPoisoned)?;
+        }
+    }
+
+    pub fn with_conn<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<DbError>,
+        F: FnOnce(&mut Connection) -> Result<T, E>,
+    {
+        let mut conn = self.get()?;
+        f(&mut conn)
+    }
+
+    /// Runs `f` inside a `BEGIN IMMEDIATE` transaction so SQLite acquires the
+    /// writer lock upfront and never deadlocks upgrading a read lock.
+    pub fn with_immediate_tx<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<DbError>,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, E>,
+    {
+        let mut conn = self.get()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(DbError::from)?;
+        let out = f(&tx)?;
+        tx.commit().map_err(DbError::from)?;
+        Ok(out)
+    }
+}
+
+/// Verifies that `site_id` exists, is active, and belongs to `tenant_id`.
+pub fn ensure_tenant_site(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<bool, DbError> {
+    let exists: Option<i64> = rusqlite::OptionalExtension::optional(conn.query_row(
+        "SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 LIMIT 1",
+        rusqlite::params![site_id, tenant_id],
+        |row| row.get(0),
+    ))?;
+    Ok(exists.is_some())
+}
+
+/// Generates a 21-character URL-safe ID matching Node's `nanoid()`.
+pub fn nanoid_21() -> String {
+    const ALPHABET: &[u8; 64] = b"useandom-26T198340PX75pxJACKVERYMINDBUSHWOLF_GQZbfghjklqvwyzrict";
+    let mut rng = rand::thread_rng();
+    let mut out = String::with_capacity(21);
+    for _ in 0..21 {
+        let idx = (rng.r#gen::<u8>() & 63) as usize;
+        out.push(ALPHABET[idx] as char);
+    }
+    out
+}
+
+/// Current UTC timestamp formatted like JavaScript `new Date().toISOString()`.
+pub fn now_iso_utc() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub fn epoch_ms_to_iso_utc(ms: i64) -> String {
+    chrono::DateTime::<Utc>::from_timestamp_millis(ms)
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub fn now_epoch_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_encryption_key_shape() {
+        let good = "a".repeat(64);
+        assert!(assert_encryption_key_shape(&good).is_ok());
+        assert!(assert_encryption_key_shape("short").is_err());
+        assert!(assert_encryption_key_shape(&"z".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn opens_in_memory_and_enforces_tenant_site() {
+        let pool = DbPool::open(&DatabaseConfig::new(":memory:")).expect("open memory db");
+        assert_eq!(pool.db_path_fingerprint(), "memory");
+        pool.with_conn(|conn| -> Result<(), DbError> {
+            conn.execute_batch(
+                "CREATE TABLE sites (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 1
+                );
+                INSERT INTO sites (id, tenant_id, name, is_active) VALUES ('s1', 't1', 'Main', 1);
+                INSERT INTO sites (id, tenant_id, name, is_active) VALUES ('s2', 't2', 'Other', 1);
+                INSERT INTO sites (id, tenant_id, name, is_active) VALUES ('s3', 't1', 'Closed', 0);",
+            )?;
+            assert!(ensure_tenant_site(conn, "t1", "s1")?);
+            assert!(!ensure_tenant_site(conn, "t1", "s2")?);
+            assert!(!ensure_tenant_site(conn, "t1", "s3")?);
+            Ok(())
+        })
+        .expect("site checks");
+    }
+
+    #[test]
+    fn sqlcipher_roundtrip_and_wrong_key_rejection() {
+        let dir = std::env::temp_dir().join(format!("pv-db-cipher-{}", nanoid_21()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("enc.db").to_string_lossy().to_string();
+        let key_a = "0123456789abcdef".repeat(4);
+        let key_b = "fedcba9876543210".repeat(4);
+
+        {
+            let cfg = DatabaseConfig::new(&db_path).with_encryption_key(Some(key_a.clone()));
+            let pool = DbPool::open(&cfg).expect("create encrypted db");
+            pool.with_immediate_tx(|tx| -> Result<(), DbError> {
+                tx.execute_batch("CREATE TABLE k (v TEXT); INSERT INTO k VALUES ('ok');")?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let bad_cfg = DatabaseConfig::new(&db_path).with_encryption_key(Some(key_b));
+        assert!(DbPool::open(&bad_cfg).is_err());
+
+        let good_cfg = DatabaseConfig::new(&db_path).with_encryption_key(Some(key_a));
+        let pool = DbPool::open(&good_cfg).expect("reopen with right key");
+        let val: String = pool
+            .with_conn(|c| -> Result<String, DbError> {
+                Ok(c.query_row("SELECT v FROM k", [], |r| r.get(0))?)
+            })
+            .unwrap();
+        assert_eq!(val, "ok");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

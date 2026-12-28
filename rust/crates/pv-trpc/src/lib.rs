@@ -1,0 +1,798 @@
+//! Axum front-door server for Puntovivo's Rust Strangler Fig backend.
+
+pub mod context;
+pub mod error;
+pub mod procedures;
+pub mod proxy;
+pub mod security;
+pub mod trpc;
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::http::{HeaderName, HeaderValue, Method, header};
+use axum::routing::{any, get};
+use pv_db::{DatabaseConfig, DbError, DbPool};
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+use crate::proxy::FastifyProxy;
+use crate::trpc::RouteTable;
+
+/// Mirrors `SERVER_BODY_LIMIT_BYTES` (~14.3 MiB for 10 MB OCR base64 payloads).
+pub const SERVER_BODY_LIMIT_BYTES: usize = 15 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub bind_addr: SocketAddr,
+    pub db_path: String,
+    pub encryption_key: Option<String>,
+    pub busy_timeout_ms: u32,
+    pub jwt_secret: String,
+    pub authority_mode: String,
+    pub app_version: String,
+    pub upstream_fastify_url: Option<String>,
+    pub cors_origins: Vec<String>,
+    pub force_secure_cookies: bool,
+    pub disabled_procedures: HashSet<String>,
+}
+
+impl ServerConfig {
+    pub fn from_env() -> Self {
+        let host = std::env::var("PUNTOVIVO_RS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+        let port: u16 = std::env::var("PUNTOVIVO_RS_PORT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(8091);
+        let bind_addr: SocketAddr = format!("{host}:{port}")
+            .parse()
+            .expect("valid PUNTOVIVO_RS_HOST:PUNTOVIVO_RS_PORT");
+        let db_path = std::env::var("PUNTOVIVO_DB_PATH")
+            .unwrap_or_else(|_| "packages/server/data/local.db".to_string());
+        let encryption_key = std::env::var("PUNTOVIVO_DB_KEY")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let busy_timeout_ms = std::env::var("PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(pv_db::DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
+        let jwt_secret = std::env::var("JWT_SECRET")
+            .or_else(|_| std::env::var("PUNTOVIVO_JWT_SECRET"))
+            .unwrap_or_else(|_| "puntovivo-dev-jwt-secret".to_string());
+        let authority_mode = std::env::var("PUNTOVIVO_AUTHORITY_MODE")
+            .unwrap_or_else(|_| "device_local".to_string());
+        let app_version =
+            std::env::var("PUNTOVIVO_APP_VERSION").unwrap_or_else(|_| "0.1.0-rs".to_string());
+        let upstream_fastify_url = std::env::var("PUNTOVIVO_FASTIFY_UPSTREAM")
+            .ok()
+            .filter(|s| !s.is_empty());
+        let cors_origins = std::env::var("CORS_ORIGIN")
+            .unwrap_or_else(|_| "http://localhost:3000,http://127.0.0.1:3000".to_string())
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let force_secure_cookies = std::env::var("PUNTOVIVO_SECURE_COOKIES")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let disabled_procedures = std::env::var("PUNTOVIVO_RS_DISABLED_PROCEDURES")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        Self {
+            bind_addr,
+            db_path,
+            encryption_key,
+            busy_timeout_ms,
+            jwt_secret,
+            authority_mode,
+            app_version,
+            upstream_fastify_url,
+            cors_origins,
+            force_secure_cookies,
+            disabled_procedures,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: DbPool,
+    pub config: ServerConfig,
+    pub routes: RouteTable,
+    pub proxy: Option<FastifyProxy>,
+}
+
+impl AppState {
+    pub fn open(config: ServerConfig) -> Result<Self, DbError> {
+        let db_cfg = DatabaseConfig::new(&config.db_path)
+            .with_encryption_key(config.encryption_key.clone())
+            .with_busy_timeout_ms(config.busy_timeout_ms);
+        let db = DbPool::open(&db_cfg)?;
+        let routes = RouteTable::wave1(&config.disabled_procedures);
+        let proxy = config
+            .upstream_fastify_url
+            .as_ref()
+            .map(|url| FastifyProxy::new(url.clone()));
+        Ok(Self {
+            db,
+            config,
+            routes,
+            proxy,
+        })
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let origins: Vec<HeaderValue> = state
+        .config
+        .cors_origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect();
+
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(origins))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            HeaderName::from_static("x-site-id"),
+            HeaderName::from_static("x-csrf-token"),
+            HeaderName::from_static("x-device-id"),
+            HeaderName::from_static("x-puntovivo-envelope"),
+            HeaderName::from_static("x-correlation-id"),
+        ])
+        .expose_headers([header::RETRY_AFTER])
+        .allow_credentials(true);
+
+    Router::new()
+        .route("/api/health", get(procedures::health::http_health))
+        .route("/api/trpc/{*path}", any(trpc::handle_trpc))
+        .fallback(trpc::proxy_fallback)
+        .layer(DefaultBodyLimit::max(SERVER_BODY_LIMIT_BYTES))
+        .layer(cors)
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::Path;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    fn seed_test_db(pool: &DbPool) -> String {
+        let password_hash = security::hash_password_blocking("CashierPass1!").expect("hash");
+        pool.with_conn(|conn| -> Result<(), DbError> {
+            conn.execute_batch(
+                "CREATE TABLE __drizzle_migrations (id INTEGER, hash TEXT NOT NULL, created_at NUMERIC);
+                 INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('h1', 1), ('h2', 2);
+                 CREATE TABLE tenants (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    slug TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 1,
+                    settings TEXT DEFAULT '{}',
+                    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE TABLE sites (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    company_id TEXT NOT NULL DEFAULT 'c1',
+                    name TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 1
+                 );
+                 CREATE TABLE users (
+                    id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL DEFAULT 'cashier',
+                    tenant_id TEXT NOT NULL,
+                    is_active INTEGER DEFAULT 1,
+                    session_version INTEGER NOT NULL DEFAULT 1,
+                    staff_pin_hash TEXT,
+                    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE TABLE devices (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'desktop',
+                    authority_role TEXT,
+                    paired_site_id TEXT,
+                    active_user_id TEXT,
+                    identity_version INTEGER NOT NULL DEFAULT 1,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    registered_by_user_id TEXT NOT NULL DEFAULT 'u1',
+                    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE TABLE auth_refresh_families (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    current_jti TEXT NOT NULL,
+                    previous_jti TEXT,
+                    issued_at TEXT NOT NULL,
+                    last_rotated_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                 );
+                 CREATE TABLE device_sessions (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    refresh_family_id TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    revoked_at TEXT,
+                    revoked_by_user_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                 );
+                 CREATE TABLE login_attempts (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    first_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(kind, key)
+                 );
+                 CREATE TABLE user_password_metadata (
+                    user_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    password_changed_at TEXT NOT NULL,
+                    must_change_password INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE sales (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    suspended_at TEXT,
+                    resumed_by TEXT
+                 );
+                 CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE locations (id TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL);
+                 CREATE TABLE providers (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE vat_rates (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE units (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    abbreviation TEXT NOT NULL,
+                    dimension TEXT,
+                    reference_factor REAL,
+                    is_active INTEGER DEFAULT 1
+                 );
+                 CREATE TABLE products (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    sku TEXT NOT NULL,
+                    description TEXT,
+                    category_id TEXT,
+                    price REAL NOT NULL DEFAULT 0,
+                    price2 REAL NOT NULL DEFAULT 0,
+                    price3 REAL NOT NULL DEFAULT 0,
+                    cost REAL NOT NULL DEFAULT 0,
+                    margin_percent1 REAL NOT NULL DEFAULT 0,
+                    margin_percent2 REAL NOT NULL DEFAULT 0,
+                    margin_percent3 REAL NOT NULL DEFAULT 0,
+                    margin_amount1 REAL NOT NULL DEFAULT 0,
+                    margin_amount2 REAL NOT NULL DEFAULT 0,
+                    margin_amount3 REAL NOT NULL DEFAULT 0,
+                    tax_rate REAL NOT NULL DEFAULT 0,
+                    tax_kind TEXT NOT NULL DEFAULT 'iva',
+                    vat_rate_id TEXT,
+                    provider_id TEXT,
+                    location_id TEXT,
+                    initial_cost REAL NOT NULL DEFAULT 0,
+                    min_stock REAL NOT NULL DEFAULT 0,
+                    sell_by_fraction INTEGER NOT NULL DEFAULT 0,
+                    fraction_step REAL,
+                    fraction_minimum REAL,
+                    tracks_stock INTEGER NOT NULL DEFAULT 1,
+                    tracks_lots INTEGER NOT NULL DEFAULT 0,
+                    tracks_serials INTEGER NOT NULL DEFAULT 0,
+                    is_returnable_container INTEGER NOT NULL DEFAULT 0,
+                    returnable_deposit_amount REAL NOT NULL DEFAULT 0,
+                    catalog_type TEXT NOT NULL DEFAULT 'standard',
+                    variant_parent_id TEXT,
+                    variant_axes TEXT,
+                    variant_values TEXT,
+                    variant_signature TEXT,
+                    is_active INTEGER DEFAULT 1,
+                    barcode TEXT,
+                    image_url TEXT,
+                    sync_status TEXT DEFAULT 'pending',
+                    sync_version INTEGER DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE TABLE unit_x_product (
+                    id TEXT PRIMARY KEY,
+                    product_id TEXT NOT NULL,
+                    unit_id TEXT NOT NULL,
+                    equivalence REAL NOT NULL DEFAULT 1,
+                    price REAL NOT NULL DEFAULT 0,
+                    price2 REAL NOT NULL DEFAULT 0,
+                    price3 REAL NOT NULL DEFAULT 0,
+                    is_base INTEGER NOT NULL DEFAULT 0,
+                    barcode TEXT,
+                    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE TABLE pharmacy_product_profiles (
+                    product_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    active_ingredient TEXT,
+                    generic_name TEXT,
+                    concentration TEXT,
+                    dosage_form TEXT,
+                    administration_route TEXT,
+                    presentation TEXT,
+                    doses_per_pack INTEGER,
+                    cum_code TEXT,
+                    manufacturer TEXT,
+                    authorization_holder TEXT,
+                    sanitary_registration TEXT,
+                    sanitary_registration_normalized TEXT,
+                    registration_expires_at TEXT,
+                    classification TEXT NOT NULL DEFAULT 'otc',
+                    storage_conditions TEXT,
+                    requires_cold_chain INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE product_stock_totals (
+                    product_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    total REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (tenant_id, product_id)
+                 );
+                 CREATE TABLE inventory_balances (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    site_id TEXT NOT NULL,
+                    product_id TEXT NOT NULL,
+                    on_hand REAL NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE inventory_lots (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    site_id TEXT NOT NULL,
+                    product_id TEXT NOT NULL,
+                    lot_number TEXT NOT NULL,
+                    expires_at TEXT,
+                    on_hand REAL NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    received_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE VIRTUAL TABLE product_search_fts USING fts5(
+                    product_id UNINDEXED,
+                    tenant_id UNINDEXED,
+                    tenant_scope,
+                    name,
+                    sku,
+                    barcode,
+                    description,
+                    active_ingredient,
+                    generic_name,
+                    manufacturer,
+                    sanitary_registration
+                 );",
+            )?;
+
+            conn.execute(
+                "INSERT INTO tenants (id, name, slug, is_active, settings) VALUES ('t1', 'Tienda Centro', 'tienda-centro', 1, '{\"taxRate\":19,\"payments\":{\"wompi\":{\"credentials\":{\"privateKey\":\"secret\"}}}}')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO tenants (id, name, slug, is_active) VALUES ('t2', 'Otra Tienda', 'otra', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO sites (id, tenant_id, name, is_active) VALUES ('s1', 't1', 'Sede Principal', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO sites (id, tenant_id, name, is_active) VALUES ('s2', 't2', 'Sede Ajena', 1)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO users (id, email, name, password_hash, role, tenant_id, is_active, session_version)
+                 VALUES ('u1', 'cashier@tienda.co', 'Cajero', ?1, 'cashier', 't1', 1, 1)",
+                rusqlite::params![password_hash],
+            )?;
+            conn.execute(
+                "INSERT INTO products (id, tenant_id, name, sku, price, cost, barcode)
+                 VALUES ('p1', 't1', 'Café Molido 500g', 'CAF-500', 18000, 11000, '7701234567890')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO products (id, tenant_id, name, sku, price, cost, barcode)
+                 VALUES ('p2', 't2', 'Café Ajeno 500g', 'CAF-500', 19000, 10000, '7701234567890')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO product_stock_totals (tenant_id, product_id, total) VALUES ('t1', 'p1', 15)",
+                [],
+            )?;
+            conn.execute(
+                "INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand) VALUES ('b1', 't1', 's1', 'p1', 15)",
+                [],
+            )?;
+            let scope_t1 = pv_db::products::product_search_tenant_scope("t1");
+            let scope_t2 = pv_db::products::product_search_tenant_scope("t2");
+            conn.execute(
+                "INSERT INTO product_search_fts (rowid, product_id, tenant_id, tenant_scope, name, sku, barcode, description, active_ingredient, generic_name, manufacturer, sanitary_registration)
+                 SELECT rowid, id, tenant_id, ?1, name, sku, COALESCE(barcode,''), '', '', '', '', '' FROM products WHERE id = 'p1'",
+                rusqlite::params![scope_t1],
+            )?;
+            conn.execute(
+                "INSERT INTO product_search_fts (rowid, product_id, tenant_id, tenant_scope, name, sku, barcode, description, active_ingredient, generic_name, manufacturer, sanitary_registration)
+                 SELECT rowid, id, tenant_id, ?1, name, sku, COALESCE(barcode,''), '', '', '', '', '' FROM products WHERE id = 'p2'",
+                rusqlite::params![scope_t2],
+            )?;
+            Ok(())
+        })
+        .expect("seed test db");
+        "CashierPass1!".to_string()
+    }
+
+    fn test_state(upstream: Option<String>) -> AppState {
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            db_path: ":memory:".to_string(),
+            encryption_key: None,
+            busy_timeout_ms: 5_000,
+            jwt_secret: "test-jwt-secret-32-bytes-minimum!".to_string(),
+            authority_mode: "device_local".to_string(),
+            app_version: "1.25.0-test".to_string(),
+            upstream_fastify_url: upstream,
+            cors_origins: vec!["http://localhost:3000".to_string()],
+            force_secure_cookies: false,
+            disabled_procedures: HashSet::new(),
+        };
+        let state = AppState::open(cfg).expect("open test state");
+        seed_test_db(&state.db);
+        state
+    }
+
+    #[tokio::test]
+    async fn health_auth_and_products_search_vertical_slice() {
+        let state = test_state(None);
+        let app = build_router(state);
+
+        // 1. GET /api/health
+        let resp = app
+            .clone()
+            .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get("x-puntovivo-compat")
+                .and_then(|v| v.to_str().ok()),
+            Some("legacy-health")
+        );
+        let body: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["status"], "ok");
+        assert_eq!(body["dbSchemaVersion"], 2);
+        assert_eq!(body["dbPathFingerprint"], "memory");
+
+        // 2. POST /api/trpc/auth.login?batch=1
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.login?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"0": {"email": "cashier@tienda.co", "password": "CashierPass1!"}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let set_cookies: Vec<String> = resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(ToString::to_string))
+            .collect();
+        assert!(
+            set_cookies
+                .iter()
+                .any(|c| c.starts_with("puntovivo_refresh="))
+        );
+        assert!(
+            set_cookies
+                .iter()
+                .any(|c| c.starts_with("puntovivo_csrf=v1."))
+        );
+        let login_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let token = login_json[0]["result"]["data"]["token"]
+            .as_str()
+            .expect("jwt token")
+            .to_string();
+
+        // 3. GET /api/trpc/health.check,auth.me?batch=1 (batched query)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/trpc/health.check,auth.me?batch=1&input=%7B%7D")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let batch_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(batch_json[0]["result"]["data"]["status"], "ok");
+        assert_eq!(
+            batch_json[1]["result"]["data"]["user"]["email"],
+            "cashier@tienda.co"
+        );
+        // Verify allowlist projection strips payment secrets from tenant.settings.
+        assert!(
+            batch_json[1]["result"]["data"]["tenant"]["settings"]
+                .get("payments")
+                .is_none()
+        );
+        assert_eq!(
+            batch_json[1]["result"]["data"]["tenant"]["settings"]["taxRate"],
+            19
+        );
+
+        // 4. GET /api/trpc/products.search (tenant-scoped, FTS5 + cost masking for cashier)
+        let input_enc = url::form_urlencoded::byte_serialize(
+            r#"{"0":{"q":"Café","siteId":"s1","limit":10}}"#.as_bytes(),
+        )
+        .collect::<String>();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/trpc/products.search?batch=1&input={input_enc}"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let search_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let items = search_json[0]["result"]["data"]["items"]
+            .as_array()
+            .expect("items array");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], "p1");
+        assert_eq!(items[0]["siteStock"], 15.0);
+        // Cashier must never see product cost.
+        assert!(items[0]["cost"].is_null());
+
+        // 5. Cross-tenant siteId must be rejected with FORBIDDEN / SITE_INVALID.
+        let bad_site = url::form_urlencoded::byte_serialize(
+            r#"{"0":{"q":"Café","siteId":"s2","limit":10}}"#.as_bytes(),
+        )
+        .collect::<String>();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!(
+                    "/api/trpc/products.search?batch=1&input={bad_site}"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let err_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(err_json[0]["error"]["data"]["errorCode"], "SITE_INVALID");
+    }
+
+    #[tokio::test]
+    async fn mixed_batch_splits_between_rust_and_upstream_fastify() {
+        // Spin up a mock Fastify upstream on an ephemeral port.
+        let mock_fastify = Router::new().route(
+            "/api/trpc/{*path}",
+            get(|Path(path): Path<String>| async move {
+                assert_eq!(path, "sites.list");
+                axum::Json(json!([{"result": {"data": [{"id": "s1", "name": "From Fastify"}]}}]))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, mock_fastify).await.unwrap();
+        });
+
+        let state = test_state(Some(format!("http://{addr}")));
+        let app = build_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::get("/api/trpc/health.check,sites.list?batch=1&input=%7B%7D")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body[0]["result"]["data"]["status"], "ok");
+        assert_eq!(body[1]["result"]["data"][0]["name"], "From Fastify");
+    }
+
+    fn cookie_pair_from_headers(headers: &axum::http::HeaderMap, name: &str) -> String {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(|raw| {
+                let first = raw.split(';').next()?.trim();
+                let (k, v) = first.split_once('=')?;
+                (k == name).then(|| v.to_string())
+            })
+            .unwrap_or_else(|| panic!("missing Set-Cookie {name}"))
+    }
+
+    #[tokio::test]
+    async fn refresh_rotation_csrf_and_logout_invalidate_session() {
+        let state = test_state(None);
+        let app = build_router(state);
+
+        // Login to acquire access token + refresh/csrf cookies.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.login?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"0": {"email": "cashier@tienda.co", "password": "CashierPass1!"}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let refresh_cookie = cookie_pair_from_headers(resp.headers(), "puntovivo_refresh");
+        let csrf_cookie = cookie_pair_from_headers(resp.headers(), "puntovivo_csrf");
+        let cookie_hdr =
+            format!("puntovivo_refresh={refresh_cookie}; puntovivo_csrf={csrf_cookie}");
+
+        // Unsafe POST with refresh cookie but missing x-csrf-token is blocked (403).
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.refresh?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie_hdr)
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // Valid CSRF + refresh cookie rotates the family and mints a fresh token.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.refresh?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::COOKIE, &cookie_hdr)
+                    .header("x-csrf-token", &csrf_cookie)
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let rotated_refresh = cookie_pair_from_headers(resp.headers(), "puntovivo_refresh");
+        assert_ne!(rotated_refresh, refresh_cookie);
+        let refresh_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let fresh_access = refresh_json[0]["result"]["data"]["token"]
+            .as_str()
+            .expect("fresh token")
+            .to_string();
+
+        // POST query override (allowMethodOverride: true) works for products.search.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/products.search?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {fresh_access}"))
+                    .body(Body::from(
+                        json!({"0": {"q": "CAF-500", "limit": 5}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let post_search: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(
+            post_search[0]["result"]["data"]["items"][0]["sku"],
+            "CAF-500"
+        );
+
+        // GET to a mutation is rejected with 405 Method Not Allowed.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/trpc/auth.login?batch=1&input=%7B%7D")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // Logout bumps session_version and invalidates the access token immediately.
+        let updated_cookie_hdr =
+            format!("puntovivo_refresh={rotated_refresh}; puntovivo_csrf={csrf_cookie}");
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.logout?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {fresh_access}"))
+                    .header(header::COOKIE, &updated_cookie_hdr)
+                    .header("x-csrf-token", &csrf_cookie)
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // Subsequent auth.me with the pre-logout token fails with 401.
+        let resp = app
+            .oneshot(
+                Request::get("/api/trpc/auth.me?batch=1&input=%7B%7D")
+                    .header(header::AUTHORIZATION, format!("Bearer {fresh_access}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+}

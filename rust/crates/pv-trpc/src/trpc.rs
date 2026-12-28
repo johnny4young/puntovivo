@@ -1,0 +1,441 @@
+//! tRPC v11 plain-JSON HTTP router with Strangler Fig routing table and
+//! transparent mixed-batch splitting between Rust and upstream Fastify.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
+use axum::response::IntoResponse;
+use http_body_util::BodyExt;
+use serde_json::{Map, Value};
+
+use crate::AppState;
+use crate::context::{RequestContext, build_request_context, enforce_csrf_hook};
+use crate::error::{TrpcCode, TrpcError, wrap_success};
+use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
+
+/// Procedures implemented natively in Rust during Wave 1.
+pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
+    ("health.check", ProcedureKind::Query),
+    ("auth.login", ProcedureKind::Mutation),
+    ("auth.me", ProcedureKind::Query),
+    ("auth.refresh", ProcedureKind::Mutation),
+    ("auth.logout", ProcedureKind::Mutation),
+    ("auth.switchableCashiers", ProcedureKind::Query),
+    ("products.search", ProcedureKind::Query),
+];
+
+#[derive(Debug, Clone)]
+pub struct RouteTable {
+    owned: HashMap<String, ProcedureKind>,
+}
+
+impl RouteTable {
+    pub fn wave1(disabled: &HashSet<String>) -> Self {
+        let mut owned = HashMap::new();
+        for &(path, kind) in WAVE1_PROCEDURES {
+            if !disabled.contains(path) {
+                owned.insert(path.to_string(), kind);
+            }
+        }
+        Self { owned }
+    }
+
+    pub fn kind_of(&self, path: &str) -> Option<ProcedureKind> {
+        self.owned.get(path).copied()
+    }
+}
+
+pub async fn handle_trpc(
+    State(state): State<AppState>,
+    Path(raw_paths): Path<String>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let peer_addr = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0);
+    let paths: Vec<String> = raw_paths
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    if paths.is_empty() {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            TrpcError::new(TrpcCode::NotFound, "No procedure specified").to_wire_json(None),
+            Vec::new(),
+        );
+    }
+
+    let rust_count = paths
+        .iter()
+        .filter(|p| state.routes.kind_of(p).is_some())
+        .count();
+
+    // Fast path: 100% Fastify-owned request -> zero-copy streaming reverse proxy.
+    if rust_count == 0 {
+        return match state.proxy {
+            Some(ref proxy) => proxy.forward_raw(req).await,
+            None => json_response(
+                StatusCode::NOT_FOUND,
+                TrpcError::new(
+                    TrpcCode::NotFound,
+                    format!("No procedure found on path \"{}\"", paths.join(",")),
+                )
+                .to_wire_json(paths.first().map(String::as_str)),
+                Vec::new(),
+            ),
+        };
+    }
+
+    let (parts, body) = req.into_parts();
+    let method = parts.method;
+    let headers = parts.headers;
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/api/trpc");
+    let query_str = parts.uri.query().unwrap_or("");
+    let query_params: HashMap<String, String> = url::form_urlencoded::parse(query_str.as_bytes())
+        .into_owned()
+        .collect();
+    let is_batch = query_params.get("batch").is_some_and(|v| v == "1") || paths.len() > 1;
+
+    // Parse inputs from query string (GET) or JSON body (POST).
+    let inputs = match extract_inputs(&method, &query_params, body, is_batch, paths.len()).await {
+        Ok(v) => v,
+        Err(err) => {
+            let wire = err.to_wire_json(paths.first().map(String::as_str));
+            let body_json = if is_batch {
+                Value::Array(vec![wire])
+            } else {
+                wire
+            };
+            return json_response(err.code.http_status(), body_json, Vec::new());
+        }
+    };
+
+    // Build authenticated request context and enforce CSRF boundary.
+    let db = state.db.clone();
+    let jwt_secret = state.config.jwt_secret.clone();
+    let authority_mode = state.config.authority_mode.clone();
+    let force_secure = state.config.force_secure_cookies;
+    let headers_for_ctx = headers.clone();
+    let method_for_csrf = method.clone();
+    let pq_for_csrf = path_and_query.to_string();
+
+    let ctx_and_csrf = tokio::task::spawn_blocking(move || {
+        let ctx = build_request_context(
+            &db,
+            &jwt_secret,
+            &authority_mode,
+            force_secure,
+            &headers_for_ctx,
+            peer_addr,
+        )?;
+        let csrf_cookie =
+            enforce_csrf_hook(&db, &jwt_secret, &method_for_csrf, &pq_for_csrf, &ctx)?;
+        Ok::<(RequestContext, Option<String>), TrpcError>((ctx, csrf_cookie))
+    })
+    .await;
+
+    let (ctx, initial_csrf_cookie) = match ctx_and_csrf {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => {
+            let wire = err.to_wire_json(paths.first().map(String::as_str));
+            return json_response(err.code.http_status(), wire, Vec::new());
+        }
+        Err(e) => {
+            let err = TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}"));
+            return json_response(err.code.http_status(), err.to_wire_json(None), Vec::new());
+        }
+    };
+
+    let mut response_cookies: Vec<HeaderValue> = Vec::new();
+    if let Some(c) = initial_csrf_cookie
+        && let Ok(hv) = HeaderValue::from_str(&c)
+    {
+        response_cookies.push(hv);
+    }
+
+    let mut results: Vec<Option<(Value, StatusCode)>> = vec![None; paths.len()];
+    let mut fastify_indices: Vec<usize> = Vec::new();
+
+    for (idx, proc_path) in paths.iter().enumerate() {
+        let Some(kind) = state.routes.kind_of(proc_path) else {
+            fastify_indices.push(idx);
+            continue;
+        };
+
+        // allowMethodOverride: POST may invoke both queries and mutations;
+        // GET may only invoke queries (never mutations).
+        if method == Method::GET && kind == ProcedureKind::Mutation {
+            let err = TrpcError::new(
+                TrpcCode::MethodNotSupported,
+                format!("Unsupported GET-request to mutation procedure at path \"{proc_path}\""),
+            );
+            results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
+            continue;
+        }
+        if method != Method::GET && method != Method::POST {
+            let err = TrpcError::new(
+                TrpcCode::MethodNotSupported,
+                format!("Unsupported HTTP method {method}"),
+            );
+            results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
+            continue;
+        }
+
+        let input = inputs.get(idx).cloned().flatten();
+        match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
+            ProcedureOutcome::Handled(Ok(out)) => {
+                response_cookies.extend(out.set_cookies);
+                results[idx] = Some((wrap_success(out.data), StatusCode::OK));
+            }
+            ProcedureOutcome::Handled(Err(err)) => {
+                results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
+            }
+            ProcedureOutcome::HandledError { error, set_cookies } => {
+                response_cookies.extend(set_cookies);
+                results[idx] = Some((
+                    error.to_wire_json(Some(proc_path)),
+                    error.code.http_status(),
+                ));
+            }
+            ProcedureOutcome::FallbackToFastify => {
+                fastify_indices.push(idx);
+            }
+        }
+    }
+
+    // Forward any Fastify-owned (or dynamically delegated) slice of the batch.
+    if !fastify_indices.is_empty() {
+        let sub_paths: Vec<String> = fastify_indices.iter().map(|&i| paths[i].clone()).collect();
+        let sub_inputs: Vec<Option<Value>> = fastify_indices
+            .iter()
+            .map(|&i| inputs.get(i).cloned().flatten())
+            .collect();
+
+        match state.proxy {
+            Some(ref proxy) => {
+                match proxy
+                    .forward_trpc_subbatch(&method, &sub_paths, &sub_inputs, &headers, is_batch)
+                    .await
+                {
+                    Ok((sub_items, sub_cookies, sub_status)) => {
+                        response_cookies.extend(sub_cookies);
+                        for (pos, &orig_idx) in fastify_indices.iter().enumerate() {
+                            let val = sub_items.get(pos).cloned().unwrap_or_else(|| {
+                                TrpcError::new(
+                                    TrpcCode::InternalServerError,
+                                    "Missing upstream batch item",
+                                )
+                                .to_wire_json(Some(&paths[orig_idx]))
+                            });
+                            let item_status = extract_item_status(&val, sub_status);
+                            results[orig_idx] = Some((val, item_status));
+                        }
+                    }
+                    Err(err) => {
+                        for &orig_idx in &fastify_indices {
+                            results[orig_idx] = Some((
+                                err.to_wire_json(Some(&paths[orig_idx])),
+                                err.code.http_status(),
+                            ));
+                        }
+                    }
+                }
+            }
+            None => {
+                for &orig_idx in &fastify_indices {
+                    let err = TrpcError::new(
+                        TrpcCode::NotFound,
+                        format!("No procedure found on path \"{}\"", paths[orig_idx]),
+                    );
+                    results[orig_idx] = Some((
+                        err.to_wire_json(Some(&paths[orig_idx])),
+                        err.code.http_status(),
+                    ));
+                }
+            }
+        }
+    }
+
+    let finalized: Vec<(Value, StatusCode)> = results
+        .into_iter()
+        .enumerate()
+        .map(|(i, opt)| {
+            opt.unwrap_or_else(|| {
+                let err = TrpcError::new(TrpcCode::InternalServerError, "Unresolved procedure");
+                (err.to_wire_json(Some(&paths[i])), err.code.http_status())
+            })
+        })
+        .collect();
+
+    let status = resolve_batch_http_status(&finalized);
+    let body_value = if is_batch {
+        Value::Array(finalized.into_iter().map(|(v, _)| v).collect())
+    } else {
+        finalized
+            .into_iter()
+            .next()
+            .map(|(v, _)| v)
+            .unwrap_or(Value::Null)
+    };
+
+    json_response(status, body_value, response_cookies)
+}
+
+async fn dispatch_rust_procedure(
+    state: &AppState,
+    ctx: &RequestContext,
+    path: &str,
+    input: Option<Value>,
+) -> ProcedureOutcome {
+    match path {
+        "health.check" => procedures::health::trpc_health_check(),
+        "auth.login" => procedures::auth::login(state, ctx, input).await,
+        "auth.me" => procedures::auth::me(state, ctx).await,
+        "auth.refresh" => procedures::auth::refresh(state, ctx).await,
+        "auth.logout" => procedures::auth::logout(state, ctx).await,
+        "auth.switchableCashiers" => procedures::auth::switchable_cashiers(state, ctx).await,
+        "products.search" => procedures::products::search(state, ctx, input).await,
+        _ => ProcedureOutcome::FallbackToFastify,
+    }
+}
+
+async fn extract_inputs(
+    method: &Method,
+    query_params: &HashMap<String, String>,
+    body: Body,
+    is_batch: bool,
+    count: usize,
+) -> Result<Vec<Option<Value>>, TrpcError> {
+    let raw_value: Option<Value> = if *method == Method::GET {
+        match query_params.get("input") {
+            Some(raw) if !raw.is_empty() => Some(serde_json::from_str(raw).map_err(|_| {
+                TrpcError::new(
+                    TrpcCode::ParseError,
+                    "Unable to parse input query parameter",
+                )
+            })?),
+            _ => None,
+        }
+    } else {
+        let collected = body
+            .collect()
+            .await
+            .map_err(|_| TrpcError::new(TrpcCode::BadRequest, "Failed reading request body"))?
+            .to_bytes();
+        if collected.is_empty() {
+            None
+        } else {
+            Some(serde_json::from_slice(&collected).map_err(|_| {
+                TrpcError::new(TrpcCode::ParseError, "Unable to parse JSON request body")
+            })?)
+        }
+    };
+
+    if is_batch {
+        let map: Map<String, Value> = match raw_value {
+            None => Map::new(),
+            Some(Value::Object(m)) => m,
+            Some(_) => {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Batch input must be a JSON object keyed by procedure index",
+                ));
+            }
+        };
+        Ok((0..count)
+            .map(|i| map.get(&i.to_string()).cloned())
+            .collect())
+    } else {
+        Ok(vec![raw_value])
+    }
+}
+
+fn extract_item_status(val: &Value, fallback: StatusCode) -> StatusCode {
+    if val.get("result").is_some() {
+        return StatusCode::OK;
+    }
+    if let Some(code) = val
+        .get("error")
+        .and_then(|e| e.get("data"))
+        .and_then(|d| d.get("httpStatus"))
+        .and_then(Value::as_u64)
+        && let Ok(sc) = StatusCode::from_u16(code as u16)
+    {
+        return sc;
+    }
+    fallback
+}
+
+fn resolve_batch_http_status(items: &[(Value, StatusCode)]) -> StatusCode {
+    if items.len() == 1 {
+        return items[0].1;
+    }
+    let first = items[0].1;
+    if items.iter().all(|(_, s)| *s == first) {
+        first
+    } else {
+        StatusCode::MULTI_STATUS
+    }
+}
+
+fn json_response(
+    status: StatusCode,
+    value: Value,
+    set_cookies: Vec<HeaderValue>,
+) -> Response<Body> {
+    let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8");
+    if let Some(headers) = builder.headers_mut() {
+        // Keep the last Set-Cookie per cookie name so session cookies minted
+        // by auth.login/refresh supersede any pre-auth cookie from the hook.
+        let mut deduped: Vec<(Option<String>, HeaderValue)> = Vec::new();
+        for cookie in set_cookies {
+            let name = cookie
+                .to_str()
+                .ok()
+                .and_then(|s| s.split(';').next())
+                .and_then(|pair| pair.split_once('='))
+                .map(|(k, _)| k.trim().to_string());
+            if let Some(ref k) = name
+                && let Some(pos) = deduped
+                    .iter()
+                    .position(|(existing, _)| existing.as_deref() == Some(k.as_str()))
+            {
+                deduped[pos] = (name, cookie);
+                continue;
+            }
+            deduped.push((name, cookie));
+        }
+        for (_, cookie) in deduped {
+            headers.append(header::SET_COOKIE, cookie);
+        }
+    }
+    builder
+        .body(Body::from(body))
+        .expect("json response builds")
+}
+
+/// Fallback handler for all non-tRPC routes (`/api/realtime/*`,
+/// `/api/reports/day-close/artifacts/*`, etc.) forwarded transparently to Fastify.
+pub async fn proxy_fallback(State(state): State<AppState>, req: Request<Body>) -> Response<Body> {
+    match state.proxy {
+        Some(ref proxy) => proxy.forward_raw(req).await,
+        None => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_headers_send(_: &HeaderMap) {}
