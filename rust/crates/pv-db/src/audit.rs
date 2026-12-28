@@ -652,7 +652,7 @@ fn read_bounded_audit_page(
     cursor: &str,
     page_size: i64,
 ) -> Result<Vec<RawAuditChainRow>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE chain(
             depth, id, tenant_id, actor_id, action, resource_type, resource_id,
             before_p, after_p, metadata_p, operation_id, created_at,
@@ -662,7 +662,7 @@ fn read_bounded_audit_page(
                 0, id, tenant_id, actor_id, action, resource_type, resource_id,
                 before, after, metadata, operation_id, created_at,
                 content_hash, prev_hash, chain_hash, redacted_at
-            FROM audit_logs
+            FROM audit_logs INDEXED BY idx_audit_logs_chain_hash
             WHERE chain_hash = ?1 AND tenant_id = ?2
             UNION ALL
             SELECT
@@ -671,7 +671,7 @@ fn read_bounded_audit_page(
                 prior.before, prior.after, prior.metadata, prior.operation_id,
                 prior.created_at, prior.content_hash, prior.prev_hash,
                 prior.chain_hash, prior.redacted_at
-            FROM audit_logs AS prior
+            FROM audit_logs AS prior INDEXED BY idx_audit_logs_chain_hash
             INNER JOIN chain ON prior.chain_hash = chain.prev_hash
             WHERE prior.tenant_id = ?2
               AND chain.prev_hash <> ?3
@@ -1263,7 +1263,8 @@ mod tests {
                     version INTEGER NOT NULL DEFAULT 0,
                     adopted_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
-                );",
+                );
+                CREATE INDEX idx_audit_logs_chain_hash ON audit_logs (chain_hash);",
             )?;
             let after1 = json!({"status": "open"});
             let id1 = write_audit_log_in_tx(
