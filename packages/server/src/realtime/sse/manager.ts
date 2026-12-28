@@ -12,6 +12,23 @@ import { formatSseMessage, parseEventId } from './protocol.js';
 
 const sseLog = createModuleLogger('sse');
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function resolveLoopbackPublishTarget(): { url: string; token: string } | null {
+  const rawUrl = process.env.PUNTOVIVO_SSE_PUBLISH_URL?.trim();
+  const token = process.env.PUNTOVIVO_INTERNAL_PUBLISH_TOKEN?.trim();
+  if (!rawUrl || !token) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' || !LOOPBACK_HOSTS.has(parsed.hostname)) {
+      return null;
+    }
+    return { url: parsed.toString(), token };
+  } catch {
+    return null;
+  }
+}
+
 interface BufferedSseEvent {
   id: string;
   collection: string;
@@ -141,6 +158,31 @@ export class SseManager {
 
     if (sentCount > 0) {
       sseLog.debug({ eventName, sentCount }, 'broadcast delivered');
+    }
+
+    // Opt-in Strangler Fig bridge: mirror broadcasts to the Rust SSE hub on
+    // loopback without ever blocking or failing the owning Fastify mutation.
+    const bridge = resolveLoopbackPublishTarget();
+    if (bridge) {
+      void fetch(bridge.url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-puntovivo-internal-token': bridge.token,
+        },
+        body: JSON.stringify({
+          eventName,
+          data,
+          tenantId,
+          audience: { siteId: eventSiteId },
+        }),
+        signal: AbortSignal.timeout(1500),
+      }).catch((err: unknown) => {
+        sseLog.debug(
+          { err: err instanceof Error ? err.message : String(err), eventName },
+          'loopback SSE publish bridge delivery skipped'
+        );
+      });
     }
   }
 

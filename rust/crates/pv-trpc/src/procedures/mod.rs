@@ -1,6 +1,7 @@
 //! Wave 1 native Rust procedure implementations.
 
 pub mod auth;
+pub mod bootstrap;
 pub mod health;
 pub mod products;
 

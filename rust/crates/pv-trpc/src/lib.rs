@@ -5,6 +5,7 @@ pub mod error;
 pub mod procedures;
 pub mod proxy;
 pub mod security;
+pub mod sse;
 pub mod trpc;
 
 use std::collections::HashSet;
@@ -13,11 +14,12 @@ use std::net::SocketAddr;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method, header};
-use axum::routing::{any, get};
+use axum::routing::{any, get, post};
 use pv_db::{DatabaseConfig, DbError, DbPool};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::proxy::FastifyProxy;
+use crate::sse::SseHub;
 use crate::trpc::RouteTable;
 
 /// Mirrors `SERVER_BODY_LIMIT_BYTES` (~14.3 MiB for 10 MB OCR base64 payloads).
@@ -36,6 +38,7 @@ pub struct ServerConfig {
     pub cors_origins: Vec<String>,
     pub force_secure_cookies: bool,
     pub disabled_procedures: HashSet<String>,
+    pub internal_publish_token: Option<String>,
 }
 
 impl ServerConfig {
@@ -83,6 +86,9 @@ impl ServerConfig {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .collect();
+        let internal_publish_token = std::env::var("PUNTOVIVO_INTERNAL_PUBLISH_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty());
 
         Self {
             bind_addr,
@@ -96,6 +102,7 @@ impl ServerConfig {
             cors_origins,
             force_secure_cookies,
             disabled_procedures,
+            internal_publish_token,
         }
     }
 }
@@ -106,6 +113,7 @@ pub struct AppState {
     pub config: ServerConfig,
     pub routes: RouteTable,
     pub proxy: Option<FastifyProxy>,
+    pub sse: SseHub,
 }
 
 impl AppState {
@@ -124,6 +132,7 @@ impl AppState {
             config,
             routes,
             proxy,
+            sse: SseHub::new(),
         })
     }
 }
@@ -160,6 +169,12 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/api/health", get(procedures::health::http_health))
+        .route("/api/realtime/subscribe", get(sse::subscribe))
+        .route("/api/realtime/status", get(sse::status))
+        .route(
+            "/api/internal/realtime/publish",
+            post(sse::internal_publish),
+        )
         .route("/api/trpc/{*path}", any(trpc::handle_trpc))
         .fallback(trpc::proxy_fallback)
         .layer(DefaultBodyLimit::max(SERVER_BODY_LIMIT_BYTES))
@@ -197,7 +212,17 @@ mod tests {
                     tenant_id TEXT NOT NULL,
                     company_id TEXT NOT NULL DEFAULT 'c1',
                     name TEXT NOT NULL,
-                    is_active INTEGER DEFAULT 1
+                    address TEXT,
+                    phone TEXT,
+                    is_active INTEGER DEFAULT 1,
+                    created_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
+                 );
+                 CREATE TABLE location_x_site (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    site_id TEXT NOT NULL,
+                    location_id TEXT NOT NULL
                  );
                  CREATE TABLE users (
                     id TEXT PRIMARY KEY,
@@ -424,6 +449,11 @@ mod tests {
                 rusqlite::params![password_hash],
             )?;
             conn.execute(
+                "INSERT INTO users (id, email, name, password_hash, role, tenant_id, is_active, session_version)
+                 VALUES ('u2', 'admin@tienda.co', 'Admin', ?1, 'admin', 't1', 1, 1)",
+                rusqlite::params![password_hash],
+            )?;
+            conn.execute(
                 "INSERT INTO products (id, tenant_id, name, sku, price, cost, barcode)
                  VALUES ('p1', 't1', 'Café Molido 500g', 'CAF-500', 18000, 11000, '7701234567890')",
                 [],
@@ -472,6 +502,7 @@ mod tests {
             cors_origins: vec!["http://localhost:3000".to_string()],
             force_secure_cookies: false,
             disabled_procedures: HashSet::new(),
+            internal_publish_token: Some("test-internal-bridge-token".to_string()),
         };
         let state = AppState::open(cfg).expect("open test state");
         seed_test_db(&state.db);
@@ -628,8 +659,8 @@ mod tests {
         let mock_fastify = Router::new().route(
             "/api/trpc/{*path}",
             get(|Path(path): Path<String>| async move {
-                assert_eq!(path, "sites.list");
-                axum::Json(json!([{"result": {"data": [{"id": "s1", "name": "From Fastify"}]}}]))
+                assert_eq!(path, "categories.list");
+                axum::Json(json!([{"result": {"data": [{"id": "c1", "name": "From Fastify"}]}}]))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -643,7 +674,7 @@ mod tests {
 
         let resp = app
             .oneshot(
-                Request::get("/api/trpc/health.check,sites.list?batch=1&input=%7B%7D")
+                Request::get("/api/trpc/health.check,categories.list?batch=1&input=%7B%7D")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -654,6 +685,138 @@ mod tests {
             serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
         assert_eq!(body[0]["result"]["data"]["status"], "ok");
         assert_eq!(body[1]["result"]["data"][0]["name"], "From Fastify");
+    }
+
+    #[tokio::test]
+    async fn sse_subscribe_auth_internal_publish_and_bootstrap_reads() {
+        let state = test_state(None);
+        let app = build_router(state.clone());
+
+        // Login as admin (can subscribe to `sales` without extra module flags).
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.login?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"0": {"email": "admin@tienda.co", "password": "CashierPass1!"}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let login_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        let admin_token = login_json[0]["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Native sites.list + modules.getEffective batch in Rust.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/trpc/sites.list,modules.getEffective?batch=1&input=%7B%7D")
+                    .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let boot_json: Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(boot_json[0]["result"]["data"]["items"][0]["id"], "s1");
+        assert_eq!(boot_json[0]["result"]["data"]["activeSiteId"], "s1");
+        assert_eq!(
+            boot_json[1]["result"]["data"]["modules"]["quotations"],
+            true
+        );
+        assert_eq!(boot_json[1]["result"]["data"]["modules"]["kds"], false);
+
+        // Subscribe to SSE `sales` stream as admin.
+        let sub_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/realtime/subscribe?collections=sales")
+                    .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sub_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sub_resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream")
+        );
+        let mut body = sub_resp.into_body();
+        let first_frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let first_text = String::from_utf8(first_frame.to_vec()).unwrap();
+        assert!(first_text.contains("event: connected\n"));
+
+        // Status endpoint reports 1 connected client for tenant t1.
+        let status_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/realtime/status")
+                    .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+        let status_json: Value =
+            serde_json::from_slice(&status_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(status_json["clients"], 1);
+
+        // Internal publish without valid token is rejected (403).
+        let bad_pub = app
+            .clone()
+            .oneshot(
+                Request::post("/api/internal/realtime/publish")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-puntovivo-internal-token", "wrong")
+                    .body(Body::from(
+                        json!({"eventName":"sales.completed","data":{"id":"sale-1"},"tenantId":"t1"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_pub.status(), StatusCode::FORBIDDEN);
+
+        // Internal publish with valid token delivers to the live SSE subscriber.
+        let ok_pub = app
+            .clone()
+            .oneshot(
+                Request::post("/api/internal/realtime/publish")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-puntovivo-internal-token", "test-internal-bridge-token")
+                    .body(Body::from(
+                        json!({"eventName":"sales.completed","data":{"id":"sale-1"},"tenantId":"t1"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_pub.status(), StatusCode::ACCEPTED);
+        let next_frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        let next_text = String::from_utf8(next_frame.to_vec()).unwrap();
+        assert!(next_text.contains("event: sales.completed\n"));
+        assert!(next_text.contains("\"id\":\"sale-1\""));
+
+        // Dropping the stream cleans up the client count immediately.
+        drop(body);
+        assert_eq!(state.sse.client_count("t1"), 0);
     }
 
     fn cookie_pair_from_headers(headers: &axum::http::HeaderMap, name: &str) -> String {

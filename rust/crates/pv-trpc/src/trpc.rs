@@ -24,6 +24,8 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("auth.refresh", ProcedureKind::Mutation),
     ("auth.logout", ProcedureKind::Mutation),
     ("auth.switchableCashiers", ProcedureKind::Query),
+    ("sites.list", ProcedureKind::Query),
+    ("modules.getEffective", ProcedureKind::Query),
     ("products.search", ProcedureKind::Query),
 ];
 
@@ -305,6 +307,8 @@ async fn dispatch_rust_procedure(
         "auth.refresh" => procedures::auth::refresh(state, ctx).await,
         "auth.logout" => procedures::auth::logout(state, ctx).await,
         "auth.switchableCashiers" => procedures::auth::switchable_cashiers(state, ctx).await,
+        "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
+        "modules.getEffective" => procedures::bootstrap::modules_get_effective(state, ctx).await,
         "products.search" => procedures::products::search(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }

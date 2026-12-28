@@ -7,7 +7,9 @@
 
 pub mod auth;
 pub mod health;
+pub mod modules;
 pub mod products;
+pub mod sites;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
