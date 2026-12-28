@@ -63,9 +63,19 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.list", ProcedureKind::Query),
     ("sales.getById", ProcedureKind::Query),
     ("sales.create", ProcedureKind::Mutation),
+    ("sales.update", ProcedureKind::Mutation),
     ("sales.void", ProcedureKind::Mutation),
     ("sales.summary", ProcedureKind::Query),
     ("sales.findByReceipt", ProcedureKind::Query),
+    ("sales.listDrafts", ProcedureKind::Query),
+    ("sales.electronicInvoiceAvailability", ProcedureKind::Query),
+    ("companies.getCurrent", ProcedureKind::Query),
+    ("companies.getPricingSettings", ProcedureKind::Query),
+    ("companies.acknowledgeSetup", ProcedureKind::Mutation),
+    ("discountSettings.get", ProcedureKind::Query),
+    ("providers.list", ProcedureKind::Query),
+    ("providers.getById", ProcedureKind::Query),
+    ("providers.search", ProcedureKind::Query),
     ("vatRates.list", ProcedureKind::Query),
     ("vatRates.getById", ProcedureKind::Query),
     ("units.list", ProcedureKind::Query),
@@ -401,9 +411,25 @@ async fn dispatch_rust_procedure(
         "sales.list" => procedures::sales::list(state, ctx, input).await,
         "sales.getById" => procedures::sales::get_by_id(state, ctx, input).await,
         "sales.create" => procedures::sales::create(state, ctx, input).await,
+        "sales.update" => procedures::wave3::sales_update(state, ctx, input).await,
         "sales.void" => procedures::sales::void_sale(state, ctx, input).await,
         "sales.summary" => procedures::sales::summary(state, ctx).await,
         "sales.findByReceipt" => procedures::sales::find_by_receipt(state, ctx, input).await,
+        "sales.listDrafts" => procedures::wave3::sales_list_drafts(state, ctx, input).await,
+        "sales.electronicInvoiceAvailability" => {
+            procedures::wave3::sales_electronic_invoice_availability(state, ctx).await
+        }
+        "companies.getCurrent" => procedures::wave3::companies_get_current(state, ctx).await,
+        "companies.getPricingSettings" => {
+            procedures::wave3::companies_get_pricing_settings(state, ctx).await
+        }
+        "companies.acknowledgeSetup" => {
+            procedures::wave3::companies_acknowledge_setup(state, ctx).await
+        }
+        "discountSettings.get" => procedures::wave3::discount_settings_get(state, ctx).await,
+        "providers.list" => procedures::wave3::providers_list(state, ctx, input).await,
+        "providers.getById" => procedures::wave3::providers_get_by_id(state, ctx, input).await,
+        "providers.search" => procedures::wave3::providers_search(state, ctx, input).await,
         "vatRates.list" => procedures::reference::vat_rates_list(state, ctx, input).await,
         "vatRates.getById" => procedures::reference::vat_rates_get_by_id(state, ctx, input).await,
         "units.list" => procedures::reference::units_list(state, ctx, input).await,

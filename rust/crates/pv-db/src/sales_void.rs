@@ -309,7 +309,7 @@ pub fn is_void_fast_path_eligible(
     Ok(true)
 }
 
-fn read_sale_row(
+pub fn read_sale_row(
     conn: &Connection,
     tenant_id: &str,
     sale_id: &str,
