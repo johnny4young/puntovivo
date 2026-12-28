@@ -1,9 +1,13 @@
 //! Sales procedures: `sales.list`, `sales.summary`, `sales.findByReceipt`,
 //! `sales.getById`, `sales.create`, and `sales.void` (retail POS fast paths).
 
+use pv_db::ensure_tenant_site;
 use pv_db::idempotency::update_operation_summary;
 use pv_db::now_iso_utc;
-use pv_db::sales::{ListSalesInput, find_sale_by_receipt, get_sales_summary, list_sales};
+use pv_db::sales::{
+    ListSalesInput, UpdateSaleError, UpdateSaleInput, find_sale_by_receipt, get_sales_summary,
+    is_electronic_invoice_fast_unavailable, list_sale_drafts, list_sales, update_sale_tx,
+};
 use pv_db::sales_create::{
     CreateSaleError, CreateSaleInput, create_retail_sale_tx, is_retail_fast_path_eligible,
     is_retail_fast_path_input,
@@ -1034,6 +1038,233 @@ pub async fn void_sale(
             }
             outcome
         }
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// sales.{listDrafts,electronicInvoiceAvailability,update}
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawListDraftsInput {
+    #[serde(default = "default_page")]
+    page: i64,
+    #[serde(default = "default_per_page")]
+    per_page: i64,
+    site_id: Option<String>,
+    search: Option<String>,
+}
+
+pub async fn sales_list_drafts(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawListDraftsInput = match raw_input {
+        None | Some(Value::Null) => RawListDraftsInput {
+            page: 1,
+            per_page: 50,
+            site_id: None,
+            search: None,
+        },
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid sales.listDrafts input: {err}"),
+                )));
+            }
+        },
+    };
+    if parsed.page < 1 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "page must be at least 1",
+        )
+        .with_zod_field_error("page", "page must be at least 1")));
+    }
+    if !(1..=200).contains(&parsed.per_page) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "perPage must be between 1 and 200",
+        )
+        .with_zod_field_error("perPage", "perPage must be between 1 and 200")));
+    }
+
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.listDrafts", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+
+    let db = state.db.clone();
+    let paired_site_id = ctx.paired_site_id.clone();
+    let site_filter = parsed.site_id;
+    let search = parsed.search;
+    let page = parsed.page;
+    let per_page = parsed.per_page;
+
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_conn(|conn| -> Result<_, TrpcError> {
+            if let Some(ref sf) = site_filter
+                && !ensure_tenant_site(conn, &tenant_id, sf)?
+            {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
+            Ok(list_sale_drafts(
+                conn,
+                &tenant_id,
+                &user.id,
+                &user.role,
+                paired_site_id.as_deref(),
+                site_filter.as_deref(),
+                search.as_deref(),
+                page,
+                per_page,
+            )?)
+        })?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn sales_electronic_invoice_availability(
+    state: &AppState,
+    ctx: &RequestContext,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "sales.electronicInvoiceAvailability", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+    let Some(site_id) = ctx.site_id.clone() else {
+        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
+            "available": false,
+            "identificationTypes": [],
+        }))));
+    };
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let out = db.with_conn(|conn| -> Result<bool, TrpcError> {
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
+            Ok(is_electronic_invoice_fast_unavailable(conn, &tenant_id)?)
+        });
+        match out {
+            Ok(true) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
+                "available": false,
+                "identificationTypes": [],
+            })))),
+            Ok(false) => ProcedureOutcome::FallbackToFastify,
+            Err(err) => ProcedureOutcome::Handled(Err(err)),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn sales_update(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.update", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let Some(raw_val) = raw_input else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+    let parsed: UpdateSaleInput = match serde_json::from_value(raw_val) {
+        Ok(i) => i,
+        Err(_) => return ProcedureOutcome::FallbackToFastify,
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+    if let Some(ref m) = parsed.payment_method
+        && !matches!(
+            m.as_str(),
+            "cash" | "card" | "transfer" | "credit" | "loyalty" | "store_credit" | "other"
+        )
+    {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+    if let Some(ref ps) = parsed.payment_status
+        && !matches!(ps.as_str(), "pending" | "paid" | "partial")
+    {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let updated = db
+            .with_conn(|conn| update_sale_tx(conn, &tenant_id, &parsed))
+            .map_err(|err| match err {
+                UpdateSaleError::NotFound => TrpcError::new(TrpcCode::NotFound, "Sale not found")
+                    .with_error_code("SALE_NOT_FOUND"),
+                UpdateSaleError::VoidedForbidden => {
+                    TrpcError::new(TrpcCode::BadRequest, "Cannot update a voided sale")
+                        .with_error_code("SALE_UPDATE_VOIDED_FORBIDDEN")
+                }
+                UpdateSaleError::PaymentStatusReturnManaged => TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Refund payment status can only be derived from recorded returns",
+                )
+                .with_error_code("SALE_PAYMENT_STATUS_RETURN_MANAGED"),
+                UpdateSaleError::Db(e) => TrpcError::from(e),
+            })?;
+        let val = serde_json::to_value(updated)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

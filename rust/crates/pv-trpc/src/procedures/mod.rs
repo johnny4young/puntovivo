@@ -1,19 +1,20 @@
-//! Wave 1 native Rust procedure implementations.
+//! Native Rust tRPC procedure implementations organized by business domain.
 
 pub mod auth;
 pub mod bootstrap;
 pub mod cash_sessions;
 pub mod catalog;
+pub mod companies;
 pub mod customers;
+pub mod dashboard;
 pub mod health;
+pub mod inventory;
 pub mod locale;
 pub mod products;
+pub mod providers;
+pub mod purchasing;
 pub mod reference;
 pub mod sales;
-pub mod wave3;
-pub mod wave4;
-pub mod wave5;
-pub mod wave6;
 
 use axum::http::HeaderValue;
 use serde_json::Value;

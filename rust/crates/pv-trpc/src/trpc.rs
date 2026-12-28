@@ -16,8 +16,8 @@ use crate::context::{RequestContext, build_request_context, enforce_csrf_hook};
 use crate::error::{TrpcCode, TrpcError, wrap_success};
 use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
 
-/// Procedures implemented natively in Rust across Wave 1 + Wave 2A/2B/2C.
-pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
+/// Procedures implemented natively in Rust.
+pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("health.check", ProcedureKind::Query),
     ("auth.login", ProcedureKind::Mutation),
     ("auth.me", ProcedureKind::Query),
@@ -109,7 +109,7 @@ pub struct RouteTable {
 impl RouteTable {
     pub fn wave1(disabled: &HashSet<String>) -> Self {
         let mut owned = HashMap::new();
-        for &(path, kind) in WAVE1_PROCEDURES {
+        for &(path, kind) in NATIVE_PROCEDURES {
             if !disabled.contains(path) {
                 owned.insert(path.to_string(), kind);
             }
@@ -428,63 +428,65 @@ async fn dispatch_rust_procedure(
         "sales.list" => procedures::sales::list(state, ctx, input).await,
         "sales.getById" => procedures::sales::get_by_id(state, ctx, input).await,
         "sales.create" => procedures::sales::create(state, ctx, input).await,
-        "sales.update" => procedures::wave3::sales_update(state, ctx, input).await,
+        "sales.update" => procedures::sales::sales_update(state, ctx, input).await,
         "sales.void" => procedures::sales::void_sale(state, ctx, input).await,
         "sales.summary" => procedures::sales::summary(state, ctx).await,
         "sales.findByReceipt" => procedures::sales::find_by_receipt(state, ctx, input).await,
-        "sales.listDrafts" => procedures::wave3::sales_list_drafts(state, ctx, input).await,
+        "sales.listDrafts" => procedures::sales::sales_list_drafts(state, ctx, input).await,
         "sales.electronicInvoiceAvailability" => {
-            procedures::wave3::sales_electronic_invoice_availability(state, ctx).await
+            procedures::sales::sales_electronic_invoice_availability(state, ctx).await
         }
-        "companies.getCurrent" => procedures::wave3::companies_get_current(state, ctx).await,
+        "companies.getCurrent" => procedures::companies::companies_get_current(state, ctx).await,
         "companies.getPricingSettings" => {
-            procedures::wave3::companies_get_pricing_settings(state, ctx).await
+            procedures::companies::companies_get_pricing_settings(state, ctx).await
         }
         "companies.acknowledgeSetup" => {
-            procedures::wave3::companies_acknowledge_setup(state, ctx).await
+            procedures::companies::companies_acknowledge_setup(state, ctx).await
         }
-        "discountSettings.get" => procedures::wave3::discount_settings_get(state, ctx).await,
-        "providers.list" => procedures::wave3::providers_list(state, ctx, input).await,
-        "providers.getById" => procedures::wave3::providers_get_by_id(state, ctx, input).await,
-        "providers.search" => procedures::wave3::providers_search(state, ctx, input).await,
-        "providers.create" => procedures::wave6::providers_create(state, ctx, input).await,
-        "providers.update" => procedures::wave6::providers_update(state, ctx, input).await,
-        "providers.delete" => procedures::wave6::providers_delete(state, ctx, input).await,
-        "purchases.list" => procedures::wave6::purchases_list(state, ctx, input).await,
-        "purchases.getById" => procedures::wave6::purchases_get_by_id(state, ctx, input).await,
-        "orders.list" => procedures::wave6::orders_list(state, ctx, input).await,
-        "orders.getById" => procedures::wave6::orders_get_by_id(state, ctx, input).await,
+        "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
+        "providers.list" => procedures::providers::providers_list(state, ctx, input).await,
+        "providers.getById" => procedures::providers::providers_get_by_id(state, ctx, input).await,
+        "providers.search" => procedures::providers::providers_search(state, ctx, input).await,
+        "providers.create" => procedures::providers::providers_create(state, ctx, input).await,
+        "providers.update" => procedures::providers::providers_update(state, ctx, input).await,
+        "providers.delete" => procedures::providers::providers_delete(state, ctx, input).await,
+        "purchases.list" => procedures::purchasing::purchases_list(state, ctx, input).await,
+        "purchases.getById" => procedures::purchasing::purchases_get_by_id(state, ctx, input).await,
+        "orders.list" => procedures::purchasing::orders_list(state, ctx, input).await,
+        "orders.getById" => procedures::purchasing::orders_get_by_id(state, ctx, input).await,
         "vatRates.list" => procedures::reference::vat_rates_list(state, ctx, input).await,
         "vatRates.getById" => procedures::reference::vat_rates_get_by_id(state, ctx, input).await,
         "units.list" => procedures::reference::units_list(state, ctx, input).await,
         "units.getById" => procedures::reference::units_get_by_id(state, ctx, input).await,
         "locations.list" => procedures::reference::locations_list(state, ctx, input).await,
         "locations.getById" => procedures::reference::locations_get_by_id(state, ctx, input).await,
-        "dashboard.summary" => procedures::wave4::dashboard_summary(state, ctx).await,
-        "inventory.listStock" => procedures::wave4::inventory_list_stock(state, ctx, input).await,
+        "dashboard.summary" => procedures::dashboard::dashboard_summary(state, ctx).await,
+        "inventory.listStock" => {
+            procedures::inventory::inventory_list_stock(state, ctx, input).await
+        }
         "inventory.listMovements" => {
-            procedures::wave4::inventory_list_movements(state, ctx, input).await
+            procedures::inventory::inventory_list_movements(state, ctx, input).await
         }
         "inventory.getMovement" => {
-            procedures::wave4::inventory_get_movement(state, ctx, input).await
+            procedures::inventory::inventory_get_movement(state, ctx, input).await
         }
         "inventory.productStock" => {
-            procedures::wave4::inventory_product_stock(state, ctx, input).await
+            procedures::inventory::inventory_product_stock(state, ctx, input).await
         }
         "inventory.listBalancesBySite" => {
-            procedures::wave4::inventory_list_balances_by_site(state, ctx, input).await
+            procedures::inventory::inventory_list_balances_by_site(state, ctx, input).await
         }
         "inventory.listEntries" => {
-            procedures::wave5::inventory_list_entries(state, ctx, input).await
+            procedures::inventory::inventory_list_entries(state, ctx, input).await
         }
         "inventory.adjustStock" => {
-            procedures::wave5::inventory_adjust_stock(state, ctx, input).await
+            procedures::inventory::inventory_adjust_stock(state, ctx, input).await
         }
         "inventory.createMovement" => {
-            procedures::wave5::inventory_create_movement(state, ctx, input).await
+            procedures::inventory::inventory_create_movement(state, ctx, input).await
         }
         "inventory.recordEntry" => {
-            procedures::wave5::inventory_record_entry(state, ctx, input).await
+            procedures::inventory::inventory_record_entry(state, ctx, input).await
         }
         _ => ProcedureOutcome::FallbackToFastify,
     }

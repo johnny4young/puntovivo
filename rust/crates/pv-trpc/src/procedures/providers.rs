@@ -1,12 +1,9 @@
-//! Wave 6 procedures:
-//! - `providers.{create,update,delete}`
-//! - `purchases.{list,getById}`
-//! - `orders.{list,getById}`
+//! Supplier / provider procedures (`providers.{list,getById,search,create,update,delete}`).
 
-use pv_db::wave6::{
-    CreateProviderArgs, ListOrdersInput, ListPurchasesInput, ProviderWriteError,
-    UpdateProviderArgs, create_provider_tx, delete_provider_tx, get_order_record,
-    get_purchase_record, list_orders, list_purchases, update_provider_tx,
+use pv_db::providers::{
+    CreateProviderArgs, ListProvidersInput, ProviderWriteError, UpdateProviderArgs,
+    create_provider_tx, delete_provider_tx, get_provider_by_id, list_providers, search_providers,
+    update_provider_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +21,10 @@ fn default_per_page() -> i64 {
     50
 }
 
+fn default_search_limit() -> i64 {
+    20
+}
+
 fn default_true() -> bool {
     true
 }
@@ -38,21 +39,6 @@ fn require_admin(
         return Err(TrpcError::new(
             TrpcCode::Forbidden,
             "Only administrators can perform this action",
-        ));
-    }
-    Ok((user.clone(), tenant_id.to_string()))
-}
-
-fn require_manager_or_admin(
-    state: &AppState,
-    ctx: &RequestContext,
-    procedure: &str,
-) -> Result<(AuthUser, String), TrpcError> {
-    let (user, tenant_id) = require_tenant(&state.db, ctx, procedure, None)?;
-    if !matches!(user.role.as_str(), "manager" | "admin") {
-        return Err(TrpcError::new(
-            TrpcCode::Forbidden,
-            "Only administrators and managers can perform this action",
         ));
     }
     Ok((user.clone(), tenant_id.to_string()))
@@ -115,6 +101,220 @@ where
     D: serde::Deserializer<'de>,
 {
     Ok(Some(Option::deserialize(deserializer)?))
+}
+
+// ============================================================================
+// providers.{list,getById,search}
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawListProvidersInput {
+    #[serde(default = "default_page")]
+    page: i64,
+    #[serde(default = "default_per_page")]
+    per_page: i64,
+    search: Option<String>,
+    is_active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawIdInput {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearchProvidersInput {
+    q: String,
+    #[serde(default = "default_search_limit")]
+    limit: i64,
+}
+
+pub async fn providers_list(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawListProvidersInput = match raw_input {
+        None | Some(Value::Null) => RawListProvidersInput {
+            page: 1,
+            per_page: 50,
+            search: None,
+            is_active: None,
+        },
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid providers list input: {err}"),
+                )));
+            }
+        },
+    };
+    if parsed.page < 1 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "page must be at least 1",
+        )
+        .with_zod_field_error("page", "page must be at least 1")));
+    }
+    if !(1..=200).contains(&parsed.per_page) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "perPage must be between 1 and 200",
+        )
+        .with_zod_field_error("perPage", "perPage must be between 1 and 200")));
+    }
+
+    let (_, tenant_id) = match require_tenant(&state.db, ctx, "providers.list", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let input = ListProvidersInput {
+        page: parsed.page,
+        per_page: parsed.per_page,
+        search: parsed.search,
+        is_active: parsed.is_active,
+    };
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_conn(|conn| list_providers(conn, &tenant_id, &input))?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn providers_get_by_id(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawIdInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid provider id input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+
+    let (_, tenant_id) = match require_tenant(&state.db, ctx, "providers.getById", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let id = parsed.id;
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let provider = db
+            .with_conn(|conn| get_provider_by_id(conn, &tenant_id, &id))?
+            .ok_or_else(|| TrpcError::new(TrpcCode::NotFound, "Provider not found"))?;
+        let val = serde_json::to_value(provider)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn providers_search(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawSearchProvidersInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid provider search input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Search query is required",
+            )
+            .with_zod_field_error("q", "Search query is required")));
+        }
+    };
+    if parsed.q.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Search query is required",
+        )
+        .with_zod_field_error("q", "Search query is required")));
+    }
+    if !(1..=50).contains(&parsed.limit) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "limit must be between 1 and 50",
+        )
+        .with_zod_field_error("limit", "limit must be between 1 and 50")));
+    }
+
+    let (_, tenant_id) = match require_tenant(&state.db, ctx, "providers.search", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let q = parsed.q;
+    let limit = parsed.limit;
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let items = db.with_conn(|conn| search_providers(conn, &tenant_id, &q, limit))?;
+        let val = serde_json::to_value(items)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(json!({ "items": val })))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
 }
 
 // ============================================================================
@@ -349,11 +549,6 @@ pub async fn providers_update(
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct RawIdInput {
-    id: String,
-}
-
 pub async fn providers_delete(
     state: &AppState,
     ctx: &RequestContext,
@@ -411,347 +606,6 @@ pub async fn providers_delete(
         })
         .map_err(map_provider_write_err)?;
         Ok(ProcedureOutput::ok(json!({ "success": true, "id": id })))
-    })
-    .await;
-
-    match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner),
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::InternalServerError,
-            format!("task join: {e}"),
-        ))),
-    }
-}
-
-// ============================================================================
-// purchases.{list,getById}
-// ============================================================================
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawListPurchasesInput {
-    #[serde(default = "default_page")]
-    page: i64,
-    #[serde(default = "default_per_page")]
-    per_page: i64,
-    provider_id: Option<String>,
-    status: Option<String>,
-    from_date: Option<String>,
-    to_date: Option<String>,
-}
-
-pub async fn purchases_list(
-    state: &AppState,
-    ctx: &RequestContext,
-    raw_input: Option<Value>,
-) -> ProcedureOutcome {
-    let parsed: RawListPurchasesInput = match raw_input {
-        None | Some(Value::Null) => RawListPurchasesInput {
-            page: 1,
-            per_page: 50,
-            provider_id: None,
-            status: None,
-            from_date: None,
-            to_date: None,
-        },
-        Some(v) => match serde_json::from_value(v) {
-            Ok(i) => i,
-            Err(err) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid purchases.list input: {err}"),
-                )));
-            }
-        },
-    };
-    if parsed.page < 1 {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "page must be at least 1",
-        )
-        .with_zod_field_error("page", "page must be at least 1")));
-    }
-    if !(1..=200).contains(&parsed.per_page) {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "perPage must be between 1 and 200",
-        )
-        .with_zod_field_error("perPage", "perPage must be between 1 and 200")));
-    }
-    if let Some(ref st) = parsed.status
-        && !matches!(
-            st.as_str(),
-            "draft" | "completed" | "partial_returned" | "returned" | "voided"
-        )
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid purchase status",
-        )
-        .with_zod_field_error("status", "Invalid purchase status")));
-    }
-
-    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "purchases.list") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
-    let input = ListPurchasesInput {
-        page: parsed.page,
-        per_page: parsed.per_page,
-        provider_id: parsed.provider_id,
-        status: parsed.status,
-        from_date: parsed.from_date,
-        to_date: parsed.to_date,
-    };
-    let db = state.db.clone();
-    let paired_site_id = ctx.paired_site_id.clone();
-
-    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let out = db.with_conn(|conn| {
-            list_purchases(conn, &tenant_id, paired_site_id.as_deref(), &input)
-        })?;
-        let val = serde_json::to_value(out)
-            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
-        Ok(ProcedureOutput::ok(val))
-    })
-    .await;
-
-    match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner),
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::InternalServerError,
-            format!("task join: {e}"),
-        ))),
-    }
-}
-
-pub async fn purchases_get_by_id(
-    state: &AppState,
-    ctx: &RequestContext,
-    raw_input: Option<Value>,
-) -> ProcedureOutcome {
-    let parsed: RawIdInput = match raw_input {
-        Some(v) => match serde_json::from_value(v) {
-            Ok(i) => i,
-            Err(err) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid purchases.getById input: {err}"),
-                )));
-            }
-        },
-        None => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "ID is required",
-            )
-            .with_zod_field_error("id", "ID is required")));
-        }
-    };
-    if parsed.id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "ID is required",
-        )
-        .with_zod_field_error("id", "ID is required")));
-    }
-
-    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "purchases.getById") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
-    let db = state.db.clone();
-    let id = parsed.id;
-    let paired_site_id = ctx.paired_site_id.clone();
-
-    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let record = db
-            .with_conn(|conn| get_purchase_record(conn, &tenant_id, &id))?
-            .ok_or_else(|| TrpcError::new(TrpcCode::NotFound, "Purchase not found"))?;
-        if let Some(ref psid) = paired_site_id
-            && record.site_id != *psid
-        {
-            return Err(TrpcError::new(
-                TrpcCode::Forbidden,
-                "This terminal is paired to a different site and cannot operate on the requested site",
-            )
-            .with_error_code("DEVICE_PAIRED_SITE_MISMATCH"));
-        }
-        let val = serde_json::to_value(record)
-            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
-        Ok(ProcedureOutput::ok(val))
-    })
-    .await;
-
-    match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner),
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::InternalServerError,
-            format!("task join: {e}"),
-        ))),
-    }
-}
-
-// ============================================================================
-// orders.{list,getById}
-// ============================================================================
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawListOrdersInput {
-    #[serde(default = "default_page")]
-    page: i64,
-    #[serde(default = "default_per_page")]
-    per_page: i64,
-    provider_id: Option<String>,
-    status: Option<String>,
-    from_date: Option<String>,
-    to_date: Option<String>,
-}
-
-pub async fn orders_list(
-    state: &AppState,
-    ctx: &RequestContext,
-    raw_input: Option<Value>,
-) -> ProcedureOutcome {
-    let parsed: RawListOrdersInput = match raw_input {
-        None | Some(Value::Null) => RawListOrdersInput {
-            page: 1,
-            per_page: 50,
-            provider_id: None,
-            status: None,
-            from_date: None,
-            to_date: None,
-        },
-        Some(v) => match serde_json::from_value(v) {
-            Ok(i) => i,
-            Err(err) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid orders.list input: {err}"),
-                )));
-            }
-        },
-    };
-    if parsed.page < 1 {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "page must be at least 1",
-        )
-        .with_zod_field_error("page", "page must be at least 1")));
-    }
-    if !(1..=200).contains(&parsed.per_page) {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "perPage must be between 1 and 200",
-        )
-        .with_zod_field_error("perPage", "perPage must be between 1 and 200")));
-    }
-    if let Some(ref st) = parsed.status
-        && !matches!(
-            st.as_str(),
-            "draft" | "submitted" | "partial_received" | "received" | "voided"
-        )
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid order status",
-        )
-        .with_zod_field_error("status", "Invalid order status")));
-    }
-
-    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "orders.list") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
-    let input = ListOrdersInput {
-        page: parsed.page,
-        per_page: parsed.per_page,
-        provider_id: parsed.provider_id,
-        status: parsed.status,
-        from_date: parsed.from_date,
-        to_date: parsed.to_date,
-    };
-    let db = state.db.clone();
-    let paired_site_id = ctx.paired_site_id.clone();
-
-    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let out =
-            db.with_conn(|conn| list_orders(conn, &tenant_id, paired_site_id.as_deref(), &input))?;
-        let val = serde_json::to_value(out)
-            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
-        Ok(ProcedureOutput::ok(val))
-    })
-    .await;
-
-    match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner),
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::InternalServerError,
-            format!("task join: {e}"),
-        ))),
-    }
-}
-
-pub async fn orders_get_by_id(
-    state: &AppState,
-    ctx: &RequestContext,
-    raw_input: Option<Value>,
-) -> ProcedureOutcome {
-    let parsed: RawIdInput = match raw_input {
-        Some(v) => match serde_json::from_value(v) {
-            Ok(i) => i,
-            Err(err) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid orders.getById input: {err}"),
-                )));
-            }
-        },
-        None => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "ID is required",
-            )
-            .with_zod_field_error("id", "ID is required")));
-        }
-    };
-    if parsed.id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "ID is required",
-        )
-        .with_zod_field_error("id", "ID is required")));
-    }
-
-    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "orders.getById") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
-    let db = state.db.clone();
-    let id = parsed.id;
-    let paired_site_id = ctx.paired_site_id.clone();
-
-    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let record = db
-            .with_conn(|conn| get_order_record(conn, &tenant_id, &id))?
-            .ok_or_else(|| TrpcError::new(TrpcCode::NotFound, "Order not found"))?;
-        if let Some(ref psid) = paired_site_id
-            && record.site_id != *psid
-        {
-            return Err(TrpcError::new(
-                TrpcCode::Forbidden,
-                "This terminal is paired to a different site and cannot operate on the requested site",
-            )
-            .with_error_code("DEVICE_PAIRED_SITE_MISMATCH"));
-        }
-        let val = serde_json::to_value(record)
-            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
-        Ok(ProcedureOutput::ok(val))
     })
     .await;
 

@@ -1,5 +1,4 @@
-//! Wave 5 inventory reads and transactional stock mutations:
-//! - `inventory.listEntries`
+//! Inventory stock mutations and integer-cent valuation pools:
 //! - `inventory.adjustStock`
 //! - `inventory.createMovement`
 //! - `inventory.recordEntry`
@@ -12,15 +11,14 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
 };
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::idempotency::{IdempotencyLookup, complete_idempotency_key};
+use crate::inventory::{InitialInventoryEntryItem, InventoryMovementDetail, map_initial_entry_row};
 use crate::money::round_money;
 use crate::sales_create::allocate_inventory_value_cents;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
-use crate::wave4::InventoryMovementDetail;
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 const QUANTITY_EPSILON: f64 = 1e-6;
@@ -121,161 +119,6 @@ impl From<rusqlite::Error> for InventoryWriteError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Db(DbError::from(value))
     }
-}
-
-// ============================================================================
-// inventory.listEntries
-// ============================================================================
-
-#[derive(Debug, Clone)]
-pub struct ListEntriesInput {
-    pub page: i64,
-    pub per_page: i64,
-    pub product_id: Option<String>,
-    pub mode: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InitialInventoryEntryItem {
-    pub id: String,
-    pub tenant_id: String,
-    pub product_id: String,
-    pub unit_id: String,
-    pub site_id: Option<String>,
-    pub mode: String,
-    pub quantity: f64,
-    pub unit_equivalence: f64,
-    pub normalized_quantity: f64,
-    pub cost: f64,
-    pub previous_stock: f64,
-    pub new_stock: f64,
-    pub notes: Option<String>,
-    pub created_by: String,
-    pub sync_status: Option<String>,
-    pub sync_version: Option<i64>,
-    pub created_at: String,
-    pub product_name: String,
-    pub product_sku: String,
-    pub unit_name: String,
-    pub unit_abbreviation: String,
-    pub site_name: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListEntriesResponse {
-    pub items: Vec<InitialInventoryEntryItem>,
-    pub page: i64,
-    pub per_page: i64,
-    pub total_items: i64,
-    pub total_pages: i64,
-}
-
-fn append_entries_where(
-    tenant_id: &str,
-    paired_site_id: Option<&str>,
-    input: &ListEntriesInput,
-    params_out: &mut Vec<SqlValue>,
-) -> String {
-    params_out.push(SqlValue::Text(tenant_id.to_string()));
-    let mut clauses = vec![format!("ii.tenant_id = ?{}", params_out.len())];
-    if let Some(site_id) = paired_site_id {
-        params_out.push(SqlValue::Text(site_id.to_string()));
-        clauses.push(format!("ii.site_id = ?{}", params_out.len()));
-    }
-    if let Some(ref pid) = input.product_id {
-        params_out.push(SqlValue::Text(pid.clone()));
-        clauses.push(format!("ii.product_id = ?{}", params_out.len()));
-    }
-    if let Some(ref mode) = input.mode {
-        params_out.push(SqlValue::Text(mode.clone()));
-        clauses.push(format!("ii.mode = ?{}", params_out.len()));
-    }
-    clauses.join(" AND ")
-}
-
-fn map_initial_entry_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<InitialInventoryEntryItem> {
-    Ok(InitialInventoryEntryItem {
-        id: r.get(0)?,
-        tenant_id: r.get(1)?,
-        product_id: r.get(2)?,
-        unit_id: r.get(3)?,
-        site_id: r.get(4)?,
-        mode: r.get(5)?,
-        quantity: r.get(6)?,
-        unit_equivalence: r.get(7)?,
-        normalized_quantity: r.get(8)?,
-        cost: r.get(9)?,
-        previous_stock: r.get(10)?,
-        new_stock: r.get(11)?,
-        notes: r.get(12)?,
-        created_by: r.get(13)?,
-        sync_status: r.get(14)?,
-        sync_version: r.get(15)?,
-        created_at: r.get(16)?,
-        product_name: r.get(17)?,
-        product_sku: r.get(18)?,
-        unit_name: r.get(19)?,
-        unit_abbreviation: r.get(20)?,
-        site_name: r.get(21)?,
-    })
-}
-
-pub fn list_inventory_entries(
-    conn: &Connection,
-    tenant_id: &str,
-    paired_site_id: Option<&str>,
-    input: &ListEntriesInput,
-) -> Result<ListEntriesResponse, DbError> {
-    let offset = (input.page - 1) * input.per_page;
-
-    let mut item_params = Vec::new();
-    let where_items = append_entries_where(tenant_id, paired_site_id, input, &mut item_params);
-    item_params.push(SqlValue::Integer(input.per_page));
-    let lim_idx = item_params.len();
-    item_params.push(SqlValue::Integer(offset));
-    let off_idx = item_params.len();
-
-    let mut stmt = conn.prepare(&format!(
-        "SELECT
-            ii.id, ii.tenant_id, ii.product_id, ii.unit_id, ii.site_id, ii.mode,
-            ii.quantity, ii.unit_equivalence, ii.normalized_quantity, ii.cost,
-            ii.previous_stock, ii.new_stock, ii.notes, ii.created_by,
-            ii.sync_status, ii.sync_version, ii.created_at,
-            p.name, p.sku, u.name, u.abbreviation, s.name
-         FROM initial_inventory ii
-         INNER JOIN products p ON ii.product_id = p.id
-         INNER JOIN units u ON ii.unit_id = u.id
-         LEFT JOIN sites s ON ii.site_id = s.id
-         WHERE {where_items}
-         ORDER BY ii.created_at DESC
-         LIMIT ?{lim_idx} OFFSET ?{off_idx}"
-    ))?;
-    let items = stmt
-        .query_map(params_from_iter(item_params.iter()), map_initial_entry_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let mut count_params = Vec::new();
-    let where_count = append_entries_where(tenant_id, paired_site_id, input, &mut count_params);
-    let total_items: i64 = conn.query_row(
-        &format!("SELECT count(*) FROM initial_inventory ii WHERE {where_count}"),
-        params_from_iter(count_params.iter()),
-        |r| r.get(0),
-    )?;
-    let total_pages = if total_items == 0 {
-        0
-    } else {
-        (total_items + input.per_page - 1) / input.per_page
-    };
-
-    Ok(ListEntriesResponse {
-        items,
-        page: input.page,
-        per_page: input.per_page,
-        total_items,
-        total_pages,
-    })
 }
 
 // ============================================================================
