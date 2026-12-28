@@ -11,6 +11,7 @@ pub mod trpc;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -19,6 +20,7 @@ use axum::routing::{any, get, post};
 use pv_db::audit::AuditAnchorKey;
 use pv_db::{DatabaseConfig, DbError, DbPool};
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::proxy::FastifyProxy;
 use crate::sse::SseHub;
@@ -42,6 +44,7 @@ pub struct ServerConfig {
     pub disabled_procedures: HashSet<String>,
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
+    pub static_web_dir: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -102,6 +105,10 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| encryption_key.clone());
+        let static_web_dir = std::env::var("PUNTOVIVO_WEB_DIST_DIR")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
 
         Self {
             bind_addr,
@@ -117,6 +124,7 @@ impl ServerConfig {
             disabled_procedures,
             internal_publish_token,
             audit_anchor_key,
+            static_web_dir,
         }
     }
 }
@@ -188,7 +196,9 @@ pub fn build_router(state: AppState) -> Router {
         .expose_headers([header::RETRY_AFTER])
         .allow_credentials(true);
 
-    Router::new()
+    let static_web_dir = state.config.static_web_dir.clone();
+
+    let base = Router::new()
         .route("/api/health", get(procedures::health::http_health))
         .route("/api/realtime/subscribe", get(sse::subscribe))
         .route("/api/realtime/status", get(sse::status))
@@ -197,7 +207,18 @@ pub fn build_router(state: AppState) -> Router {
             post(sse::internal_publish),
         )
         .route("/api/trpc/{*path}", any(trpc::handle_trpc))
-        .fallback(trpc::proxy_fallback)
+        .route("/api/{*rest}", any(trpc::proxy_fallback));
+
+    let routed = if let Some(dir) = static_web_dir
+        && dir.join("index.html").is_file()
+    {
+        let index_file = dir.join("index.html");
+        base.fallback_service(ServeDir::new(dir).not_found_service(ServeFile::new(index_file)))
+    } else {
+        base.fallback(trpc::proxy_fallback)
+    };
+
+    routed
         .layer(DefaultBodyLimit::max(SERVER_BODY_LIMIT_BYTES))
         .layer(cors)
         .with_state(state)
@@ -525,6 +546,7 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
             audit_anchor_key: Some("0123456789abcdef".repeat(4)),
+            static_web_dir: None,
         };
         let state = AppState::open(cfg).expect("open test state");
         seed_test_db(&state.db);
