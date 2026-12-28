@@ -58,6 +58,16 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("customers.search", ProcedureKind::Query),
     ("customers.create", ProcedureKind::Mutation),
     ("customers.update", ProcedureKind::Mutation),
+    ("customerLedger.list", ProcedureKind::Query),
+    ("customerLedger.getBalance", ProcedureKind::Query),
+    ("customerLedger.addPayment", ProcedureKind::Mutation),
+    ("customerLedger.addTillPayment", ProcedureKind::Mutation),
+    ("customerLedger.addAdjustment", ProcedureKind::Mutation),
+    ("quotations.create", ProcedureKind::Mutation),
+    ("quotations.list", ProcedureKind::Query),
+    ("quotations.getById", ProcedureKind::Query),
+    ("quotations.updateStatus", ProcedureKind::Mutation),
+    ("quotations.delete", ProcedureKind::Mutation),
     ("quickKeys.list", ProcedureKind::Query),
     ("cashCloseSettings.get", ProcedureKind::Query),
     ("sales.list", ProcedureKind::Query),
@@ -452,6 +462,24 @@ async fn dispatch_rust_procedure(
         "customers.search" => procedures::customers::search(state, ctx, input).await,
         "customers.create" => procedures::customers::create(state, ctx, input).await,
         "customers.update" => procedures::customers::update(state, ctx, input).await,
+        "customerLedger.list" => procedures::customer_ledger::list(state, ctx, input).await,
+        "customerLedger.getBalance" => {
+            procedures::customer_ledger::get_balance(state, ctx, input).await
+        }
+        "customerLedger.addPayment" => {
+            procedures::customer_ledger::add_payment(state, ctx, input).await
+        }
+        "customerLedger.addTillPayment" => {
+            procedures::customer_ledger::add_till_payment(state, ctx, input).await
+        }
+        "customerLedger.addAdjustment" => {
+            procedures::customer_ledger::add_adjustment(state, ctx, input).await
+        }
+        "quotations.create" => procedures::quotations::create(state, ctx, input).await,
+        "quotations.list" => procedures::quotations::list(state, ctx, input).await,
+        "quotations.getById" => procedures::quotations::get_by_id(state, ctx, input).await,
+        "quotations.updateStatus" => procedures::quotations::update_status(state, ctx, input).await,
+        "quotations.delete" => procedures::quotations::delete(state, ctx, input).await,
         "quickKeys.list" => procedures::catalog::quick_keys_list(state, ctx, input).await,
         "cashCloseSettings.get" => procedures::catalog::cash_close_settings_get(state, ctx).await,
         "sales.list" => procedures::sales::list(state, ctx, input).await,

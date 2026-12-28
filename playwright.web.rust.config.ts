@@ -20,8 +20,11 @@ delete process.env.PUNTOVIVO_DB_KEY;
 
 const apiOrigin = resolveE2eApiOrigin(process.env.PUNTOVIVO_E2E_API_ORIGIN, DEFAULT_E2E_API_ORIGIN);
 const apiPort = new URL(apiOrigin).port;
-const webOrigin = resolveE2eWebOrigin(apiOrigin);
-const webHost = new URL(webOrigin).hostname;
+const webPort = process.env.PUNTOVIVO_E2E_WEB_PORT?.trim() || '5173';
+const webOriginUrl = new URL(resolveE2eWebOrigin(apiOrigin));
+webOriginUrl.port = webPort;
+const webOrigin = webOriginUrl.origin;
+const webHost = webOriginUrl.hostname;
 process.env.PUNTOVIVO_E2E_API_ORIGIN = apiOrigin;
 const e2eDbPath = path.resolve(process.cwd(), 'packages/server/data/local.db');
 
@@ -35,6 +38,7 @@ const webServerEnv = Object.fromEntries(
     PUNTOVIVO_AUTHORITY_MODE: 'device_local',
     PUNTOVIVO_BIND_HOST: '127.0.0.1',
     PUNTOVIVO_BIND_PORT: apiPort,
+    CORS_ORIGIN: `http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173,${webOrigin},http://127.0.0.1:${webPort}`,
     PUNTOVIVO_E2E: '1',
     PUNTOVIVO_EXTERNAL_ORDER_KEY: randomBytes(32).toString('hex'),
     PUNTOVIVO_GLOBAL_RATE_LIMIT_MAX: '10000',
@@ -77,7 +81,7 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: `pnpm --filter @puntovivo/web exec vite --host ${webHost} --port 5173 --strictPort`,
+      command: `pnpm --filter @puntovivo/web exec vite --host ${webHost} --port ${webPort} --strictPort`,
       env: {
         VITE_API_URL: apiOrigin,
         NODE_ENV: 'development',
