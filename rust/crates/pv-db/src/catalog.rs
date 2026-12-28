@@ -1,10 +1,16 @@
 //! Catalog read repositories (`categories.list`, `categories.getById`,
 //! `products.categoryCounts`, `products.topSelling`).
 
-use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params,
+    types::Value as SqlValue,
+};
 use serde::Serialize;
+use serde_json::{Value, json};
 
-use crate::{DbError, epoch_ms_to_iso_utc, now_epoch_ms};
+use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
+use crate::{DbError, epoch_ms_to_iso_utc, nanoid_21, now_epoch_ms, now_iso_utc};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -239,4 +245,334 @@ pub fn top_selling_products(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+#[derive(Debug)]
+pub enum CategoryWriteError {
+    NotFound,
+    ParentNotFound,
+    SelfParent,
+    HierarchyCycle,
+    StaleVersion { expected: i64 },
+    HasChildren,
+    HasProviderAssignments,
+    Db(DbError),
+}
+
+impl From<DbError> for CategoryWriteError {
+    fn from(e: DbError) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl From<rusqlite::Error> for CategoryWriteError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(e))
+    }
+}
+
+fn category_audit_snapshot(row: &CategoryRow) -> Value {
+    json!({
+        "name": row.name,
+        "description": row.description,
+        "parentId": row.parent_id,
+    })
+}
+
+fn assert_valid_parent_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    category_id: Option<&str>,
+    parent_id: Option<&str>,
+) -> Result<(), CategoryWriteError> {
+    let Some(pid) = parent_id.filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    if category_id == Some(pid) {
+        return Err(CategoryWriteError::SelfParent);
+    }
+    let Some(parent) = get_category_by_id(tx, tenant_id, pid)? else {
+        return Err(CategoryWriteError::ParentNotFound);
+    };
+    let Some(cid) = category_id else {
+        return Ok(());
+    };
+    let mut cur = parent.parent_id;
+    while let Some(ref next_pid) = cur {
+        if next_pid == cid {
+            return Err(CategoryWriteError::HierarchyCycle);
+        }
+        cur = get_category_by_id(tx, tenant_id, next_pid)?.and_then(|c| c.parent_id);
+    }
+    Ok(())
+}
+
+pub fn list_categories_tree(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<Vec<CategoryRow>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, tenant_id, name, description, parent_id, version, created_at, updated_at
+         FROM categories
+         WHERE tenant_id = ?1
+         ORDER BY name ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![tenant_id], |r| {
+            Ok(CategoryRow {
+                id: r.get(0)?,
+                tenant_id: r.get(1)?,
+                name: r.get(2)?,
+                description: r.get(3)?,
+                parent_id: r.get(4)?,
+                version: r.get(5)?,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_category_tx(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    name: &str,
+    description: Option<&str>,
+    parent_id: Option<&str>,
+) -> Result<CategoryRow, CategoryWriteError> {
+    let id = nanoid_21();
+    let now = now_iso_utc();
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_valid_parent_in_tx(&tx, tenant_id, None, parent_id)?;
+
+    tx.execute(
+        "INSERT INTO categories (id, tenant_id, name, description, parent_id, version, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6)",
+        params![id, tenant_id, name, description, parent_id, now],
+    )?;
+
+    let sync_payload = json!({
+        "id": id,
+        "name": name,
+        "description": description,
+        "parentId": parent_id,
+    });
+    enqueue_sync_in_tx(
+        &tx,
+        &EnqueueSyncArgs {
+            tenant_id,
+            entity_type: "categories",
+            entity_id: &id,
+            operation: "create",
+            data: &sync_payload,
+            device_id: None,
+            idempotency_key: None,
+            operation_id: None,
+        },
+    )?;
+
+    let created = get_category_by_id(&tx, tenant_id, &id)?.ok_or(CategoryWriteError::NotFound)?;
+    let after = category_audit_snapshot(&created);
+    write_audit_log_in_tx(
+        &tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "category.create",
+            resource_type: "category",
+            resource_id: &id,
+            before: None,
+            after: Some(&after),
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: Some(&now),
+        },
+    )?;
+
+    tx.commit()?;
+    Ok(created)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn update_category_tx(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    id: &str,
+    version: i64,
+    name: Option<&str>,
+    description: Option<&str>,
+    parent_id: Option<Option<&str>>,
+) -> Result<CategoryRow, CategoryWriteError> {
+    let now = now_iso_utc();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(before) = get_category_by_id(&tx, tenant_id, id)? else {
+        return Err(CategoryWriteError::NotFound);
+    };
+
+    if let Some(next_parent) = parent_id {
+        assert_valid_parent_in_tx(&tx, tenant_id, Some(id), next_parent)?;
+    }
+
+    let next_name = name.unwrap_or(&before.name);
+    let next_desc = match description {
+        Some(d) => Some(d),
+        None => before.description.as_deref(),
+    };
+    let next_parent = match parent_id {
+        Some(p) => p,
+        None => before.parent_id.as_deref(),
+    };
+    let next_version = version + 1;
+
+    let changed = tx.execute(
+        "UPDATE categories
+         SET name = ?1, description = ?2, parent_id = ?3, version = ?4, updated_at = ?5
+         WHERE id = ?6 AND tenant_id = ?7 AND version = ?8",
+        params![
+            next_name,
+            next_desc,
+            next_parent,
+            next_version,
+            now,
+            id,
+            tenant_id,
+            version
+        ],
+    )?;
+    if changed != 1 {
+        return Err(CategoryWriteError::StaleVersion { expected: version });
+    }
+
+    let sync_payload = json!({
+        "id": id,
+        "name": next_name,
+        "description": next_desc,
+        "parentId": next_parent,
+        "version": next_version,
+        "updatedAt": now,
+    });
+    enqueue_sync_in_tx(
+        &tx,
+        &EnqueueSyncArgs {
+            tenant_id,
+            entity_type: "categories",
+            entity_id: id,
+            operation: "update",
+            data: &sync_payload,
+            device_id: None,
+            idempotency_key: None,
+            operation_id: None,
+        },
+    )?;
+
+    let updated = get_category_by_id(&tx, tenant_id, id)?.ok_or(CategoryWriteError::NotFound)?;
+    let before_snap = category_audit_snapshot(&before);
+    let after_snap = category_audit_snapshot(&updated);
+    write_audit_log_in_tx(
+        &tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "category.update",
+            resource_type: "category",
+            resource_id: id,
+            before: Some(&before_snap),
+            after: Some(&after_snap),
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: Some(&now),
+        },
+    )?;
+
+    tx.commit()?;
+    Ok(updated)
+}
+
+pub fn delete_category_tx(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    id: &str,
+) -> Result<(), CategoryWriteError> {
+    let now = now_iso_utc();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(existing) = get_category_by_id(&tx, tenant_id, id)? else {
+        return Err(CategoryWriteError::NotFound);
+    };
+
+    let has_child: Option<String> = tx
+        .query_row(
+            "SELECT id FROM categories WHERE parent_id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_child.is_some() {
+        return Err(CategoryWriteError::HasChildren);
+    }
+
+    let has_provider: Option<String> = tx
+        .query_row(
+            "SELECT id FROM category_x_provider WHERE tenant_id = ?1 AND category_id = ?2 LIMIT 1",
+            params![tenant_id, id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_provider.is_some() {
+        return Err(CategoryWriteError::HasProviderAssignments);
+    }
+
+    tx.execute(
+        "DELETE FROM categories WHERE id = ?1 AND tenant_id = ?2",
+        params![id, tenant_id],
+    )?;
+
+    let sync_payload = json!({ "id": id });
+    enqueue_sync_in_tx(
+        &tx,
+        &EnqueueSyncArgs {
+            tenant_id,
+            entity_type: "categories",
+            entity_id: id,
+            operation: "delete",
+            data: &sync_payload,
+            device_id: None,
+            idempotency_key: None,
+            operation_id: None,
+        },
+    )?;
+
+    let before_snap = category_audit_snapshot(&existing);
+    write_audit_log_in_tx(
+        &tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "category.delete",
+            resource_type: "category",
+            resource_id: id,
+            before: Some(&before_snap),
+            after: None,
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: Some(&now),
+        },
+    )?;
+
+    tx.commit()?;
+    Ok(())
 }

@@ -4,12 +4,16 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params,
+    types::Value as SqlValue,
+};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::money::{cash_movement_signed_amount, round_money};
-use crate::{DbError, nanoid_21};
+use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::money::{cash_movement_signed_amount, round_money, round_payable};
+use crate::{DbError, nanoid_21, now_iso_utc};
 
 const CASH_SESSION_REVIEW_EPSILON: f64 = 0.009;
 
@@ -542,4 +546,160 @@ pub fn insert_cash_movement_in_tx(
         params![signed, created_at, session_id, tenant_id],
     )?;
     Ok(Some(id))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordedCashMovement {
+    pub id: String,
+    pub tenant_id: String,
+    pub session_id: String,
+    pub r#type: String,
+    pub amount: f64,
+    pub reference_id: Option<String>,
+    pub note: Option<String>,
+    pub created_by: String,
+    pub created_by_name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug)]
+pub enum RecordCashMovementError {
+    NotPayableUnit { currency_code: String },
+    SessionRequired,
+    PersistFailed,
+    Db(DbError),
+}
+
+impl From<DbError> for RecordCashMovementError {
+    fn from(e: DbError) -> Self {
+        Self::Db(e)
+    }
+}
+
+impl From<rusqlite::Error> for RecordCashMovementError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(e))
+    }
+}
+
+/// Records a manual drawer cash movement (`paid_in`, `paid_out`, `skim`,
+/// `replenishment`) atomically with `expected_balance` update and audit log.
+#[allow(clippy::too_many_arguments)]
+pub fn record_manual_cash_movement_tx(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    site_id: &str,
+    actor_id: &str,
+    movement_type: &str,
+    amount: f64,
+    note: &str,
+    operation_id: Option<&str>,
+) -> Result<(RecordedCashMovement, String), RecordCashMovementError> {
+    let currency_code: String = conn
+        .query_row(
+            "SELECT default_currency_code FROM tenants WHERE id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or_else(|| "COP".to_string());
+
+    if round_payable(amount, Some(&currency_code), None) != round_money(amount) {
+        return Err(RecordCashMovementError::NotPayableUnit { currency_code });
+    }
+
+    let active: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, register_name FROM cash_sessions
+             WHERE tenant_id = ?1 AND site_id = ?2 AND cashier_id = ?3 AND status = 'open'
+             ORDER BY opened_at DESC
+             LIMIT 1",
+            params![tenant_id, site_id, actor_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((session_id, register_name)) = active else {
+        return Err(RecordCashMovementError::SessionRequired);
+    };
+
+    let now = now_iso_utc();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !assert_cash_session_still_open(&tx, tenant_id, &session_id)? {
+        return Err(RecordCashMovementError::SessionRequired);
+    }
+
+    let Some(movement_id) = insert_cash_movement_in_tx(
+        &tx,
+        tenant_id,
+        &session_id,
+        movement_type,
+        amount,
+        None,
+        note,
+        actor_id,
+        &now,
+    )?
+    else {
+        return Err(RecordCashMovementError::PersistFailed);
+    };
+
+    let after = json!({
+        "sessionId": session_id,
+        "type": movement_type,
+        "amount": amount,
+    });
+    let metadata = json!({
+        "siteId": site_id,
+        "registerName": register_name,
+        "note": note,
+    });
+    let audit_log_id = write_audit_log_in_tx(
+        &tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "cash_session.movement",
+            resource_type: "cash_movement",
+            resource_id: &movement_id,
+            before: None,
+            after: Some(&after),
+            metadata: Some(&metadata),
+            operation_id,
+            id: None,
+            created_at: Some(&now),
+        },
+    )?;
+
+    let movement = tx
+        .query_row(
+            "SELECT cm.id, cm.tenant_id, cm.session_id, cm.type, cm.amount,
+                    cm.reference_id, cm.note, cm.created_by, u.name, cm.created_at
+             FROM cash_movements cm
+             INNER JOIN users u ON cm.created_by = u.id
+             WHERE cm.id = ?1 AND cm.tenant_id = ?2
+             LIMIT 1",
+            params![movement_id, tenant_id],
+            |r| {
+                Ok(RecordedCashMovement {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    session_id: r.get(2)?,
+                    r#type: r.get(3)?,
+                    amount: r.get(4)?,
+                    reference_id: r.get(5)?,
+                    note: r.get(6)?,
+                    created_by: r.get(7)?,
+                    created_by_name: r.get(8)?,
+                    created_at: r.get(9)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or(RecordCashMovementError::PersistFailed)?;
+
+    tx.commit()?;
+    Ok((movement, audit_log_id))
 }

@@ -1,9 +1,11 @@
-//! Cash session read procedures: `cashSessions.getActive`,
-//! `cashSessions.listRecent`, `cashSessions.report`, and `cashSessions.movements`.
+//! Cash session procedures: `cashSessions.getActive`,
+//! `cashSessions.listRecent`, `cashSessions.report`, `cashSessions.movements`,
+//! and `cashSessions.recordMovement` (critical command).
 
 use pv_db::cash_sessions::{
-    build_empty_cash_session_report, get_active_cash_session, get_cash_session_report,
-    list_cash_session_movements, list_recent_cash_sessions,
+    RecordCashMovementError, build_empty_cash_session_report, get_active_cash_session,
+    get_cash_session_report, list_cash_session_movements, list_recent_cash_sessions,
+    record_manual_cash_movement_tx,
 };
 use pv_db::ensure_tenant_site;
 use serde::Deserialize;
@@ -11,6 +13,10 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
+use crate::envelope::{
+    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
+    finish_critical_command_ok,
+};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
@@ -58,6 +64,14 @@ impl Default for MovementsInput {
             limit: default_movements_limit(),
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordMovementInput {
+    r#type: String,
+    amount: f64,
+    note: String,
 }
 
 pub async fn get_active(
@@ -280,6 +294,190 @@ pub async fn movements(
         let val = serde_json::to_value(rows)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn record_movement(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "cashSessions.recordMovement", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    if !matches!(user.role.as_str(), "admin" | "manager" | "cashier") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Cashier, manager, or admin permissions required",
+        )));
+    }
+
+    let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
+    let parsed: RecordMovementInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid cash movement input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Cash movement input is required",
+            )));
+        }
+    };
+
+    if !matches!(
+        parsed.r#type.as_str(),
+        "paid_in" | "paid_out" | "skim" | "replenishment"
+    ) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Unsupported cash movement type",
+        )
+        .with_zod_field_error("type", "Invalid movement type")));
+    }
+    if !parsed.amount.is_finite() || parsed.amount <= 0.0 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Cash movement amount must be greater than zero",
+        )
+        .with_zod_field_error("amount", "Cash movement amount must be greater than zero")));
+    }
+    let note = parsed.note.trim().to_string();
+    let note_len = note.chars().count();
+    if !(3..=240).contains(&note_len) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Cash movement note must be between 3 and 240 characters",
+        )
+        .with_zod_field_error(
+            "note",
+            "Cash movement note must be between 3 and 240 characters",
+        )));
+    }
+
+    let db = state.db.clone();
+    let ctx_clone = ctx.clone();
+    let anchor = state.audit_anchor.clone();
+    let movement_type = parsed.r#type;
+    let amount = parsed.amount;
+
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let cmd = match begin_critical_command(
+            &db,
+            &ctx_clone,
+            &user,
+            &tenant_id,
+            "cashSessions.recordMovement",
+            &raw_for_hash,
+        )? {
+            CriticalCommandGate::Cached(cached) => return Ok(ProcedureOutput::ok(cached)),
+            CriticalCommandGate::Proceed(active) => active,
+        };
+
+        let Some(ref site_id) = ctx_clone.site_id else {
+            let err = TrpcError::new(
+                TrpcCode::BadRequest,
+                "An active site is required before recording a cash movement",
+            )
+            .with_error_code("CASH_SESSION_SITE_REQUIRED");
+            finish_critical_command_err(&db, &tenant_id, "cashSessions.recordMovement", &cmd, &err);
+            return Err(err);
+        };
+
+        let write_res = db.with_conn(|conn| {
+            record_manual_cash_movement_tx(
+                conn,
+                anchor.as_ref(),
+                &tenant_id,
+                site_id,
+                &user.id,
+                &movement_type,
+                amount,
+                &note,
+                Some(&cmd.envelope.operation_id),
+            )
+        });
+
+        match write_res {
+            Ok((movement, audit_log_id)) => {
+                let val = serde_json::to_value(&movement)
+                    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+                let effects = vec![
+                    JournalEffect {
+                        kind: "cash_movement",
+                        resource_type: "cash_movements",
+                        resource_id: movement.id.clone(),
+                        effect_data: Some(json!({
+                            "sessionId": movement.session_id,
+                            "type": movement.r#type,
+                            "amount": movement.amount,
+                        })),
+                    },
+                    JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: audit_log_id,
+                        effect_data: Some(json!({ "action": "cash_session.movement" })),
+                    },
+                ];
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "cashSessions.recordMovement",
+                    &cmd,
+                    &val,
+                    &effects,
+                );
+                Ok(ProcedureOutput::ok(val))
+            }
+            Err(err) => {
+                let trpc_err = match err {
+                    RecordCashMovementError::NotPayableUnit { currency_code } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Cash movement amounts must use the currency payable unit",
+                    )
+                    .with_error_code("SALE_TENDER_NOT_PAYABLE_UNIT")
+                    .with_details(json!({ "currencyCode": currency_code })),
+                    RecordCashMovementError::SessionRequired => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "An open cash session is required before recording a cash movement",
+                    )
+                    .with_error_code("CASH_SESSION_REQUIRED"),
+                    RecordCashMovementError::PersistFailed => TrpcError::new(
+                        TrpcCode::InternalServerError,
+                        "Failed to persist cash movement",
+                    )
+                    .with_error_code("CASH_MOVEMENT_PERSIST_FAILED"),
+                    RecordCashMovementError::Db(db_err) => TrpcError::from(db_err),
+                };
+                finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "cashSessions.recordMovement",
+                    &cmd,
+                    &trpc_err,
+                );
+                Err(trpc_err)
+            }
+        }
     })
     .await;
 

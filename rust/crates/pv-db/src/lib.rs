@@ -10,11 +10,13 @@ pub mod auth;
 pub mod cash_sessions;
 pub mod catalog;
 pub mod health;
+pub mod idempotency;
 pub mod locale;
 pub mod modules;
 pub mod money;
 pub mod products;
 pub mod sites;
+pub mod sync;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};

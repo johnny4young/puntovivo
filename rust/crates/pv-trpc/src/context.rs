@@ -64,6 +64,7 @@ pub struct RequestContext {
     pub refresh_cookie: Option<String>,
     pub csrf_cookie: Option<String>,
     pub csrf_header: Option<String>,
+    pub command_envelope_header: Option<String>,
     pub has_authorization_header: bool,
 }
 
@@ -188,6 +189,7 @@ pub fn build_request_context(
     let refresh_cookie = parse_cookie_header(cookie_header, REFRESH_COOKIE_NAME);
     let csrf_cookie = parse_cookie_header(cookie_header, CSRF_COOKIE_NAME);
     let csrf_header = first_header_trimmed(headers, CSRF_HEADER_NAME);
+    let command_envelope_header = first_header_trimmed(headers, "x-puntovivo-envelope");
     let request_device_id = first_header_trimmed(headers, "x-device-id");
     let requested_site_id = first_header_trimmed(headers, "x-site-id");
     let has_authorization_header = headers.contains_key(axum::http::header::AUTHORIZATION);
@@ -246,6 +248,7 @@ pub fn build_request_context(
         refresh_cookie,
         csrf_cookie,
         csrf_header,
+        command_envelope_header,
         has_authorization_header,
     })
 }

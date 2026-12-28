@@ -89,6 +89,33 @@ pub fn sha256_hex(input: &str) -> String {
     hex::encode(Sha256::digest(input.as_bytes()))
 }
 
+/// Normalizes whole-valued floats (e.g. `15000.0`) to JSON integers (`15000`) so
+/// Rust `serde_json` matches JavaScript `JSON.stringify` byte-for-byte when
+/// Fastify's `verifyAuditChain` re-parses and re-hashes stored JSON snapshots.
+fn normalize_js_json(value: &Value) -> Value {
+    match value {
+        Value::Number(n) => {
+            if let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f.fract() == 0.0
+                && f.abs() <= 9_007_199_254_740_991.0
+            {
+                return Value::Number(serde_json::Number::from(f as i64));
+            }
+            Value::Number(n.clone())
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(normalize_js_json).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), normalize_js_json(v));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
 /// Exact match of `canonicalAuditPayload` in `services/audit-logs.ts`.
 #[allow(clippy::too_many_arguments)]
 pub fn canonical_audit_payload(
@@ -111,9 +138,9 @@ pub fn canonical_audit_payload(
         action,
         resource_type,
         resource_id,
-        before.cloned().unwrap_or(Value::Null),
-        after.cloned().unwrap_or(Value::Null),
-        metadata.cloned().unwrap_or(Value::Null),
+        before.map(normalize_js_json).unwrap_or(Value::Null),
+        after.map(normalize_js_json).unwrap_or(Value::Null),
+        metadata.map(normalize_js_json).unwrap_or(Value::Null),
         operation_id,
         created_at,
     ]))
@@ -170,6 +197,10 @@ pub fn write_audit_log_in_tx(
         }
     }
 
+    let before_norm = args.before.map(normalize_js_json);
+    let after_norm = args.after.map(normalize_js_json);
+    let metadata_norm = args.metadata.map(normalize_js_json);
+
     let prev_hash = head
         .as_ref()
         .map_or(AUDIT_CHAIN_GENESIS, |h| h.head_hash.as_str());
@@ -180,23 +211,23 @@ pub fn write_audit_log_in_tx(
         args.action,
         args.resource_type,
         args.resource_id,
-        args.before,
-        args.after,
-        args.metadata,
+        before_norm.as_ref(),
+        after_norm.as_ref(),
+        metadata_norm.as_ref(),
         args.operation_id,
         &created_at,
     );
     let content_hash = sha256_hex(&canonical);
     let chain_hash = sha256_hex(&format!("{prev_hash}\n{content_hash}"));
 
-    let before_json = args
-        .before
+    let before_json = before_norm
+        .as_ref()
         .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()));
-    let after_json = args
-        .after
+    let after_json = after_norm
+        .as_ref()
         .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()));
-    let metadata_json = args
-        .metadata
+    let metadata_json = metadata_norm
+        .as_ref()
         .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".to_string()));
 
     let sql = if args.id.is_some() {

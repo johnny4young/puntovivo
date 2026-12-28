@@ -1,6 +1,7 @@
 //! Axum front-door server for Puntovivo's Rust Strangler Fig backend.
 
 pub mod context;
+pub mod envelope;
 pub mod error;
 pub mod procedures;
 pub mod proxy;
@@ -15,6 +16,7 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method, header};
 use axum::routing::{any, get, post};
+use pv_db::audit::AuditAnchorKey;
 use pv_db::{DatabaseConfig, DbError, DbPool};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -39,6 +41,7 @@ pub struct ServerConfig {
     pub force_secure_cookies: bool,
     pub disabled_procedures: HashSet<String>,
     pub internal_publish_token: Option<String>,
+    pub audit_anchor_key: Option<String>,
 }
 
 impl ServerConfig {
@@ -89,6 +92,10 @@ impl ServerConfig {
         let internal_publish_token = std::env::var("PUNTOVIVO_INTERNAL_PUBLISH_TOKEN")
             .ok()
             .filter(|s| !s.is_empty());
+        let audit_anchor_key = std::env::var("PUNTOVIVO_AUDIT_ANCHOR_KEY")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| encryption_key.clone());
 
         Self {
             bind_addr,
@@ -103,6 +110,7 @@ impl ServerConfig {
             force_secure_cookies,
             disabled_procedures,
             internal_publish_token,
+            audit_anchor_key,
         }
     }
 }
@@ -114,6 +122,7 @@ pub struct AppState {
     pub routes: RouteTable,
     pub proxy: Option<FastifyProxy>,
     pub sse: SseHub,
+    pub audit_anchor: Option<AuditAnchorKey>,
 }
 
 impl AppState {
@@ -127,12 +136,17 @@ impl AppState {
             .upstream_fastify_url
             .as_ref()
             .map(|url| FastifyProxy::new(url.clone()));
+        let audit_anchor = config
+            .audit_anchor_key
+            .as_deref()
+            .map(AuditAnchorKey::from_source);
         Ok(Self {
             db,
             config,
             routes,
             proxy,
             sse: SseHub::new(),
+            audit_anchor,
         })
     }
 }
@@ -503,6 +517,7 @@ mod tests {
             force_secure_cookies: false,
             disabled_procedures: HashSet::new(),
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
+            audit_anchor_key: Some("0123456789abcdef".repeat(4)),
         };
         let state = AppState::open(cfg).expect("open test state");
         seed_test_db(&state.db);

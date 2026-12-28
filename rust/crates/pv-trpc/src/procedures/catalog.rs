@@ -1,13 +1,14 @@
-//! Catalog read procedures: `categories.list`, `categories.getById`,
-//! `products.categoryCounts`, and `products.topSelling`.
+//! Catalog procedures: full `categories.*` CRUD (`list`, `getById`, `tree`,
+//! `create`, `update`, `delete`), `products.categoryCounts`, and `products.topSelling`.
 
 use pv_db::catalog::{
-    ListCategoriesInput, get_category_by_id, list_categories, product_category_counts,
-    top_selling_products,
+    CategoryWriteError, ListCategoriesInput, create_category_tx, delete_category_tx,
+    get_category_by_id, list_categories, list_categories_tree, product_category_counts,
+    top_selling_products, update_category_tx,
 };
 use pv_db::ensure_tenant_site;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
@@ -59,6 +60,25 @@ struct IdInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CreateCategoryInput {
+    name: String,
+    description: Option<String>,
+    parent_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateCategoryInput {
+    id: String,
+    version: i64,
+    name: Option<String>,
+    description: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_tri_option")]
+    parent_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TopSellingInput {
     site_id: String,
     #[serde(default = "default_days")]
@@ -73,6 +93,37 @@ fn default_days() -> i64 {
 
 fn default_top_limit() -> i64 {
     10
+}
+
+fn map_category_write_error(err: CategoryWriteError) -> TrpcError {
+    match err {
+        CategoryWriteError::NotFound => TrpcError::new(TrpcCode::NotFound, "Category not found"),
+        CategoryWriteError::ParentNotFound => {
+            TrpcError::new(TrpcCode::NotFound, "Parent category not found")
+        }
+        CategoryWriteError::SelfParent => {
+            TrpcError::new(TrpcCode::BadRequest, "A category cannot be its own parent")
+        }
+        CategoryWriteError::HierarchyCycle => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Category hierarchy cannot contain cycles",
+        ),
+        CategoryWriteError::StaleVersion { expected } => TrpcError::new(
+            TrpcCode::Conflict,
+            "category was modified by another session; reload and retry",
+        )
+        .with_error_code("STALE_VERSION")
+        .with_details(json!({ "entity": "category", "expectedVersion": expected })),
+        CategoryWriteError::HasChildren => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Delete or reassign child categories before removing this category",
+        ),
+        CategoryWriteError::HasProviderAssignments => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Remove provider assignments before deleting this category",
+        ),
+        CategoryWriteError::Db(e) => TrpcError::from(e),
+    }
 }
 
 pub async fn categories_list(
@@ -172,6 +223,243 @@ pub async fn categories_get_by_id(
         let val = serde_json::to_value(cat)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn categories_tree(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
+    let (_user, tenant_id) = match require_tenant(&state.db, ctx, "categories.tree", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let items = db.with_conn(|conn| list_categories_tree(conn, &tenant_id))?;
+        let items_json = serde_json::to_value(items)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(json!({ "items": items_json })))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn categories_create(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "categories.create", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Admin permissions required",
+        )));
+    }
+    let parsed: CreateCategoryInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid categories.create input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Name is required",
+            )));
+        }
+    };
+    if parsed.name.is_empty() || parsed.name.chars().count() > 255 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Name is required",
+        )));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let created = db
+            .with_conn(|conn| {
+                create_category_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    &parsed.name,
+                    parsed.description.as_deref(),
+                    parsed.parent_id.as_deref(),
+                )
+            })
+            .map_err(map_category_write_error)?;
+        let val = serde_json::to_value(created)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn categories_update(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "categories.update", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Admin permissions required",
+        )));
+    }
+    let parsed: UpdateCategoryInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid categories.update input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )));
+        }
+    };
+    if parsed.id.is_empty() || parsed.version < 0 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid category update parameters",
+        )));
+    }
+    if let Some(ref n) = parsed.name
+        && (n.is_empty() || n.chars().count() > 255)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Name must be between 1 and 255 characters",
+        )));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let parent_ref = parsed.parent_id.as_ref().map(|inner| inner.as_deref());
+        let updated = db
+            .with_conn(|conn| {
+                update_category_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    &parsed.id,
+                    parsed.version,
+                    parsed.name.as_deref(),
+                    parsed.description.as_deref(),
+                    parent_ref,
+                )
+            })
+            .map_err(map_category_write_error)?;
+        let val = serde_json::to_value(updated)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn categories_delete(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "categories.delete", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Admin permissions required",
+        )));
+    }
+    let parsed: IdInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid categories.delete input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        db.with_conn(|conn| {
+            delete_category_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &parsed.id)
+        })
+        .map_err(map_category_write_error)?;
+        Ok(ProcedureOutput::ok(json!({
+            "success": true,
+            "id": parsed.id,
+        })))
     })
     .await;
 
