@@ -102,7 +102,7 @@ impl FastifyProxy {
                 .map(|info| info.0);
             builder = builder.header(
                 "x-forwarded-for",
-                resolve_client_ip(&parts.headers, peer, &self.authority_mode),
+                resolve_client_ip(&parts.headers, peer, &self.authority_mode).to_string(),
             );
         }
 

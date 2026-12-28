@@ -63,14 +63,8 @@ impl RateLimiter {
 }
 
 /// The address a request is counted under. IPv6 counts by /64, as in `@fastify/rate-limit`.
-/// A forwarded value that is not an address counts against the proxy that sent it.
 fn rate_key(headers: &HeaderMap, peer: Option<SocketAddr>, authority_mode: &str) -> IpAddr {
-    let ip = resolve_client_ip(headers, peer, authority_mode)
-        .parse()
-        .ok()
-        .or(peer.map(|addr| addr.ip()))
-        .unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
-    match ip.to_canonical() {
+    match resolve_client_ip(headers, peer, authority_mode) {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 64))),
         v4 => v4,
     }

@@ -103,6 +103,16 @@ fn request(path: &str, peer: &str, input: &Value) -> Request<Body> {
         .unwrap()
 }
 
+/// A request as it arrives from a reverse proxy, with one header per forwarded line.
+fn proxied(path: &str, input: &Value, forwarded: &[&str]) -> Request<Body> {
+    let mut req = request(path, REMOTE, input);
+    for line in forwarded {
+        req.headers_mut()
+            .append("x-forwarded-for", line.parse().unwrap());
+    }
+    req
+}
+
 async fn json_body(response: Response<Body>) -> Value {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&bytes)))
@@ -193,6 +203,49 @@ async fn each_remote_client_has_its_own_request_budget() {
         status("192.168.1.51:5000").await.0,
         StatusCode::TOO_MANY_REQUESTS
     );
+}
+
+#[tokio::test]
+async fn tills_behind_a_proxy_that_adds_ports_have_their_own_budget() {
+    let mut shop = Shop::new("");
+    shop.config.authority_mode = "site_hub".to_string();
+    shop.config.global_rate_limit_max = 1;
+    let app = shop.router();
+    for (first, again) in [
+        ("10.0.0.7:4001", "10.0.0.7:4002"),
+        ("10.0.0.8:4001", "10.0.0.8:4002"),
+        ("[2001:db8:0:1::7]:4001", "[2001:db8:0:1::7]:4002"),
+        ("[2001:db8:0:2::7]:4001", "2001:db8:0:2::7"),
+    ] {
+        for (client, limited) in [(first, false), (again, true)] {
+            let req = proxied("sites.list", &json!({}), &["6.6.6.6", client]);
+            let status = app.clone().oneshot(req).await.unwrap().status();
+            assert_eq!(status == StatusCode::TOO_MANY_REQUESTS, limited, "{client}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_client_cannot_choose_the_address_its_credentials_are_limited_by() {
+    let mut shop = Shop::new("");
+    shop.config.authority_mode = "site_hub".to_string();
+    let app = shop.router();
+    for (path, max) in [("auth.login", 10), ("auth.refresh", 30)] {
+        for (case, client) in [("forged line", "10.0.1.7"), ("new port", "10.0.1.8")] {
+            for i in 0..=max {
+                let input = json!({ "email": format!("{i}@t.co"), "password": "wrong" });
+                let forged = format!("6.6.6.{i}");
+                let with_port = format!("{client}:{}", 4000 + i);
+                let lines = match case {
+                    "forged line" => vec![forged.as_str(), client],
+                    _ => vec![with_port.as_str()],
+                };
+                let res = send(&app, proxied(path, &input, &lines)).await;
+                let limited = res["error"]["data"]["errorCode"] == "AUTH_RATE_LIMIT_EXCEEDED";
+                assert_eq!(limited, i == max, "{path}, {case}, attempt {i}: {res}");
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -363,27 +416,39 @@ fn an_attempt_that_lost_its_lease_leaves_the_journal_to_the_retry() {
 
 #[tokio::test]
 async fn fastify_learns_the_client_address_only_from_this_process() {
+    let events_on = r#"UPDATE tenants SET settings = '{"modules":{"events-api":true}}'"#;
+    let declined = "inventory.adjustStock";
+    let stock = json!({ "productId": "p", "newStock": 3, "notes": "count" });
     for (mode, told) in [
         ("site_hub", json!("192.168.1.50")),
         ("device_local", Value::Null),
     ] {
-        let mut shop = Shop::new("").with_fastify().await;
+        let mut shop = Shop::new(events_on).with_fastify().await;
         shop.config.authority_mode = mode.to_string();
         let app = shop.router();
+        let token = login(&app, "m@t.co").await;
         let direct = send(&app, request("companies.list", REMOTE, &json!({}))).await;
         assert_eq!(direct["result"]["data"]["client"], told, "{mode}");
 
-        let mut spoofed = request("companies.list", REMOTE, &json!({}));
-        spoofed
-            .headers_mut()
-            .insert("x-forwarded-for", "6.6.6.6, 10.0.0.9".parse().unwrap());
-        let seen = send(&app, spoofed).await["result"]["data"]["client"].clone();
-        let expected = if mode == "site_hub" {
-            json!("10.0.0.9")
-        } else {
-            Value::Null
-        };
-        assert_eq!(seen, expected, "{mode}");
+        for (lines, client) in [
+            (&["6.6.6.6, 10.0.0.9"][..], "10.0.0.9"),
+            (&["6.6.6.6", "7.7.7.7, 10.0.0.9"], "10.0.0.9"),
+            (&["10.0.0.9:51234"], "10.0.0.9"),
+            (&["[2001:db8::9]:51234"], "2001:db8::9"),
+            (&["6.6.6.6", "unknown"], "192.168.1.50"),
+        ] {
+            let expected = if mode == "site_hub" {
+                json!(client)
+            } else {
+                Value::Null
+            };
+            // One call is streamed to Fastify as is; the other is rebuilt after Rust declines it.
+            for (path, input) in [("companies.list", &json!({})), (declined, &stock)] {
+                let req = signed(&token, proxied(path, input, lines));
+                let seen = send(&app, req).await["result"]["data"]["client"].clone();
+                assert_eq!(seen, expected, "{mode} {path} {lines:?}");
+            }
+        }
     }
 }
 

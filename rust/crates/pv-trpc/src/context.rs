@@ -2,7 +2,7 @@
 //! tenant/site confinement matching `trpc/context.ts`, `middleware/auth.ts`,
 //! `middleware/tenant.ts`, and `server/plugins.ts`.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use axum::http::{HeaderMap, Method};
 use pv_db::{Connection, DbPool, now_epoch_ms, now_iso_utc};
@@ -93,23 +93,43 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
+/// Reads `ip`, `ip:port`, `[ipv6]` or `[ipv6]:port`.
+fn parse_forwarded_ip(raw: &[u8]) -> Option<IpAddr> {
+    let value = std::str::from_utf8(raw).ok()?.trim();
+    let unbracketed = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
+    if let Some(v6) = unbracketed {
+        return v6.parse().ok().map(IpAddr::V6);
+    }
+    value
+        .parse()
+        .or_else(|_| value.parse().map(|addr: SocketAddr| addr.ip()))
+        .ok()
+}
+
+/// The client address that every limit, stored record and forwarded header must use.
+///
+/// Only `site_hub` trusts a proxy, and only one (as `resolveTrustProxy` does), so the client
+/// is the last entry of the last line. Earlier ones may be forged: a last entry that is not an
+/// address counts against the proxy.
 pub fn resolve_client_ip(
     headers: &HeaderMap,
     peer_addr: Option<SocketAddr>,
     authority_mode: &str,
-) -> String {
-    let fallback = peer_addr
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    // Trust exactly 1 proxy hop only in `site_hub` mode (matches resolveTrustProxy).
-    if authority_mode == "site_hub"
-        && let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(rightmost) = xff.split(',').next_back().map(str::trim)
-        && !rightmost.is_empty()
-    {
-        return rightmost.to_string();
-    }
-    fallback
+) -> IpAddr {
+    let forwarded = if authority_mode == "site_hub" {
+        headers
+            .get_all("x-forwarded-for")
+            .iter()
+            .next_back()
+            .and_then(|line| line.as_bytes().rsplit(|&byte| byte == b',').next())
+            .and_then(parse_forwarded_ip)
+    } else {
+        None
+    };
+    forwarded
+        .or(peer_addr.map(|addr| addr.ip()))
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .to_canonical()
 }
 
 pub fn should_use_secure_cookies(
@@ -290,7 +310,7 @@ fn build_request_context_with_conn(
         paired_site_id,
         site_selection_error,
         password_change_state,
-        client_ip: resolve_client_ip(headers, peer_addr, authority_mode),
+        client_ip: resolve_client_ip(headers, peer_addr, authority_mode).to_string(),
         secure_cookies: should_use_secure_cookies(headers, authority_mode, force_secure_cookies),
         refresh_cookie,
         csrf_cookie,
@@ -748,4 +768,56 @@ pub fn confine_to_paired_site(
     }
 
     Ok(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn the_client_is_the_last_address_the_trusted_proxy_wrote() {
+        let resolve = |peer: &str, lines: &[&[u8]], mode| {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-for", HeaderValue::from_bytes(line).unwrap());
+            }
+            resolve_client_ip(&headers, Some(peer.parse().unwrap()), mode).to_string()
+        };
+        let proxy = "10.0.0.5:5";
+        let oversized = [b"10.0.0.9".as_slice(), &[b'1'; 60_000]].concat();
+        let cases: &[(&[&[u8]], &str)] = &[
+            (&[], "10.0.0.5"),
+            (&[b"6.6.6.6, 10.0.0.9"], "10.0.0.9"),
+            (&[b"6.6.6.6", b"10.0.0.9"], "10.0.0.9"),
+            (&[b"6.6.6.6", b"7.7.7.7", b"8.8.8.8,10.0.0.9"], "10.0.0.9"),
+            (&[b"10.0.0.9:51234"], "10.0.0.9"),
+            (&[b"[2001:db8::9]:51234"], "2001:db8::9"),
+            (&[b"[2001:db8::9]"], "2001:db8::9"),
+            (&[b"2001:DB8:0::9"], "2001:db8::9"),
+            (&[b"::ffff:10.0.0.9"], "10.0.0.9"),
+            (&[b"[::ffff:10.0.0.9]:51234"], "10.0.0.9"),
+            (&[b"\xff\xfe, 10.0.0.9"], "10.0.0.9"),
+            // Never step left to an address the client may have written.
+            (&[b"6.6.6.6", b"unknown"], "10.0.0.5"),
+            (&[b"6.6.6.6", b""], "10.0.0.5"),
+            (&[b"6.6.6.6,"], "10.0.0.5"),
+            (&[b"6.6.6.6, \xff"], "10.0.0.5"),
+            (&[b"10.0.0.9:99999"], "10.0.0.5"),
+            (&[b"[2001:db8::9"], "10.0.0.5"),
+            (&[&oversized], "10.0.0.5"),
+        ];
+        for &(lines, expected) in cases {
+            let shown: Vec<_> = lines
+                .iter()
+                .map(|line| String::from_utf8_lossy(&line[..line.len().min(60)]))
+                .collect();
+            assert_eq!(resolve(proxy, lines, "site_hub"), expected, "{shown:?}");
+            assert_eq!(resolve(proxy, lines, "device_local"), "10.0.0.5");
+        }
+        assert_eq!(
+            resolve("[::ffff:10.0.0.5]:5", &[], "device_local"),
+            "10.0.0.5"
+        );
+    }
 }
