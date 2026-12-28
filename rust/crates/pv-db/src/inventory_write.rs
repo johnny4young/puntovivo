@@ -38,7 +38,7 @@ fn is_zero_stock(value: f64) -> bool {
     value.abs() <= STOCK_EPSILON
 }
 
-fn to_cents_i128(value: f64) -> Option<i128> {
+pub(crate) fn to_cents_i128(value: f64) -> Option<i128> {
     if !value.is_finite() {
         return None;
     }
@@ -125,7 +125,7 @@ impl From<rusqlite::Error> for InventoryWriteError {
 // Shared transactional helpers: stock, site, valuation, product row JSON
 // ============================================================================
 
-fn get_product_stock_total_in_tx(
+pub(crate) fn get_product_stock_total_in_tx(
     conn: &Connection,
     tenant_id: &str,
     product_id: &str,
@@ -140,7 +140,7 @@ fn get_product_stock_total_in_tx(
     Ok(total.unwrap_or(0.0))
 }
 
-fn get_site_on_hand_in_tx(
+pub(crate) fn get_site_on_hand_in_tx(
     conn: &Connection,
     tenant_id: &str,
     site_id: &str,
@@ -168,7 +168,7 @@ fn get_primary_site_id(conn: &Connection, tenant_id: &str) -> Result<Option<Stri
         .optional()?)
 }
 
-fn resolve_write_site_id_or_reject_multi_site(
+pub(crate) fn resolve_write_site_id_or_reject_multi_site(
     conn: &Connection,
     tenant_id: &str,
     preferred_site_id: Option<&str>,
@@ -228,7 +228,7 @@ fn assert_active_site_in_tenant(
     }
 }
 
-fn assert_aggregate_stock_mutation_allowed(
+pub(crate) fn assert_aggregate_stock_mutation_allowed(
     catalog_type: &str,
     tracks_stock: bool,
     tracks_lots: bool,
@@ -273,7 +273,7 @@ fn assert_aggregate_stock_mutation_allowed(
 }
 
 #[derive(Debug, Clone)]
-struct ProductValuationState {
+pub(crate) struct ProductValuationState {
     tenant_id: String,
     product_id: String,
     quantity: f64,
@@ -288,9 +288,9 @@ struct ProductValuationState {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ValueDeltaCents {
-    inventory_cents: i128,
-    cogs_cents: i128,
+pub(crate) struct ValueDeltaCents {
+    pub(crate) inventory_cents: i128,
+    pub(crate) cogs_cents: i128,
 }
 
 fn stale_valuation_err() -> InventoryWriteError {
@@ -300,7 +300,7 @@ fn stale_valuation_err() -> InventoryWriteError {
     }
 }
 
-fn read_product_valuation(
+pub(crate) fn read_product_valuation(
     tx: &Transaction<'_>,
     tenant_id: &str,
     product_id: &str,
@@ -520,7 +520,7 @@ fn apply_product_value_delta(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn prepare_product_receipt_in_tx(
+pub(crate) fn prepare_product_receipt_in_tx(
     tx: &Transaction<'_>,
     before: Option<&ProductValuationState>,
     receipt_quantity: f64,
@@ -528,6 +528,7 @@ fn prepare_product_receipt_in_tx(
     inventory_basis: f64,
     cogs_basis: f64,
     actor_id: &str,
+    source: &str,
     reference_id: &str,
     operation_id: Option<&str>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -597,7 +598,7 @@ fn prepare_product_receipt_in_tx(
         "cogsValueCents": target_cogs as i64,
     });
     let meta_val = json!({
-        "source": "inventory_entry",
+        "source": source,
         "referenceId": reference_id,
         "inventoryDeltaCents": delta.inventory_cents as i64,
         "cogsDeltaCents": delta.cogs_cents as i64,
@@ -623,7 +624,7 @@ fn prepare_product_receipt_in_tx(
     Ok(())
 }
 
-fn sync_catalog_cost_from_pools_in_tx(
+pub(crate) fn sync_catalog_cost_from_pools_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     product_id: &str,
@@ -684,7 +685,7 @@ fn sync_catalog_cost_from_pools_in_tx(
     Ok(())
 }
 
-fn ensure_primary_inventory_balance_snapshot(
+pub(crate) fn ensure_primary_inventory_balance_snapshot(
     tx: &Transaction<'_>,
     tenant_id: &str,
     product_id: &str,
@@ -706,7 +707,7 @@ fn ensure_primary_inventory_balance_snapshot(
 /// Mirrors `applyInventoryBalanceDelta` from `services/inventory-balances/apply-delta.ts`.
 /// Returns `(inventory_value_delta_cents, cogs_value_delta_cents)` for movement freezing.
 #[allow(clippy::too_many_arguments)]
-fn apply_inventory_balance_delta_in_tx(
+pub(crate) fn apply_inventory_balance_delta_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,
@@ -1619,6 +1620,7 @@ pub fn record_inventory_entry_tx(
         cost,
         product_cost,
         args.user_id,
+        "inventory_entry",
         &entry_id,
         args.operation_id,
         anchor_key,

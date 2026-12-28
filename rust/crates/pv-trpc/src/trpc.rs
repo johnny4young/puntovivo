@@ -81,8 +81,13 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("providers.delete", ProcedureKind::Mutation),
     ("purchases.list", ProcedureKind::Query),
     ("purchases.getById", ProcedureKind::Query),
+    ("purchases.create", ProcedureKind::Mutation),
+    ("purchases.createFromOrder", ProcedureKind::Mutation),
     ("orders.list", ProcedureKind::Query),
     ("orders.getById", ProcedureKind::Query),
+    ("orders.create", ProcedureKind::Mutation),
+    ("orders.submitDraft", ProcedureKind::Mutation),
+    ("orders.void", ProcedureKind::Mutation),
     ("vatRates.list", ProcedureKind::Query),
     ("vatRates.getById", ProcedureKind::Query),
     ("units.list", ProcedureKind::Query),
@@ -459,8 +464,17 @@ async fn dispatch_rust_procedure(
         "providers.delete" => procedures::providers::providers_delete(state, ctx, input).await,
         "purchases.list" => procedures::purchasing::purchases_list(state, ctx, input).await,
         "purchases.getById" => procedures::purchasing::purchases_get_by_id(state, ctx, input).await,
+        "purchases.create" => procedures::purchasing::purchases_create(state, ctx, input).await,
+        "purchases.createFromOrder" => {
+            procedures::purchasing::purchases_create_from_order(state, ctx, input).await
+        }
         "orders.list" => procedures::purchasing::orders_list(state, ctx, input).await,
         "orders.getById" => procedures::purchasing::orders_get_by_id(state, ctx, input).await,
+        "orders.create" => procedures::purchasing::orders_create(state, ctx, input).await,
+        "orders.submitDraft" => {
+            procedures::purchasing::orders_submit_draft(state, ctx, input).await
+        }
+        "orders.void" => procedures::purchasing::orders_void(state, ctx, input).await,
         "vatRates.list" => procedures::reference::vat_rates_list(state, ctx, input).await,
         "vatRates.getById" => procedures::reference::vat_rates_get_by_id(state, ctx, input).await,
         "units.list" => procedures::reference::units_list(state, ctx, input).await,

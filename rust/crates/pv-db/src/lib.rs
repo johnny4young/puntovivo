@@ -23,6 +23,7 @@ pub mod products;
 pub mod products_write;
 pub mod providers;
 pub mod purchasing;
+pub mod purchasing_write;
 pub mod reference;
 pub mod reports;
 pub mod sales;
