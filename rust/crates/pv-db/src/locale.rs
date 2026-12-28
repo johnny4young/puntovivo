@@ -287,3 +287,230 @@ pub fn list_currencies(conn: &Connection) -> Result<Vec<CurrencyCatalogRow>, DbE
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
 }
+
+#[derive(Debug)]
+pub enum TenantLocaleWriteError {
+    NotFound(&'static str),
+    BadRequest {
+        error_code: Option<&'static str>,
+        message: String,
+    },
+    StaleVersion {
+        expected_version: i64,
+    },
+    Db(DbError),
+}
+
+impl From<DbError> for TenantLocaleWriteError {
+    fn from(value: DbError) -> Self {
+        Self::Db(value)
+    }
+}
+
+impl From<rusqlite::Error> for TenantLocaleWriteError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(value))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateTenantLocaleInput {
+    pub version: Option<i64>,
+    pub country_code: String,
+    pub locale_override: Option<Option<String>>,
+    pub currency_override: Option<Option<String>>,
+    pub timezone_override: Option<Option<String>>,
+    pub first_day_of_week_override: Option<Option<i64>>,
+}
+
+/// Resolves an IANA time zone name (case-insensitive) to its canonical spelling,
+/// rejecting bare numeric offsets like `+05:00` or `-05:00`.
+pub fn canonical_time_zone(tz: &str) -> Option<String> {
+    if tz.starts_with('+') || tz.starts_with('-') {
+        return None;
+    }
+    let parsed = chrono_tz::Tz::from_str_insensitive(tz).ok()?;
+    let name = parsed.name();
+    // Match JS Intl.DateTimeFormat canonicalization for UTC aliases.
+    if name == "Etc/UTC" || name == "Etc/GMT" {
+        return Some("UTC".to_string());
+    }
+    Some(name.to_string())
+}
+
+pub fn update_tenant_locale_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    input: &UpdateTenantLocaleInput,
+) -> Result<ResolvedLocale, TenantLocaleWriteError> {
+    let default_currency_code: Option<String> = tx
+        .query_row(
+            "SELECT default_currency_code FROM country_catalog WHERE code = ?1 LIMIT 1",
+            params![input.country_code],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(default_currency_code) = default_currency_code else {
+        return Err(TenantLocaleWriteError::BadRequest {
+            error_code: None,
+            message: format!("Country code {} is not in the catalog", input.country_code),
+        });
+    };
+
+    if let Some(Some(ref curr)) = input.currency_override {
+        let found: Option<String> = tx
+            .query_row(
+                "SELECT code FROM currency_catalog WHERE code = ?1 LIMIT 1",
+                params![curr],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if found.is_none() {
+            return Err(TenantLocaleWriteError::BadRequest {
+                error_code: None,
+                message: format!("Currency code {curr} is not in the catalog"),
+            });
+        }
+    }
+
+    let resolved_tz_override: Option<Option<String>> = match &input.timezone_override {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(raw_tz)) => match canonical_time_zone(raw_tz) {
+            Some(canon) => Some(Some(canon)),
+            None => {
+                return Err(TenantLocaleWriteError::BadRequest {
+                    error_code: Some("TENANT_TIMEZONE_INVALID"),
+                    message: "Choose a supported IANA time zone or clear the override in Company settings.".to_string(),
+                });
+            }
+        },
+    };
+
+    struct ExistingLocale {
+        locale_override: Option<String>,
+        currency_override: Option<String>,
+        timezone_override: Option<String>,
+        first_day_of_week_override: Option<i64>,
+        version: i64,
+    }
+    let current = tx
+        .query_row(
+            "SELECT locale_override, currency_override, timezone_override,
+                    first_day_of_week_override, version
+             FROM tenant_locale_settings WHERE tenant_id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| {
+                Ok(ExistingLocale {
+                    locale_override: r.get(0)?,
+                    currency_override: r.get(1)?,
+                    timezone_override: r.get(2)?,
+                    first_day_of_week_override: r.get(3)?,
+                    version: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+
+    let next_currency_override = match (&current, &input.currency_override) {
+        (Some(cur), None) => cur.currency_override.clone(),
+        (_, Some(opt)) => opt.clone(),
+        (None, None) => None,
+    };
+    let effective_currency = next_currency_override
+        .as_deref()
+        .unwrap_or(&default_currency_code);
+
+    let now = crate::now_iso_utc();
+    if let Some(existing) = current {
+        let expected_version = input.version.unwrap_or(existing.version);
+        let next_locale = match &input.locale_override {
+            None => existing.locale_override,
+            Some(v) => v.clone(),
+        };
+        let next_tz = match resolved_tz_override {
+            None => existing.timezone_override,
+            Some(v) => v,
+        };
+        let next_fdow = match input.first_day_of_week_override {
+            None => existing.first_day_of_week_override,
+            Some(v) => v,
+        };
+        let changes = tx.execute(
+            "UPDATE tenant_locale_settings
+             SET country_code = ?1,
+                 locale_override = ?2,
+                 currency_override = ?3,
+                 timezone_override = ?4,
+                 first_day_of_week_override = ?5,
+                 version = ?6,
+                 updated_at = ?7
+             WHERE tenant_id = ?8 AND version = ?9",
+            params![
+                input.country_code,
+                next_locale,
+                next_currency_override,
+                next_tz,
+                next_fdow,
+                expected_version + 1,
+                now,
+                tenant_id,
+                expected_version,
+            ],
+        )?;
+        if changes == 0 {
+            return Err(TenantLocaleWriteError::StaleVersion { expected_version });
+        }
+    } else {
+        let expected_version = input.version.unwrap_or(0);
+        let locale_val = input.locale_override.clone().flatten();
+        let currency_val = input.currency_override.clone().flatten();
+        let tz_val = resolved_tz_override.flatten();
+        let fdow_val = input.first_day_of_week_override.flatten();
+        let changes = tx.execute(
+            "INSERT OR IGNORE INTO tenant_locale_settings (
+                tenant_id, country_code, locale_override, currency_override,
+                timezone_override, first_day_of_week_override, version, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                tenant_id,
+                input.country_code,
+                locale_val,
+                currency_val,
+                tz_val,
+                fdow_val,
+                expected_version + 1,
+                now,
+            ],
+        )?;
+        if changes == 0 {
+            return Err(TenantLocaleWriteError::StaleVersion { expected_version });
+        }
+    }
+
+    let tenant_changes = tx.execute(
+        "UPDATE tenants SET default_currency_code = ?1, updated_at = ?2 WHERE id = ?3",
+        params![effective_currency, now, tenant_id],
+    )?;
+    if tenant_changes != 1 {
+        return Err(TenantLocaleWriteError::NotFound("Tenant not found"));
+    }
+
+    Ok(resolve_tenant_locale(tx, tenant_id)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_iana_timezones_and_rejects_offsets() {
+        assert_eq!(
+            canonical_time_zone("america/bogota").as_deref(),
+            Some("America/Bogota")
+        );
+        assert_eq!(canonical_time_zone("UTC").as_deref(), Some("UTC"));
+        assert_eq!(canonical_time_zone("+05:00"), None);
+        assert_eq!(canonical_time_zone("Mars/Olympus"), None);
+    }
+}

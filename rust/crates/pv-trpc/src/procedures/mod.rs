@@ -11,6 +11,7 @@ pub mod dashboard;
 pub mod health;
 pub mod inventory;
 pub mod locale;
+pub mod modules;
 pub mod products;
 pub mod provider_payables;
 pub mod providers;
@@ -22,6 +23,7 @@ pub mod sales;
 pub mod sequentials;
 pub mod sites;
 pub mod transfers;
+pub mod users;
 
 use axum::http::HeaderValue;
 use serde_json::Value;

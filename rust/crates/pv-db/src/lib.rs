@@ -37,6 +37,7 @@ pub mod sequentials;
 pub mod sites;
 pub mod sync;
 pub mod transfers;
+pub mod users;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};

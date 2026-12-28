@@ -731,3 +731,561 @@ pub fn get_cash_close_settings(
         },
     })
 }
+
+// ============================================================================
+// Site Quick Keys mutations
+// ============================================================================
+
+pub const MAX_SITE_QUICK_KEYS: usize = 8;
+
+pub const SITE_QUICK_KEY_COLOURS: &[&str] = &[
+    "orange", "yellow", "slate", "green", "lime", "sky", "violet", "red",
+];
+
+#[derive(Debug)]
+pub enum QuickKeyError {
+    NotFound {
+        error_code: Option<&'static str>,
+        message: &'static str,
+    },
+    BadRequest {
+        error_code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
+    Conflict {
+        error_code: &'static str,
+        message: &'static str,
+    },
+    Db(DbError),
+}
+
+impl From<DbError> for QuickKeyError {
+    fn from(value: DbError) -> Self {
+        Self::Db(value)
+    }
+}
+
+impl From<rusqlite::Error> for QuickKeyError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(value))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SetQuickKeyInput {
+    pub id: Option<String>,
+    pub kind: String,
+    pub product_id: String,
+    pub unit_id: Option<String>,
+    pub label: Option<Option<String>>,
+    pub colour: Option<Option<String>>,
+}
+
+struct StoredQuickKey {
+    id: String,
+    position: i64,
+    kind: String,
+    product_id: String,
+    unit_id: Option<String>,
+    label: Option<String>,
+    colour: Option<String>,
+}
+
+fn ensure_site_exists_any_status(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<(), QuickKeyError> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![site_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if found.is_none() {
+        return Err(QuickKeyError::NotFound {
+            error_code: None,
+            message: "Site not found",
+        });
+    }
+    Ok(())
+}
+
+fn load_stored_site_keys(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<Vec<StoredQuickKey>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, position, kind, product_id, unit_id, label, colour
+         FROM site_quick_keys
+         WHERE tenant_id = ?1 AND site_id = ?2
+         ORDER BY position ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![tenant_id, site_id], |r| {
+            Ok(StoredQuickKey {
+                id: r.get(0)?,
+                position: r.get(1)?,
+                kind: r.get(2)?,
+                product_id: r.get(3)?,
+                unit_id: r.get(4)?,
+                label: r.get(5)?,
+                colour: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn assert_sellable_product(
+    conn: &Connection,
+    tenant_id: &str,
+    product_id: &str,
+    unit_id: Option<&str>,
+) -> Result<(), QuickKeyError> {
+    let prod: Option<(Option<i64>, String)> = conn
+        .query_row(
+            "SELECT is_active, catalog_type FROM products WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![product_id, tenant_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match prod {
+        None => {
+            return Err(QuickKeyError::NotFound {
+                error_code: Some("QUICK_KEY_PRODUCT_INVALID"),
+                message: "This product cannot be a quick key",
+            });
+        }
+        Some((is_active, catalog_type))
+            if is_active == Some(0) || catalog_type == "variant_parent" =>
+        {
+            return Err(QuickKeyError::BadRequest {
+                error_code: "QUICK_KEY_PRODUCT_INVALID",
+                message: "This product cannot be a quick key".to_string(),
+                details: None,
+            });
+        }
+        Some(_) => {}
+    }
+
+    if let Some(uid) = unit_id {
+        let assigned: Option<String> = conn
+            .query_row(
+                "SELECT id FROM unit_x_product WHERE product_id = ?1 AND unit_id = ?2 LIMIT 1",
+                params![product_id, uid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if assigned.is_none() {
+            return Err(QuickKeyError::BadRequest {
+                error_code: "QUICK_KEY_UNIT_INVALID",
+                message: "The product is not sold in this unit".to_string(),
+                details: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn set_site_quick_key_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    user_id: &str,
+    input: &SetQuickKeyInput,
+) -> Result<Vec<SiteQuickKeyRow>, QuickKeyError> {
+    ensure_site_exists_any_status(tx, tenant_id, site_id)?;
+    assert_sellable_product(tx, tenant_id, &input.product_id, input.unit_id.as_deref())?;
+
+    let keys = load_stored_site_keys(tx, tenant_id, site_id)?;
+    let duplicate = keys.iter().any(|k| {
+        input.id.as_deref() != Some(k.id.as_str())
+            && k.kind == input.kind
+            && k.product_id == input.product_id
+            && k.unit_id.as_deref() == input.unit_id.as_deref()
+    });
+    if duplicate {
+        return Err(QuickKeyError::Conflict {
+            error_code: "QUICK_KEY_DUPLICATE",
+            message: "This key already exists",
+        });
+    }
+
+    let cleaned_label = input.label.as_ref().map(|opt| {
+        opt.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    });
+    let now = now_iso_utc();
+
+    if let Some(ref edit_id) = input.id {
+        let Some(existing) = keys.iter().find(|k| &k.id == edit_id) else {
+            return Err(QuickKeyError::NotFound {
+                error_code: Some("QUICK_KEY_NOT_FOUND"),
+                message: "Quick key not found",
+            });
+        };
+        let next_label = match cleaned_label {
+            None => existing.label.clone(),
+            Some(v) => v,
+        };
+        let next_colour = match &input.colour {
+            None => existing.colour.clone(),
+            Some(v) => v.clone(),
+        };
+        tx.execute(
+            "UPDATE site_quick_keys
+             SET kind = ?1, product_id = ?2, unit_id = ?3, label = ?4, colour = ?5,
+                 updated_at = ?6, updated_by = ?7
+             WHERE id = ?8",
+            params![
+                input.kind,
+                input.product_id,
+                input.unit_id,
+                next_label,
+                next_colour,
+                now,
+                user_id,
+                existing.id,
+            ],
+        )?;
+    } else {
+        if keys.len() >= MAX_SITE_QUICK_KEYS {
+            return Err(QuickKeyError::BadRequest {
+                error_code: "QUICK_KEY_LIMIT_REACHED",
+                message: format!("A site can have at most {MAX_SITE_QUICK_KEYS} quick keys"),
+                details: Some(json!({ "max": MAX_SITE_QUICK_KEYS })),
+            });
+        }
+        let next_pos = keys.last().map_or(0, |k| k.position + 1);
+        let next_colour = match &input.colour {
+            Some(v) => v.clone(),
+            None => {
+                let picked = SITE_QUICK_KEY_COLOURS
+                    .iter()
+                    .copied()
+                    .find(|c| !keys.iter().any(|k| k.colour.as_deref() == Some(*c)))
+                    .unwrap_or(SITE_QUICK_KEY_COLOURS[0]);
+                Some(picked.to_string())
+            }
+        };
+        let id = nanoid_21();
+        tx.execute(
+            "INSERT INTO site_quick_keys (
+                id, tenant_id, site_id, position, kind, product_id, unit_id,
+                label, colour, created_by, updated_by, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?11)",
+            params![
+                id,
+                tenant_id,
+                site_id,
+                next_pos,
+                input.kind,
+                input.product_id,
+                input.unit_id,
+                cleaned_label.flatten(),
+                next_colour,
+                user_id,
+                now,
+            ],
+        )?;
+    }
+
+    Ok(list_site_quick_keys(tx, tenant_id, site_id)?)
+}
+
+pub fn reorder_site_quick_keys_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    user_id: &str,
+    ids: &[String],
+) -> Result<Vec<SiteQuickKeyRow>, QuickKeyError> {
+    ensure_site_exists_any_status(tx, tenant_id, site_id)?;
+    let keys = load_stored_site_keys(tx, tenant_id, site_id)?;
+    let id_set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let same_set = ids.len() == keys.len()
+        && id_set.len() == ids.len()
+        && keys.iter().all(|k| id_set.contains(k.id.as_str()));
+    if !same_set {
+        return Err(QuickKeyError::BadRequest {
+            error_code: "QUICK_KEY_ORDER_INVALID",
+            message: "The new order must list every key of the site once".to_string(),
+            details: None,
+        });
+    }
+
+    let current_pos: std::collections::HashMap<&str, i64> =
+        keys.iter().map(|k| (k.id.as_str(), k.position)).collect();
+    let now = now_iso_utc();
+    for (idx, id) in ids.iter().enumerate() {
+        let pos = idx as i64;
+        if current_pos.get(id.as_str()) == Some(&pos) {
+            continue;
+        }
+        tx.execute(
+            "UPDATE site_quick_keys
+             SET position = ?1, updated_at = ?2, updated_by = ?3
+             WHERE id = ?4 AND tenant_id = ?5 AND site_id = ?6",
+            params![pos, now, user_id, id, tenant_id, site_id],
+        )?;
+    }
+    Ok(list_site_quick_keys(tx, tenant_id, site_id)?)
+}
+
+pub fn remove_site_quick_key_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    user_id: &str,
+    id: &str,
+) -> Result<Vec<SiteQuickKeyRow>, QuickKeyError> {
+    ensure_site_exists_any_status(tx, tenant_id, site_id)?;
+    let deleted_pos: Option<i64> = tx
+        .query_row(
+            "SELECT position FROM site_quick_keys
+             WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3 LIMIT 1",
+            params![id, tenant_id, site_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(deleted_pos) = deleted_pos else {
+        return Err(QuickKeyError::NotFound {
+            error_code: Some("QUICK_KEY_NOT_FOUND"),
+            message: "Quick key not found",
+        });
+    };
+    tx.execute(
+        "DELETE FROM site_quick_keys WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3",
+        params![id, tenant_id, site_id],
+    )?;
+    let now = now_iso_utc();
+    tx.execute(
+        "UPDATE site_quick_keys
+         SET position = position - 1, updated_at = ?1, updated_by = ?2
+         WHERE tenant_id = ?3 AND site_id = ?4 AND position > ?5",
+        params![now, user_id, tenant_id, site_id, deleted_pos],
+    )?;
+    Ok(list_site_quick_keys(tx, tenant_id, site_id)?)
+}
+
+pub fn import_local_quick_keys_tx(
+    tx: &rusqlite::Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    user_id: &str,
+    product_ids: &[String],
+) -> Result<Vec<SiteQuickKeyRow>, QuickKeyError> {
+    ensure_site_exists_any_status(tx, tenant_id, site_id)?;
+    if !load_stored_site_keys(tx, tenant_id, site_id)?.is_empty() {
+        return Ok(list_site_quick_keys(tx, tenant_id, site_id)?);
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut requested = Vec::new();
+    for pid in product_ids {
+        if seen.insert(pid.clone()) {
+            requested.push(pid.clone());
+        }
+    }
+    if requested.is_empty() {
+        return Ok(list_site_quick_keys(tx, tenant_id, site_id)?);
+    }
+
+    let ids_json = serde_json::to_string(&requested).unwrap_or_else(|_| "[]".to_string());
+    let mut stmt = tx.prepare(
+        "SELECT id, is_active, catalog_type FROM products
+         WHERE tenant_id = ?1 AND id IN (SELECT value FROM json_each(?2))",
+    )?;
+    let sellable: std::collections::HashSet<String> = stmt
+        .query_map(params![tenant_id, ids_json], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .filter_map(|row| row.ok())
+        .filter(|(_, is_active, ct)| *is_active != Some(0) && ct != "variant_parent")
+        .map(|(id, _, _)| id)
+        .collect();
+    drop(stmt);
+
+    let accepted: Vec<&String> = requested
+        .iter()
+        .filter(|id| sellable.contains(*id))
+        .take(MAX_SITE_QUICK_KEYS)
+        .collect();
+    let now = now_iso_utc();
+    for (pos, product_id) in accepted.into_iter().enumerate() {
+        let id = nanoid_21();
+        let colour = SITE_QUICK_KEY_COLOURS[pos % SITE_QUICK_KEY_COLOURS.len()];
+        tx.execute(
+            "INSERT INTO site_quick_keys (
+                id, tenant_id, site_id, position, kind, product_id, unit_id,
+                label, colour, created_by, updated_by, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, 'product', ?5, NULL, NULL, ?6, ?7, ?7, ?8, ?8)",
+            params![
+                id, tenant_id, site_id, pos as i64, product_id, colour, user_id, now
+            ],
+        )?;
+    }
+
+    Ok(list_site_quick_keys(tx, tenant_id, site_id)?)
+}
+
+// ============================================================================
+// Cash Close Settings mutation
+// ============================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCashCloseSettingsPatch {
+    pub blind_close: Option<bool>,
+    pub cash_rounding_step: Option<Option<i64>>,
+    pub allow_managers_profit_in_day_close: Option<bool>,
+    pub payment_fee_rates: Option<serde_json::Map<String, Value>>,
+}
+
+fn normalize_payment_fee_rates(
+    raw: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    for &method in FEE_METHODS {
+        if let Some(val) = raw.get(method).and_then(Value::as_f64)
+            && val.is_finite()
+        {
+            let rounded = crate::money::round_money(val);
+            if rounded > 0.0 && rounded <= 100.0 {
+                out.insert(method.to_string(), json!(rounded));
+            }
+        }
+    }
+    out
+}
+
+fn fee_rates_equal(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool {
+    FEE_METHODS.iter().all(|&m| {
+        let av = a.get(m).and_then(Value::as_f64).unwrap_or(0.0);
+        let bv = b.get(m).and_then(Value::as_f64).unwrap_or(0.0);
+        (av - bv).abs() < f64::EPSILON
+    })
+}
+
+pub fn update_cash_close_settings_tx(
+    tx: &rusqlite::Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    patch: &UpdateCashCloseSettingsPatch,
+) -> Result<CashCloseSettingsView, DbError> {
+    let raw_settings: Option<String> = tx
+        .query_row(
+            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let mut root: Value = raw_settings
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| json!({}));
+    if !root.is_object() {
+        root = json!({});
+    }
+    let cc = root.get("cashClose").and_then(Value::as_object);
+    let before = CashCloseSettingsView {
+        blind_close: cc
+            .and_then(|o| o.get("blindClose"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        cash_rounding_step: cc
+            .and_then(|o| o.get("cashRoundingStep"))
+            .and_then(Value::as_i64)
+            .filter(|&s| crate::money::is_valid_cash_rounding_step(s)),
+        allow_managers_profit_in_day_close: cc
+            .and_then(|o| o.get("allowManagersProfitInDayClose"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        payment_fee_rates: cc
+            .and_then(|o| o.get("paymentFeeRates"))
+            .and_then(Value::as_object)
+            .map(normalize_payment_fee_rates)
+            .unwrap_or_default(),
+    };
+
+    if patch.blind_close.is_none()
+        && patch.cash_rounding_step.is_none()
+        && patch.allow_managers_profit_in_day_close.is_none()
+        && patch.payment_fee_rates.is_none()
+    {
+        return Ok(before);
+    }
+
+    let next_rates = match &patch.payment_fee_rates {
+        None => before.payment_fee_rates.clone(),
+        Some(patch_map) => {
+            let mut merged = before.payment_fee_rates.clone();
+            for (k, v) in patch_map {
+                merged.insert(k.clone(), v.clone());
+            }
+            normalize_payment_fee_rates(&merged)
+        }
+    };
+
+    let after = CashCloseSettingsView {
+        blind_close: patch.blind_close.unwrap_or(before.blind_close),
+        cash_rounding_step: match patch.cash_rounding_step {
+            None => before.cash_rounding_step,
+            Some(opt) => opt.filter(|&s| crate::money::is_valid_cash_rounding_step(s)),
+        },
+        allow_managers_profit_in_day_close: patch
+            .allow_managers_profit_in_day_close
+            .unwrap_or(before.allow_managers_profit_in_day_close),
+        payment_fee_rates: next_rates,
+    };
+
+    let changed = before.blind_close != after.blind_close
+        || before.cash_rounding_step != after.cash_rounding_step
+        || before.allow_managers_profit_in_day_close != after.allow_managers_profit_in_day_close
+        || !fee_rates_equal(&before.payment_fee_rates, &after.payment_fee_rates);
+    if !changed {
+        return Ok(before);
+    }
+
+    let after_val = serde_json::to_value(&after).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = root.as_object_mut() {
+        obj.insert("cashClose".to_string(), after_val.clone());
+    }
+    let now = now_iso_utc();
+    tx.execute(
+        "UPDATE tenants SET settings = ?1, updated_at = ?2 WHERE id = ?3",
+        params![root.to_string(), now, tenant_id],
+    )?;
+
+    let before_val = serde_json::to_value(&before).unwrap_or_else(|_| json!({}));
+    write_audit_log_in_tx(
+        tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "cash_close.settings.update",
+            resource_type: "tenant",
+            resource_id: tenant_id,
+            before: Some(&before_val),
+            after: Some(&after_val),
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+
+    Ok(after)
+}

@@ -34,9 +34,18 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sequentials.upsert", ProcedureKind::Mutation),
     ("sequentials.delete", ProcedureKind::Mutation),
     ("modules.getEffective", ProcedureKind::Query),
+    ("modules.list", ProcedureKind::Query),
+    ("modules.setActive", ProcedureKind::Mutation),
+    ("modules.applyPreset", ProcedureKind::Mutation),
     ("tenantLocale.get", ProcedureKind::Query),
     ("tenantLocale.listCountries", ProcedureKind::Query),
     ("tenantLocale.listCurrencies", ProcedureKind::Query),
+    ("tenantLocale.update", ProcedureKind::Mutation),
+    ("users.list", ProcedureKind::Query),
+    ("users.create", ProcedureKind::Mutation),
+    ("users.update", ProcedureKind::Mutation),
+    ("users.resetPassword", ProcedureKind::Mutation),
+    ("users.setStaffPin", ProcedureKind::Mutation),
     ("cashSessions.getActive", ProcedureKind::Query),
     ("cashSessions.listRecent", ProcedureKind::Query),
     ("cashSessions.report", ProcedureKind::Query),
@@ -77,7 +86,12 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("quotations.updateStatus", ProcedureKind::Mutation),
     ("quotations.delete", ProcedureKind::Mutation),
     ("quickKeys.list", ProcedureKind::Query),
+    ("quickKeys.set", ProcedureKind::Mutation),
+    ("quickKeys.reorder", ProcedureKind::Mutation),
+    ("quickKeys.remove", ProcedureKind::Mutation),
+    ("quickKeys.importLocal", ProcedureKind::Mutation),
     ("cashCloseSettings.get", ProcedureKind::Query),
+    ("cashCloseSettings.update", ProcedureKind::Mutation),
     ("sales.list", ProcedureKind::Query),
     ("sales.getById", ProcedureKind::Query),
     ("sales.create", ProcedureKind::Mutation),
@@ -90,7 +104,12 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.getCurrent", ProcedureKind::Query),
     ("companies.getPricingSettings", ProcedureKind::Query),
     ("companies.acknowledgeSetup", ProcedureKind::Mutation),
+    ("companies.upsert", ProcedureKind::Mutation),
+    ("companies.setLogo", ProcedureKind::Mutation),
+    ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
+    ("companies.updateTelemetryOptIn", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
+    ("discountSettings.update", ProcedureKind::Mutation),
     ("providers.list", ProcedureKind::Query),
     ("providers.getById", ProcedureKind::Query),
     ("providers.search", ProcedureKind::Query),
@@ -452,9 +471,18 @@ async fn dispatch_rust_procedure(
         "sequentials.upsert" => procedures::sequentials::upsert(state, ctx, input).await,
         "sequentials.delete" => procedures::sequentials::delete(state, ctx, input).await,
         "modules.getEffective" => procedures::bootstrap::modules_get_effective(state, ctx).await,
+        "modules.list" => procedures::modules::list(state, ctx).await,
+        "modules.setActive" => procedures::modules::set_active(state, ctx, input).await,
+        "modules.applyPreset" => procedures::modules::apply_preset(state, ctx, input).await,
         "tenantLocale.get" => procedures::locale::get(state, ctx).await,
         "tenantLocale.listCountries" => procedures::locale::countries(state, ctx).await,
         "tenantLocale.listCurrencies" => procedures::locale::currencies(state, ctx).await,
+        "tenantLocale.update" => procedures::locale::update(state, ctx, input).await,
+        "users.list" => procedures::users::list(state, ctx, input).await,
+        "users.create" => procedures::users::create(state, ctx, input).await,
+        "users.update" => procedures::users::update(state, ctx, input).await,
+        "users.resetPassword" => procedures::users::reset_password(state, ctx, input).await,
+        "users.setStaffPin" => procedures::users::set_staff_pin(state, ctx, input).await,
         "cashSessions.getActive" => procedures::cash_sessions::get_active(state, ctx, input).await,
         "cashSessions.listRecent" => procedures::cash_sessions::list_recent(state, ctx).await,
         "cashSessions.report" => procedures::cash_sessions::report(state, ctx, input).await,
@@ -513,7 +541,16 @@ async fn dispatch_rust_procedure(
         "quotations.updateStatus" => procedures::quotations::update_status(state, ctx, input).await,
         "quotations.delete" => procedures::quotations::delete(state, ctx, input).await,
         "quickKeys.list" => procedures::catalog::quick_keys_list(state, ctx, input).await,
+        "quickKeys.set" => procedures::catalog::quick_keys_set(state, ctx, input).await,
+        "quickKeys.reorder" => procedures::catalog::quick_keys_reorder(state, ctx, input).await,
+        "quickKeys.remove" => procedures::catalog::quick_keys_remove(state, ctx, input).await,
+        "quickKeys.importLocal" => {
+            procedures::catalog::quick_keys_import_local(state, ctx, input).await
+        }
         "cashCloseSettings.get" => procedures::catalog::cash_close_settings_get(state, ctx).await,
+        "cashCloseSettings.update" => {
+            procedures::catalog::cash_close_settings_update(state, ctx, input).await
+        }
         "sales.list" => procedures::sales::list(state, ctx, input).await,
         "sales.getById" => procedures::sales::get_by_id(state, ctx, input).await,
         "sales.create" => procedures::sales::create(state, ctx, input).await,
@@ -532,7 +569,18 @@ async fn dispatch_rust_procedure(
         "companies.acknowledgeSetup" => {
             procedures::companies::companies_acknowledge_setup(state, ctx).await
         }
+        "companies.upsert" => procedures::companies::companies_upsert(state, ctx, input).await,
+        "companies.setLogo" => procedures::companies::companies_set_logo(state, ctx, input).await,
+        "companies.updatePriceIncludesTax" => {
+            procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
+        }
+        "companies.updateTelemetryOptIn" => {
+            procedures::companies::companies_update_telemetry_opt_in(state, ctx, input).await
+        }
         "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
+        "discountSettings.update" => {
+            procedures::companies::discount_settings_update(state, ctx, input).await
+        }
         "providers.list" => procedures::providers::providers_list(state, ctx, input).await,
         "providers.getById" => procedures::providers::providers_get_by_id(state, ctx, input).await,
         "providers.search" => procedures::providers::providers_search(state, ctx, input).await,

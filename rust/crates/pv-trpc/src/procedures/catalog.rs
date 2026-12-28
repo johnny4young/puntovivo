@@ -2,9 +2,12 @@
 //! `products.topSelling`, `quickKeys.list`, and `cashCloseSettings.get`.
 
 use pv_db::catalog::{
-    CategoryWriteError, ListCategoriesInput, create_category_tx, delete_category_tx,
-    get_cash_close_settings, get_category_by_id, list_categories, list_categories_tree,
-    list_site_quick_keys, product_category_counts, top_selling_products, update_category_tx,
+    CategoryWriteError, ListCategoriesInput, MAX_SITE_QUICK_KEYS, QuickKeyError,
+    SITE_QUICK_KEY_COLOURS, SetQuickKeyInput, UpdateCashCloseSettingsPatch, create_category_tx,
+    delete_category_tx, get_cash_close_settings, get_category_by_id, import_local_quick_keys_tx,
+    list_categories, list_categories_tree, list_site_quick_keys, product_category_counts,
+    remove_site_quick_key_tx, reorder_site_quick_keys_tx, set_site_quick_key_tx,
+    top_selling_products, update_cash_close_settings_tx, update_category_tx,
 };
 use pv_db::ensure_tenant_site;
 use serde::Deserialize;
@@ -663,6 +666,518 @@ pub async fn cash_close_settings_get(state: &AppState, ctx: &RequestContext) -> 
     })
     .await;
 
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// Site Quick Keys mutations (`quickKeys.{set,reorder,remove,importLocal}`)
+// ============================================================================
+
+fn map_quick_key_err(err: QuickKeyError) -> TrpcError {
+    match err {
+        QuickKeyError::NotFound {
+            error_code,
+            message,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            e
+        }
+        QuickKeyError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        QuickKeyError::Conflict {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
+        QuickKeyError::Db(e) => TrpcError::from(e),
+    }
+}
+
+fn default_quick_key_kind() -> String {
+    "product".to_string()
+}
+
+fn deserialize_tri_opt_i64<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSetQuickKeyInput {
+    site_id: String,
+    id: Option<String>,
+    #[serde(default = "default_quick_key_kind")]
+    kind: String,
+    product_id: String,
+    unit_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_tri_option")]
+    label: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_tri_option")]
+    colour: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReorderQuickKeysInput {
+    site_id: String,
+    ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawRemoveQuickKeyInput {
+    site_id: String,
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawImportLocalQuickKeysInput {
+    site_id: String,
+    product_ids: Vec<String>,
+}
+
+fn is_valid_id(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= 64
+}
+
+pub async fn quick_keys_set(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawSetQuickKeyInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid quickKeys.set input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+    if !is_valid_id(&parsed.site_id) || !is_valid_id(&parsed.product_id) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid siteId or productId",
+        )));
+    }
+    if let Some(ref id) = parsed.id
+        && !is_valid_id(id)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(TrpcCode::BadRequest, "Invalid id")));
+    }
+    if let Some(ref uid) = parsed.unit_id
+        && !is_valid_id(uid)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid unitId",
+        )));
+    }
+    if !matches!(parsed.kind.as_str(), "product" | "open_value") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid kind",
+        )));
+    }
+    if let Some(Some(ref lbl)) = parsed.label
+        && lbl.trim().chars().count() > 40
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Label must be 40 characters or fewer",
+        )));
+    }
+    if let Some(Some(ref col)) = parsed.colour
+        && !SITE_QUICK_KEY_COLOURS.contains(&col.as_str())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid colour",
+        )));
+    }
+
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "quickKeys.set", Some(&parsed.site_id)) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let input = SetQuickKeyInput {
+        id: parsed.id,
+        kind: parsed.kind,
+        product_id: parsed.product_id,
+        unit_id: parsed.unit_id,
+        label: parsed.label,
+        colour: parsed.colour,
+    };
+    let site_id = parsed.site_id;
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let rows = db
+            .with_immediate_tx(|tx| {
+                set_site_quick_key_tx(tx, &tenant_id, &site_id, &user.id, &input)
+            })
+            .map_err(map_quick_key_err)?;
+        let val = serde_json::to_value(rows)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn quick_keys_reorder(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawReorderQuickKeysInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid quickKeys.reorder input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+    if !is_valid_id(&parsed.site_id)
+        || parsed.ids.len() > MAX_SITE_QUICK_KEYS
+        || parsed.ids.iter().any(|id| !is_valid_id(id))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid reorder payload",
+        )));
+    }
+
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "quickKeys.reorder", Some(&parsed.site_id)) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let site_id = parsed.site_id;
+    let ids = parsed.ids;
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let rows = db
+            .with_immediate_tx(|tx| {
+                reorder_site_quick_keys_tx(tx, &tenant_id, &site_id, &user.id, &ids)
+            })
+            .map_err(map_quick_key_err)?;
+        let val = serde_json::to_value(rows)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn quick_keys_remove(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawRemoveQuickKeyInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid quickKeys.remove input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+    if !is_valid_id(&parsed.site_id) || !is_valid_id(&parsed.id) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid siteId or id",
+        )));
+    }
+
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "quickKeys.remove", Some(&parsed.site_id)) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let site_id = parsed.site_id;
+    let id = parsed.id;
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let rows = db
+            .with_immediate_tx(|tx| {
+                remove_site_quick_key_tx(tx, &tenant_id, &site_id, &user.id, &id)
+            })
+            .map_err(map_quick_key_err)?;
+        let val = serde_json::to_value(rows)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn quick_keys_import_local(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawImportLocalQuickKeysInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid quickKeys.importLocal input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+    if !is_valid_id(&parsed.site_id)
+        || parsed.product_ids.len() > MAX_SITE_QUICK_KEYS * 4
+        || parsed.product_ids.iter().any(|id| !is_valid_id(id))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid importLocal payload",
+        )));
+    }
+
+    let (user, tenant_id) = match require_tenant(
+        &state.db,
+        ctx,
+        "quickKeys.importLocal",
+        Some(&parsed.site_id),
+    ) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+
+    let site_id = parsed.site_id;
+    let product_ids = parsed.product_ids;
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let rows = db
+            .with_immediate_tx(|tx| {
+                import_local_quick_keys_tx(tx, &tenant_id, &site_id, &user.id, &product_ids)
+            })
+            .map_err(map_quick_key_err)?;
+        let val = serde_json::to_value(rows)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// Cash Close Settings mutation (`cashCloseSettings.update`)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawUpdateCashCloseSettingsInput {
+    blind_close: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_tri_opt_i64")]
+    cash_rounding_step: Option<Option<i64>>,
+    allow_managers_profit_in_day_close: Option<bool>,
+    payment_fee_rates: Option<serde_json::Map<String, Value>>,
+}
+
+const ALLOWED_FEE_KEYS: &[&str] = &[
+    "cash",
+    "card",
+    "transfer",
+    "credit",
+    "loyalty",
+    "store_credit",
+    "other",
+];
+
+pub async fn cash_close_settings_update(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawUpdateCashCloseSettingsInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid cashCloseSettings.update input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+    if let Some(Some(step)) = parsed.cash_rounding_step
+        && !pv_db::money::is_valid_cash_rounding_step(step)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Unsupported cash rounding step",
+        )
+        .with_zod_field_error("cashRoundingStep", "Unsupported cash rounding step")));
+    }
+    if let Some(ref rates) = parsed.payment_fee_rates {
+        for (k, v) in rates {
+            if !ALLOWED_FEE_KEYS.contains(&k.as_str()) {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Unknown payment fee method: {k}"),
+                )));
+            }
+            let Some(num) = v.as_f64() else {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Commission rate must be a number",
+                )));
+            };
+            if !num.is_finite()
+                || !(0.0..=100.0).contains(&num)
+                || (pv_db::money::round_money(num) - num).abs() > f64::EPSILON
+            {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Commission rate supports up to 2 decimal places",
+                )));
+            }
+        }
+    }
+
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "cashCloseSettings.update", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
+        )));
+    }
+
+    let patch = UpdateCashCloseSettingsPatch {
+        blind_close: parsed.blind_close,
+        cash_rounding_step: parsed.cash_rounding_step,
+        allow_managers_profit_in_day_close: parsed.allow_managers_profit_in_day_close,
+        payment_fee_rates: parsed.payment_fee_rates,
+    };
+    let anchor = state.audit_anchor.clone();
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_immediate_tx(|tx| {
+            update_cash_close_settings_tx(tx, anchor.as_ref(), &tenant_id, &user.id, &patch)
+        })?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
     match res {
         Ok(inner) => ProcedureOutcome::Handled(inner),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
