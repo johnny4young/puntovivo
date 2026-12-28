@@ -119,6 +119,83 @@ pub(crate) fn normalize_js_json(value: &Value) -> Value {
     }
 }
 
+fn parse_js_array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
+        return None;
+    }
+    let idx: u32 = key.parse().ok()?;
+    if idx == u32::MAX { None } else { Some(idx) }
+}
+
+fn push_js_number(n: &serde_json::Number, buf: &mut String) {
+    if let Some(f) = n.as_f64()
+        && f.is_finite()
+        && f.fract() == 0.0
+        && f.abs() <= 9_007_199_254_740_991.0
+    {
+        buf.push_str(&(f as i64).to_string());
+        return;
+    }
+    buf.push_str(&n.to_string());
+}
+
+/// Serializes a `serde_json::Value` matching JS `JSON.stringify(JSON.parse(...))`:
+/// array-index keys (`0..2^32-2`) emitted first in ascending numeric order,
+/// followed by non-index keys, with integer-valued floats normalized (`100.0` -> `100`).
+pub(crate) fn serialize_js_canonical_json(value: &Value, buf: &mut String) {
+    match value {
+        Value::Null => buf.push_str("null"),
+        Value::Bool(b) => buf.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => push_js_number(n, buf),
+        Value::String(s) => {
+            buf.push_str(&serde_json::to_string(s).expect("string json"));
+        }
+        Value::Array(arr) => {
+            buf.push('[');
+            for (i, v) in arr.iter().enumerate() {
+                if i > 0 {
+                    buf.push(',');
+                }
+                serialize_js_canonical_json(v, buf);
+            }
+            buf.push(']');
+        }
+        Value::Object(map) => {
+            let mut int_keys: Vec<(u32, &String, &Value)> = Vec::new();
+            let mut str_keys: Vec<(&String, &Value)> = Vec::new();
+            for (k, v) in map {
+                if let Some(idx) = parse_js_array_index(k) {
+                    int_keys.push((idx, k, v));
+                } else {
+                    str_keys.push((k, v));
+                }
+            }
+            int_keys.sort_by_key(|(idx, _, _)| *idx);
+            buf.push('{');
+            let mut first = true;
+            for (_, k, v) in int_keys {
+                if !first {
+                    buf.push(',');
+                }
+                first = false;
+                buf.push_str(&serde_json::to_string(k).expect("key json"));
+                buf.push(':');
+                serialize_js_canonical_json(v, buf);
+            }
+            for (k, v) in str_keys {
+                if !first {
+                    buf.push(',');
+                }
+                first = false;
+                buf.push_str(&serde_json::to_string(k).expect("key json"));
+                buf.push(':');
+                serialize_js_canonical_json(v, buf);
+            }
+            buf.push('}');
+        }
+    }
+}
+
 /// Exact match of `canonicalAuditPayload` in `services/audit-logs.ts`.
 #[allow(clippy::too_many_arguments)]
 pub fn canonical_audit_payload(
@@ -134,7 +211,7 @@ pub fn canonical_audit_payload(
     operation_id: Option<&str>,
     created_at: &str,
 ) -> String {
-    serde_json::to_string(&json!([
+    let tuple = json!([
         id,
         tenant_id,
         actor_id,
@@ -146,8 +223,10 @@ pub fn canonical_audit_payload(
         metadata.map(normalize_js_json).unwrap_or(Value::Null),
         operation_id,
         created_at,
-    ]))
-    .expect("canonical audit JSON serializes")
+    ]);
+    let mut out = String::with_capacity(256);
+    serialize_js_canonical_json(&tuple, &mut out);
+    out
 }
 
 #[derive(Debug)]
@@ -511,27 +590,9 @@ struct RawAuditChainRow {
 }
 
 fn minify_valid_json(raw: &str) -> Result<String, ()> {
-    serde_json::from_str::<Value>(raw).map_err(|_| ())?;
+    let parsed: Value = serde_json::from_str(raw).map_err(|_| ())?;
     let mut out = String::with_capacity(raw.len());
-    let mut in_string = false;
-    let mut escaped = false;
-    for ch in raw.chars() {
-        if in_string {
-            out.push(ch);
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-        } else if ch == '"' {
-            in_string = true;
-            out.push(ch);
-        } else if !ch.is_whitespace() {
-            out.push(ch);
-        }
-    }
+    serialize_js_canonical_json(&parsed, &mut out);
     Ok(out)
 }
 
@@ -608,42 +669,49 @@ fn read_audit_snapshot(
     conn: &Connection,
     tenant_id: &str,
 ) -> Result<(Option<AuditSnapshotHead>, AuditChainStats), DbError> {
-    let head = conn
-        .query_row(
-            "SELECT head_hash, head_mac, anchor_counter, version, adopted_at
-             FROM audit_chain_heads
-             WHERE tenant_id = ?1
-             LIMIT 1",
-            params![tenant_id],
+    // Acquire a single SQLite WAL read snapshot across both queries so concurrent
+    // audit writes cannot produce a torn (head, stats) pair.
+    conn.execute_batch("SAVEPOINT pv_audit_snapshot;")?;
+    let res = (|| -> Result<(Option<AuditSnapshotHead>, AuditChainStats), DbError> {
+        let head = conn
+            .query_row(
+                "SELECT head_hash, head_mac, anchor_counter, version, adopted_at
+                 FROM audit_chain_heads
+                 WHERE tenant_id = ?1
+                 LIMIT 1",
+                params![tenant_id],
+                |r| {
+                    Ok(AuditSnapshotHead {
+                        head_hash: r.get(0)?,
+                        head_mac: r.get(1)?,
+                        anchor_counter: r.get(2)?,
+                        version: r.get(3)?,
+                        adopted_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        let adopted_at = head.as_ref().map(|h| h.adopted_at.as_str());
+        let stats = conn.query_row(
+            "SELECT
+               COUNT(*),
+               COUNT(chain_hash),
+               COALESCE(SUM(CASE WHEN chain_hash IS NULL AND ?2 IS NOT NULL AND created_at >= ?2 THEN 1 ELSE 0 END), 0)
+             FROM audit_logs
+             WHERE tenant_id = ?1",
+            params![tenant_id, adopted_at],
             |r| {
-                Ok(AuditSnapshotHead {
-                    head_hash: r.get(0)?,
-                    head_mac: r.get(1)?,
-                    anchor_counter: r.get(2)?,
-                    version: r.get(3)?,
-                    adopted_at: r.get(4)?,
+                Ok(AuditChainStats {
+                    total_count: r.get(0)?,
+                    chained_count: r.get(1)?,
+                    unchained_after_adoption: r.get(2)?,
                 })
             },
-        )
-        .optional()?;
-    let adopted_at = head.as_ref().map(|h| h.adopted_at.as_str());
-    let stats = conn.query_row(
-        "SELECT
-           COUNT(*),
-           COUNT(chain_hash),
-           COALESCE(SUM(CASE WHEN chain_hash IS NULL AND ?2 IS NOT NULL AND created_at >= ?2 THEN 1 ELSE 0 END), 0)
-         FROM audit_logs
-         WHERE tenant_id = ?1",
-        params![tenant_id, adopted_at],
-        |r| {
-            Ok(AuditChainStats {
-                total_count: r.get(0)?,
-                chained_count: r.get(1)?,
-                unchained_after_adoption: r.get(2)?,
-            })
-        },
-    )?;
-    Ok((head, stats))
+        )?;
+        Ok((head, stats))
+    })();
+    let _ = conn.execute_batch("RELEASE SAVEPOINT pv_audit_snapshot;");
+    res
 }
 
 fn read_bounded_audit_page(
@@ -1337,5 +1405,16 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn js_canonical_json_matches_js_key_order_and_escapes() {
+        let mut out = String::new();
+        let val = json!({"b": 1, "10": "ten", "2": 2.0, "a": "A/B"});
+        serialize_js_canonical_json(&val, &mut out);
+        assert_eq!(out, r#"{"2":2,"10":"ten","a":"A/B","b":1}"#);
+
+        let minified = minify_valid_json(r#"{ "10": 1.0, "2": "\u0041\/B" }"#).unwrap();
+        assert_eq!(minified, r#"{"2":"A/B","10":1}"#);
     }
 }

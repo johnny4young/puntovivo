@@ -11,19 +11,23 @@
  * - `PUNTOVIVO_FASTIFY_DEV_WATCH` (`1` to run `dev` watch mode instead of `dev:once`)
  * - `DATABASE_URL`, `PUNTOVIVO_DB_KEY`, `JWT_SECRET` (generated if unset)
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { resolvePnpmInvocation } from './lib/pnpm-command.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
-const pnpmCommand = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 const isWindows = process.platform === 'win32';
+const pnpmEntry = process.env.npm_execpath?.trim() || (isWindows ? 'pnpm.cmd' : 'pnpm');
+const pnpmInvocation = resolvePnpmInvocation(pnpmEntry);
 
 const bindHost = process.env.PUNTOVIVO_BIND_HOST?.trim() || '127.0.0.1';
+const internalLoopbackHost = bindHost === '::1' || bindHost === '[::1]' ? '::1' : '127.0.0.1';
+const internalLoopbackUrlHost = internalLoopbackHost === '::1' ? '[::1]' : internalLoopbackHost;
 const frontDoorPort = Number.parseInt(process.env.PUNTOVIVO_BIND_PORT ?? '8090', 10);
 if (!Number.isInteger(frontDoorPort) || frontDoorPort < 1 || frontDoorPort > 65534) {
   console.error(`[rust-strangler] Invalid PUNTOVIVO_BIND_PORT: ${process.env.PUNTOVIVO_BIND_PORT}`);
@@ -64,8 +68,8 @@ const dbPath = path.resolve(
 const jwtSecret = process.env.JWT_SECRET?.trim() || randomBytes(32).toString('base64');
 const internalPublishToken =
   process.env.PUNTOVIVO_INTERNAL_PUBLISH_TOKEN?.trim() || randomBytes(24).toString('hex');
-const fastifyUpstreamUrl = `http://${bindHost}:${fastifyPort}`;
-const rustPublishUrl = `http://${bindHost}:${frontDoorPort}/api/internal/realtime/publish`;
+const fastifyUpstreamUrl = `http://${internalLoopbackUrlHost}:${fastifyPort}`;
+const rustPublishUrl = `http://${internalLoopbackUrlHost}:${frontDoorPort}/api/internal/realtime/publish`;
 const fastifyScript = process.env.PUNTOVIVO_FASTIFY_DEV_WATCH === '1' ? 'dev' : 'dev:once';
 
 const children = [];
@@ -80,7 +84,7 @@ async function stopChild(child) {
     return;
   }
   if (isWindows) {
-    child.kill('SIGTERM');
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
     return;
   }
   try {
@@ -135,7 +139,7 @@ const fastifyEnv = {
   ...process.env,
   DATABASE_URL: dbPath,
   JWT_SECRET: jwtSecret,
-  PUNTOVIVO_BIND_HOST: bindHost,
+  PUNTOVIVO_BIND_HOST: internalLoopbackHost,
   PUNTOVIVO_BIND_PORT: String(fastifyPort),
   PORT: String(fastifyPort),
   PUNTOVIVO_SSE_PUBLISH_URL: rustPublishUrl,
@@ -143,12 +147,17 @@ const fastifyEnv = {
 };
 
 log(`Starting upstream Fastify (${fastifyScript}) on ${fastifyUpstreamUrl}`);
-const fastifyChild = spawn(pnpmCommand, ['--filter', '@puntovivo/server', 'run', fastifyScript], {
-  cwd: repoRoot,
-  env: fastifyEnv,
-  stdio: 'inherit',
-  detached: !isWindows,
-});
+const fastifyChild = spawn(
+  pnpmInvocation.command,
+  [...pnpmInvocation.argsPrefix, '--filter', '@puntovivo/server', 'run', fastifyScript],
+  {
+    cwd: repoRoot,
+    env: fastifyEnv,
+    stdio: 'inherit',
+    detached: !isWindows,
+    shell: pnpmInvocation.shell,
+  }
+);
 children.push(fastifyChild);
 fastifyChild.on('exit', (code, signal) => {
   if (shuttingDown) return;
@@ -156,7 +165,12 @@ fastifyChild.on('exit', (code, signal) => {
   void shutdown(code ?? 1);
 });
 
-await waitForHealth(`${fastifyUpstreamUrl}/api/health`);
+try {
+  await waitForHealth(`${fastifyUpstreamUrl}/api/health`);
+} catch (error) {
+  console.error(`[rust-strangler] ${error instanceof Error ? error.message : String(error)}`);
+  await shutdown(1);
+}
 
 const rustEnv = {
   ...process.env,

@@ -14,12 +14,53 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use tracing_subscriber::EnvFilter;
-use wry::{PageLoadEvent, WebViewBuilder};
+use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
 #[derive(Debug)]
 enum UserEvent {
     PageLoaded(String),
     SmokeExit,
+}
+
+fn extract_http_origin(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix("http://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(format!("http://{authority}"))
+}
+
+fn is_loopback_http_origin(origin: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    if authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        match after_bracket.split_once(']') {
+            Some((ipv6, port_part))
+                if port_part.is_empty()
+                    || (port_part.starts_with(':')
+                        && port_part[1..].bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                ipv6
+            }
+            _ => return false,
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => h,
+            None => authority,
+            _ => return false,
+        }
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_url_within_origin(url: &str, allowed_origin: &str) -> bool {
+    extract_http_origin(url).is_some_and(|origin| origin == allowed_origin)
 }
 
 fn resolve_web_dist_dir() -> Option<PathBuf> {
@@ -145,10 +186,24 @@ fn main() {
         }
     };
 
-    let app_url = std::env::var("PUNTOVIVO_DESKTOP_URL")
+    let default_origin = format!("http://{addr}");
+    let app_url = match std::env::var("PUNTOVIVO_DESKTOP_URL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("http://{addr}/"));
+    {
+        Some(custom) => {
+            if extract_http_origin(&custom).is_some_and(|o| is_loopback_http_origin(&o)) {
+                custom
+            } else {
+                eprintln!(
+                    "pv-desktop refused non-loopback PUNTOVIVO_DESKTOP_URL; only http:// loopback origins are allowed"
+                );
+                std::process::exit(1);
+            }
+        }
+        None => format!("{default_origin}/"),
+    };
+    let allowed_origin = extract_http_origin(&app_url).unwrap_or_else(|| default_origin.clone());
 
     tracing::info!(
         pid = std::process::id(),
@@ -167,9 +222,21 @@ fn main() {
         .build(&event_loop)
         .expect("build native window");
 
+    let nav_origin = allowed_origin.clone();
     let _webview = WebViewBuilder::new()
         .with_url(&app_url)
         .with_devtools(cfg!(debug_assertions))
+        .with_navigation_handler(move |url| {
+            let allowed = is_url_within_origin(&url, &nav_origin);
+            if !allowed {
+                tracing::warn!(url = %url, "pv-desktop blocked external navigation");
+            }
+            allowed
+        })
+        .with_new_window_req_handler(|url, _features| {
+            tracing::warn!(url = %url, "pv-desktop blocked popup/new-window request");
+            NewWindowResponse::Deny
+        })
         .with_on_page_load_handler(move |event, url| {
             if matches!(event, PageLoadEvent::Finished) {
                 let _ = proxy_for_load.send_event(UserEvent::PageLoaded(url));
@@ -204,4 +271,32 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_loopback_origins_and_blocks_external_navigation() {
+        assert!(is_loopback_http_origin("http://127.0.0.1:8090"));
+        assert!(is_loopback_http_origin("http://localhost:3000"));
+        assert!(is_loopback_http_origin("http://[::1]:8090"));
+        assert!(!is_loopback_http_origin("https://evil.example"));
+        assert!(!is_loopback_http_origin("file:///etc/passwd"));
+        assert!(!is_loopback_http_origin("http://127.0.0.1@evil.example"));
+
+        assert!(is_url_within_origin(
+            "http://127.0.0.1:8090/sales",
+            "http://127.0.0.1:8090"
+        ));
+        assert!(!is_url_within_origin(
+            "http://127.0.0.1:9999/sales",
+            "http://127.0.0.1:8090"
+        ));
+        assert!(!is_url_within_origin(
+            "https://example.com/",
+            "http://127.0.0.1:8090"
+        ));
+    }
 }

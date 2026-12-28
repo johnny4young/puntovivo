@@ -4,10 +4,10 @@
 use chrono::DateTime;
 use pv_db::DbPool;
 use pv_db::idempotency::{
-    CommandActorIdentity, IdempotencyLookup, IdempotencyReservation, complete_idempotency_key,
-    fail_idempotency_key, hash_command_request, mark_operation_completed, record_operation_effect,
-    record_operation_error, record_operation_start, reserve_idempotency_key,
-    validate_and_claim_device,
+    CommandActorIdentity, DeviceClaimStatus, IdempotencyLookup, IdempotencyReservation,
+    complete_idempotency_key, fail_idempotency_key, hash_command_request, mark_operation_completed,
+    record_operation_effect, record_operation_error, record_operation_start,
+    refine_idempotency_result_ref, reserve_idempotency_key, validate_and_claim_device,
 };
 use pv_db::now_epoch_ms;
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub struct CommandEnvelope {
 #[derive(Debug, Clone)]
 pub struct ActiveCommand {
     pub device_id: String,
+    pub device_identity_version: i64,
     pub envelope: CommandEnvelope,
     pub operation_event_id: String,
     pub reservation_id: String,
@@ -112,16 +113,29 @@ pub fn begin_critical_command(
     let envelope = parse_command_envelope(ctx.command_envelope_header.as_deref())?;
 
     db.with_conn(|conn| -> Result<CriticalCommandGate, TrpcError> {
-        let Some(device_identity_version) =
-            validate_and_claim_device(conn, tenant_id, device_id, &user.id)?
-        else {
-            return Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Device is missing, inactive, or belongs to another tenant",
-            )
-            .with_error_code("DEVICE_NOT_REGISTERED")
-            .with_details(json!({ "deviceId": device_id })));
-        };
+        let device_identity_version =
+            match validate_and_claim_device(conn, tenant_id, device_id, &user.id)? {
+                DeviceClaimStatus::Active { identity_version } => identity_version,
+                DeviceClaimStatus::DifferentUser { active_user_id, .. } => {
+                    return Err(TrpcError::new(
+                    TrpcCode::Unauthorized,
+                    "Another staff member is active on this device. Switch user or sign in again.",
+                )
+                .with_error_code("AUTH_IDENTITY_CHANGED")
+                .with_details(json!({
+                    "deviceId": device_id,
+                    "activeUserId": active_user_id,
+                })));
+                }
+                DeviceClaimStatus::NotRegistered => {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Device is missing, inactive, or belongs to another tenant",
+                    )
+                    .with_error_code("DEVICE_NOT_REGISTERED")
+                    .with_details(json!({ "deviceId": device_id })));
+                }
+            };
 
         let request_hash = hash_command_request(
             raw_input,
@@ -181,6 +195,7 @@ pub fn begin_critical_command(
                 )?;
                 Ok(CriticalCommandGate::Proceed(ActiveCommand {
                     device_id: device_id.clone(),
+                    device_identity_version,
                     envelope,
                     operation_event_id,
                     reservation_id,
@@ -206,13 +221,22 @@ pub fn finish_critical_command_ok(
             idempotency_key: &cmd.envelope.idempotency_key,
             operation_kind,
         };
-        let _ = complete_idempotency_key(
+        let completed = complete_idempotency_key(
             conn,
             &lookup,
             &cmd.reservation_id,
             &cmd.request_hash,
             result_value,
-        );
+        )?;
+        if !completed {
+            let _ = refine_idempotency_result_ref(
+                conn,
+                &lookup,
+                &cmd.reservation_id,
+                &cmd.request_hash,
+                result_value,
+            );
+        }
         for ef in effects {
             let _ = record_operation_effect(
                 conn,

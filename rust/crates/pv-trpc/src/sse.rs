@@ -93,6 +93,9 @@ struct HubInner {
     replay_by_tenant: HashMap<String, VecDeque<BufferedSseEvent>>,
 }
 
+const MAX_SSE_CLIENTS_PER_TENANT: usize = 64;
+const MAX_SSE_CLIENTS_GLOBAL: usize = 512;
+
 #[derive(Clone, Default)]
 pub struct SseHub {
     inner: Arc<Mutex<HubInner>>,
@@ -104,7 +107,7 @@ impl SseHub {
     }
 
     pub fn client_count(&self, tenant_id: &str) -> usize {
-        let guard = self.inner.lock().expect("sse hub lock");
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .clients
             .values()
@@ -118,10 +121,21 @@ impl SseHub {
         tenant_id: String,
         paired_site_id: Option<String>,
         collections: Vec<String>,
-    ) -> (mpsc::UnboundedReceiver<Bytes>, Arc<AtomicUsize>) {
+    ) -> Option<(mpsc::UnboundedReceiver<Bytes>, Arc<AtomicUsize>)> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.clients.len() >= MAX_SSE_CLIENTS_GLOBAL {
+            return None;
+        }
+        let tenant_clients = guard
+            .clients
+            .values()
+            .filter(|c| c.tenant_id == tenant_id)
+            .count();
+        if tenant_clients >= MAX_SSE_CLIENTS_PER_TENANT {
+            return None;
+        }
         let (tx, rx) = mpsc::unbounded_channel();
         let pending_bytes = Arc::new(AtomicUsize::new(0));
-        let mut guard = self.inner.lock().expect("sse hub lock");
         guard.clients.insert(
             client_id,
             ClientEntry {
@@ -132,20 +146,19 @@ impl SseHub {
                 pending_bytes: Arc::clone(&pending_bytes),
             },
         );
-        (rx, pending_bytes)
+        Some((rx, pending_bytes))
     }
 
     pub fn remove_client(&self, client_id: &str) {
-        if let Ok(mut guard) = self.inner.lock() {
-            guard.clients.remove(client_id);
-        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clients.remove(client_id);
     }
 
     /// Sends one formatted SSE frame to a specific client, enforcing the
     /// 256 KiB per-client backpressure cap.
     pub fn send_to(&self, client_id: &str, event: &str, data: &Value, id: Option<&str>) -> bool {
         let frame = format_sse_message(id, event, data);
-        let mut guard = self.inner.lock().expect("sse hub lock");
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(entry) = guard.clients.get(client_id) else {
             return false;
         };
@@ -166,7 +179,7 @@ impl SseHub {
         site_id: Option<&str>,
     ) -> usize {
         let collection = event_name.split('.').next().unwrap_or(event_name);
-        let mut guard = self.inner.lock().expect("sse hub lock");
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
 
         let next_id = {
             let counter = guard
@@ -225,7 +238,7 @@ impl SseHub {
         };
         let parsed_cursor = parse_event_id(raw_cursor);
 
-        let mut guard = self.inner.lock().expect("sse hub lock");
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(entry) = guard.clients.get(client_id) else {
             return;
         };
@@ -558,12 +571,18 @@ pub async fn subscribe(
     };
 
     let client_id = generate_client_id();
-    let (rx, pending_bytes) = state.sse.add_client(
+    let Some((rx, pending_bytes)) = state.sse.add_client(
         client_id.clone(),
         identity.tenant_id.clone(),
         identity.paired_site_id.clone(),
         granted.clone(),
-    );
+    ) else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "Too many active realtime subscriptions" })),
+        )
+            .into_response();
+    };
 
     state.sse.send_to(
         &client_id,
@@ -715,9 +734,10 @@ pub async fn internal_publish(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    if let Some(ConnectInfo(addr)) = extensions.get::<ConnectInfo<SocketAddr>>()
-        && !addr.ip().is_loopback()
-    {
+    let is_loopback = extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback());
+    if !is_loopback {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Loopback access required" })),
@@ -775,7 +795,9 @@ mod tests {
     #[test]
     fn enforces_replay_ring_and_gap_reasons() {
         let hub = SseHub::new();
-        let (mut rx, _) = hub.add_client("c1".into(), "t1".into(), None, vec!["sales".into()]);
+        let (mut rx, _) = hub
+            .add_client("c1".into(), "t1".into(), None, vec!["sales".into()])
+            .unwrap();
         assert_eq!(
             hub.broadcast("sales.completed", &json!({"n": 1}), "t1", None),
             1
@@ -788,14 +810,18 @@ mod tests {
         let _ = rx.try_recv().unwrap();
 
         // Reconnect with cursor=1 replays only event #2.
-        let (mut rx2, _) = hub.add_client("c2".into(), "t1".into(), None, vec!["sales".into()]);
+        let (mut rx2, _) = hub
+            .add_client("c2".into(), "t1".into(), None, vec!["sales".into()])
+            .unwrap();
         hub.replay_to("c2", Some("1"));
         let replayed = String::from_utf8(rx2.try_recv().unwrap().to_vec()).unwrap();
         assert!(replayed.contains("id: 2\n"));
         assert!(rx2.try_recv().is_err());
 
         // Cursor ahead triggers realtime.replay_gap.
-        let (mut rx3, _) = hub.add_client("c3".into(), "t1".into(), None, vec!["sales".into()]);
+        let (mut rx3, _) = hub
+            .add_client("c3".into(), "t1".into(), None, vec!["sales".into()])
+            .unwrap();
         hub.replay_to("c3", Some("99"));
         let gap = String::from_utf8(rx3.try_recv().unwrap().to_vec()).unwrap();
         assert!(gap.contains("event: realtime.replay_gap\n"));

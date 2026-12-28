@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use chrono::DateTime;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,16 @@ pub fn canonicalize_json(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => {
+            if let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f.fract() == 0.0
+                && f.abs() <= 9_007_199_254_740_991.0
+            {
+                return (f as i64).to_string();
+            }
+            n.to_string()
+        }
         Value::String(s) => serde_json::to_string(s).expect("string json"),
         Value::Array(arr) => {
             let parts: Vec<String> = arr.iter().map(canonicalize_json).collect();
@@ -82,6 +91,16 @@ pub struct IdempotencyLookup<'a> {
     pub device_id: &'a str,
     pub idempotency_key: &'a str,
     pub operation_kind: &'a str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TxIdempotencyGuard<'a> {
+    pub device_id: &'a str,
+    pub device_identity_version: i64,
+    pub idempotency_key: &'a str,
+    pub operation_kind: &'a str,
+    pub reservation_id: &'a str,
+    pub request_hash: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -176,7 +195,7 @@ pub fn reserve_idempotency_key(
                     status: existing.status,
                 });
             }
-            if existing.status == "completed" {
+            if existing.status == "succeeded" {
                 let cached = existing
                     .result_ref
                     .as_deref()
@@ -237,14 +256,14 @@ pub fn complete_idempotency_key(
     reservation_id: &str,
     request_hash: &str,
     result_ref: &Value,
-) -> Result<(), DbError> {
+) -> Result<bool, DbError> {
     let now_ms = now_epoch_ms();
     let now_iso = epoch_ms_to_iso_utc(now_ms);
     let expires_at = epoch_ms_to_iso_utc(now_ms + IDEMPOTENCY_DEFAULT_TTL_MS);
     let serialized = serde_json::to_string(result_ref).unwrap_or_else(|_| "null".to_string());
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE idempotency_keys
-         SET status = 'completed',
+         SET status = 'succeeded',
              result_ref = ?1,
              completed_at = ?2,
              expires_at = ?3
@@ -253,7 +272,8 @@ pub fn complete_idempotency_key(
            AND device_id = ?6
            AND idempotency_key = ?7
            AND operation_kind = ?8
-           AND request_hash = ?9",
+           AND request_hash = ?9
+           AND status = 'processing'",
         params![
             serialized,
             now_iso,
@@ -266,7 +286,88 @@ pub fn complete_idempotency_key(
             request_hash,
         ],
     )?;
+    Ok(changed == 1)
+}
+
+/// Completes a reserved idempotency key inside the caller's write transaction,
+/// failing closed if the lease was lost or replaced concurrently.
+pub fn complete_idempotency_key_in_tx(
+    tx: &Transaction<'_>,
+    lookup: &IdempotencyLookup<'_>,
+    reservation_id: &str,
+    request_hash: &str,
+    result_ref: &Value,
+) -> Result<bool, DbError> {
+    complete_idempotency_key(tx, lookup, reservation_id, request_hash, result_ref)
+}
+
+/// Refines `result_ref` on an already-succeeded idempotency row without touching status.
+pub fn refine_idempotency_result_ref(
+    conn: &Connection,
+    lookup: &IdempotencyLookup<'_>,
+    reservation_id: &str,
+    request_hash: &str,
+    result_ref: &Value,
+) -> Result<(), DbError> {
+    let serialized = serde_json::to_string(result_ref).unwrap_or_else(|_| "null".to_string());
+    conn.execute(
+        "UPDATE idempotency_keys
+         SET result_ref = ?1
+         WHERE id = ?2
+           AND tenant_id = ?3
+           AND device_id = ?4
+           AND idempotency_key = ?5
+           AND operation_kind = ?6
+           AND request_hash = ?7
+           AND status = 'succeeded'",
+        params![
+            serialized,
+            reservation_id,
+            lookup.tenant_id,
+            lookup.device_id,
+            lookup.idempotency_key,
+            lookup.operation_kind,
+            request_hash,
+        ],
+    )?;
     Ok(())
+}
+
+/// Re-asserts that the device is still active and owned by `user_id` at the same
+/// `identity_version` inside the write transaction before committing.
+pub fn assert_active_device_identity_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    device_id: &str,
+    user_id: &str,
+    expected_identity_version: i64,
+) -> Result<bool, DbError> {
+    let row: Option<(Option<String>, i64, i64)> = tx
+        .query_row(
+            "SELECT active_user_id, identity_version, is_active
+             FROM devices
+             WHERE id = ?1 AND tenant_id = ?2
+             LIMIT 1",
+            params![device_id, tenant_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(matches!(
+        row,
+        Some((Some(active), ver, 1)) if active == user_id && ver == expected_identity_version
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceClaimStatus {
+    Active {
+        identity_version: i64,
+    },
+    DifferentUser {
+        active_user_id: String,
+        identity_version: i64,
+    },
+    NotRegistered,
 }
 
 pub fn fail_idempotency_key(
@@ -300,13 +401,13 @@ pub fn fail_idempotency_key(
 }
 
 /// Validates active device registration for a critical command and claims
-/// `active_user_id` if unset, returning `identity_version`.
+/// `active_user_id` if unset, rejecting another cashier's active terminal ownership.
 pub fn validate_and_claim_device(
     conn: &Connection,
     tenant_id: &str,
     device_id: &str,
     user_id: &str,
-) -> Result<Option<i64>, DbError> {
+) -> Result<DeviceClaimStatus, DbError> {
     let row: Option<(Option<String>, i64)> = conn
         .query_row(
             "SELECT active_user_id, identity_version
@@ -318,23 +419,54 @@ pub fn validate_and_claim_device(
         )
         .optional()?;
     let Some((active_user_id, identity_version)) = row else {
-        return Ok(None);
+        return Ok(DeviceClaimStatus::NotRegistered);
     };
     let now_iso = now_iso_utc();
-    if active_user_id.is_none() {
-        let _ = conn.execute(
-            "UPDATE devices
-             SET active_user_id = ?1, last_seen_at = ?2, updated_at = ?2
-             WHERE id = ?3 AND tenant_id = ?4 AND active_user_id IS NULL",
-            params![user_id, now_iso, device_id, tenant_id],
-        );
-    } else {
-        let _ = conn.execute(
-            "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND tenant_id = ?3",
-            params![now_iso, device_id, tenant_id],
-        );
+    match active_user_id {
+        None => {
+            let claimed = conn.execute(
+                "UPDATE devices
+                 SET active_user_id = ?1, last_seen_at = ?2, updated_at = ?2
+                 WHERE id = ?3 AND tenant_id = ?4 AND is_active = 1 AND active_user_id IS NULL",
+                params![user_id, now_iso, device_id, tenant_id],
+            )?;
+            if claimed == 1 {
+                return Ok(DeviceClaimStatus::Active { identity_version });
+            }
+            // Concurrent claim raced ahead; re-read to determine current owner.
+            let reread: Option<(Option<String>, i64)> = conn
+                .query_row(
+                    "SELECT active_user_id, identity_version
+                     FROM devices
+                     WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
+                     LIMIT 1",
+                    params![device_id, tenant_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match reread {
+                Some((Some(owner), ver)) if owner == user_id => Ok(DeviceClaimStatus::Active {
+                    identity_version: ver,
+                }),
+                Some((Some(owner), ver)) => Ok(DeviceClaimStatus::DifferentUser {
+                    active_user_id: owner,
+                    identity_version: ver,
+                }),
+                _ => Ok(DeviceClaimStatus::NotRegistered),
+            }
+        }
+        Some(owner) if owner == user_id => {
+            let _ = conn.execute(
+                "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND tenant_id = ?3",
+                params![now_iso, device_id, tenant_id],
+            );
+            Ok(DeviceClaimStatus::Active { identity_version })
+        }
+        Some(owner) => Ok(DeviceClaimStatus::DifferentUser {
+            active_user_id: owner,
+            identity_version,
+        }),
     }
-    Ok(Some(identity_version))
 }
 
 pub fn record_operation_start(
@@ -486,5 +618,127 @@ mod tests {
         let b = json!({"a": [1, {"y": null, "z": true}], "b": 2});
         assert_eq!(canonicalize_json(&a), canonicalize_json(&b));
         assert_eq!(hash_canonical_input(&a), hash_canonical_input(&b));
+    }
+
+    #[test]
+    fn canonicalize_normalizes_whole_floats_like_js() {
+        let f: Value = serde_json::from_str(r#"{"total":100.0,"nested":[5.0,1.25]}"#).unwrap();
+        let i: Value = serde_json::from_str(r#"{"total":100,"nested":[5,1.25]}"#).unwrap();
+        assert_eq!(canonicalize_json(&f), r#"{"nested":[5,1.25],"total":100}"#);
+        assert_eq!(hash_canonical_input(&f), hash_canonical_input(&i));
+    }
+
+    #[test]
+    fn idempotency_uses_succeeded_status_and_replays_ts_rows() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE idempotency_keys (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                operation_kind TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                status TEXT NOT NULL,
+                result_ref TEXT,
+                locked_at TEXT NOT NULL,
+                completed_at TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+
+        let lookup = IdempotencyLookup {
+            tenant_id: "t1",
+            device_id: "d1",
+            idempotency_key: "key-12345678",
+            operation_kind: "sales.create",
+        };
+        let now_ms = now_epoch_ms();
+        let reserved = reserve_idempotency_key(&mut conn, &lookup, "hash1", now_ms).unwrap();
+        let reservation_id = match reserved {
+            IdempotencyReservation::Reserved { reservation_id, .. } => reservation_id,
+            other => panic!("expected Reserved, got {other:?}"),
+        };
+
+        let completed = complete_idempotency_key(
+            &conn,
+            &lookup,
+            &reservation_id,
+            "hash1",
+            &json!({"saleId": "s1"}),
+        )
+        .unwrap();
+        assert!(completed);
+
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM idempotency_keys WHERE id = ?1",
+                params![reservation_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "succeeded");
+
+        // Second complete call must return false because status is no longer 'processing'.
+        assert!(
+            !complete_idempotency_key(&conn, &lookup, &reservation_id, "hash1", &json!({}))
+                .unwrap()
+        );
+
+        // Replay must return Cached without deleting the succeeded row.
+        match reserve_idempotency_key(&mut conn, &lookup, "hash1", now_ms + 1000).unwrap() {
+            IdempotencyReservation::Cached { result_ref, .. } => {
+                assert_eq!(result_ref, json!({"saleId": "s1"}));
+            }
+            other => panic!("expected Cached, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_and_claim_device_rejects_different_active_user() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE devices (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                is_active INTEGER NOT NULL,
+                active_user_id TEXT,
+                identity_version INTEGER NOT NULL DEFAULT 1,
+                last_seen_at TEXT,
+                updated_at TEXT
+            );
+            INSERT INTO devices (id, tenant_id, is_active, active_user_id, identity_version)
+            VALUES ('d1', 't1', 1, 'u2', 3), ('d2', 't1', 1, NULL, 1);",
+        )
+        .unwrap();
+
+        assert_eq!(
+            validate_and_claim_device(&conn, "t1", "d1", "u1").unwrap(),
+            DeviceClaimStatus::DifferentUser {
+                active_user_id: "u2".to_string(),
+                identity_version: 3,
+            }
+        );
+        assert_eq!(
+            validate_and_claim_device(&conn, "t1", "d1", "u2").unwrap(),
+            DeviceClaimStatus::Active {
+                identity_version: 3
+            }
+        );
+        assert_eq!(
+            validate_and_claim_device(&conn, "t1", "d2", "u1").unwrap(),
+            DeviceClaimStatus::Active {
+                identity_version: 1
+            }
+        );
+        assert_eq!(
+            validate_and_claim_device(&conn, "t1", "d2", "u2").unwrap(),
+            DeviceClaimStatus::DifferentUser {
+                active_user_id: "u1".to_string(),
+                identity_version: 1,
+            }
+        );
     }
 }

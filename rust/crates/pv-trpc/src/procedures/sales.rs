@@ -2,7 +2,7 @@
 //! `sales.getById`, `sales.create`, and `sales.void` (retail POS fast paths).
 
 use pv_db::ensure_tenant_site;
-use pv_db::idempotency::update_operation_summary;
+use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::now_iso_utc;
 use pv_db::sales::{
     ListSalesInput, UpdateSaleError, UpdateSaleInput, find_sale_by_receipt, get_sales_summary,
@@ -523,6 +523,20 @@ fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
             "Inventory valuation changed concurrently; retry the sale",
         )
         .with_error_code("INVENTORY_VALUE_CHANGED"),
+        CreateSaleError::InvalidInput(msg) => TrpcError::new(TrpcCode::BadRequest, msg),
+        CreateSaleError::AuthIdentityChanged => TrpcError::new(
+            TrpcCode::Unauthorized,
+            "Another staff member is active on this device. Switch user or sign in again.",
+        )
+        .with_error_code("AUTH_IDENTITY_CHANGED"),
+        CreateSaleError::IdempotencyLeaseLost => TrpcError::new(
+            TrpcCode::Conflict,
+            "Command reservation expired or was superseded; retry the sale",
+        )
+        .with_error_code("COMMAND_IN_PROGRESS"),
+        CreateSaleError::FallbackRequired => {
+            TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
+        }
         CreateSaleError::Db(err) => TrpcError::from(err),
     }
 }
@@ -602,6 +616,14 @@ pub async fn create(
                 Err(err) => return (ProcedureOutcome::Handled(Err(err)), None),
             };
 
+            let idem_guard = TxIdempotencyGuard {
+                device_id: &cmd.device_id,
+                device_identity_version: cmd.device_identity_version,
+                idempotency_key: &cmd.envelope.idempotency_key,
+                operation_kind: "sales.create",
+                reservation_id: &cmd.reservation_id,
+                request_hash: &cmd.request_hash,
+            };
             let sale_res = db.with_conn(|conn| {
                 create_retail_sale_tx(
                     conn,
@@ -610,6 +632,7 @@ pub async fn create(
                     &user.id,
                     Some(&cmd.device_id),
                     Some(&cmd.envelope.operation_id),
+                    Some(&idem_guard),
                     &parsed,
                 )
             });
@@ -621,13 +644,7 @@ pub async fn create(
                         Ok(v) => v,
                         Err(e) => {
                             let err = TrpcError::new(TrpcCode::InternalServerError, e.to_string());
-                            finish_critical_command_err(
-                                &db,
-                                &tenant_id,
-                                "sales.create",
-                                &cmd,
-                                &err,
-                            );
+                            // Sale & idempotency already committed atomically; never flip key to failed.
                             return (ProcedureOutcome::Handled(Err(err)), None);
                         }
                     };
@@ -732,6 +749,14 @@ pub async fn create(
                         Some(broadcast),
                     )
                 }
+                Err(CreateSaleError::FallbackRequired) => {
+                    let fb_err = TrpcError::new(
+                        TrpcCode::Conflict,
+                        "Delegating to Fastify after concurrent setting change",
+                    );
+                    finish_critical_command_err(&db, &tenant_id, "sales.create", &cmd, &fb_err);
+                    (ProcedureOutcome::FallbackToFastify, None)
+                }
                 Err(err) => {
                     let trpc_err = map_create_sale_error(err);
                     finish_critical_command_err(&db, &tenant_id, "sales.create", &cmd, &trpc_err);
@@ -824,6 +849,24 @@ fn map_void_sale_error(err: VoidSaleError) -> TrpcError {
             "Inventory valuation changed concurrently; retry the void",
         )
         .with_error_code("INVENTORY_VALUE_CHANGED"),
+        VoidSaleError::ConcurrentModification => TrpcError::new(
+            TrpcCode::Conflict,
+            "Sale was modified concurrently; retry the void",
+        )
+        .with_error_code("SALE_VOID_CONCURRENT_MODIFICATION"),
+        VoidSaleError::AuthIdentityChanged => TrpcError::new(
+            TrpcCode::Unauthorized,
+            "Another staff member is active on this device. Switch user or sign in again.",
+        )
+        .with_error_code("AUTH_IDENTITY_CHANGED"),
+        VoidSaleError::IdempotencyLeaseLost => TrpcError::new(
+            TrpcCode::Conflict,
+            "Command reservation expired or was superseded; retry the void",
+        )
+        .with_error_code("COMMAND_IN_PROGRESS"),
+        VoidSaleError::FallbackRequired => {
+            TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
+        }
         VoidSaleError::Db(e) => TrpcError::from(e),
     }
 }
@@ -914,6 +957,14 @@ pub async fn void_sale(
                 Err(err) => return (ProcedureOutcome::Handled(Err(err)), None),
             };
 
+            let idem_guard = TxIdempotencyGuard {
+                device_id: &cmd.device_id,
+                device_identity_version: cmd.device_identity_version,
+                idempotency_key: &cmd.envelope.idempotency_key,
+                operation_kind: "sales.void",
+                reservation_id: &cmd.reservation_id,
+                request_hash: &cmd.request_hash,
+            };
             let void_res = db.with_conn(|conn| {
                 void_retail_sale_tx(
                     conn,
@@ -921,8 +972,10 @@ pub async fn void_sale(
                     &tenant_id,
                     &site_id,
                     &user.id,
+                    &user.role,
                     Some(&cmd.device_id),
                     Some(&cmd.envelope.operation_id),
+                    Some(&idem_guard),
                     &parsed,
                 )
             });
@@ -934,7 +987,7 @@ pub async fn void_sale(
                         Ok(v) => v,
                         Err(e) => {
                             let err = TrpcError::new(TrpcCode::InternalServerError, e.to_string());
-                            finish_critical_command_err(&db, &tenant_id, "sales.void", &cmd, &err);
+                            // Void & idempotency already committed atomically; never flip key to failed.
                             return (ProcedureOutcome::Handled(Err(err)), None);
                         }
                     };
@@ -1000,6 +1053,14 @@ pub async fn void_sale(
                         ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(response_val))),
                         Some(broadcast),
                     )
+                }
+                Err(VoidSaleError::FallbackRequired) => {
+                    let fb_err = TrpcError::new(
+                        TrpcCode::Conflict,
+                        "Delegating to Fastify after concurrent setting change",
+                    );
+                    finish_critical_command_err(&db, &tenant_id, "sales.void", &cmd, &fb_err);
+                    (ProcedureOutcome::FallbackToFastify, None)
                 }
                 Err(err) => {
                     let trpc_err = map_void_sale_error(err);

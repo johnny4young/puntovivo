@@ -282,7 +282,32 @@ pub fn is_transfer_aggregate_only(
             |r| r.get(0),
         )
         .optional()?;
-    Ok(has_lot_prov.is_none())
+    if has_lot_prov.is_some() {
+        return Ok(false);
+    }
+    let has_serial_table: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'product_serial_transfers' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_serial_table.is_some() {
+        let has_serial_prov: Option<i64> = conn
+            .query_row(
+                "SELECT 1
+                 FROM product_serial_transfers
+                 WHERE tenant_id = ?1 AND transfer_order_id = ?2
+                 LIMIT 1",
+                params![tenant_id, transfer_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if has_serial_prov.is_some() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub fn get_transfer_endpoint_site_id(
@@ -1407,6 +1432,13 @@ pub fn receive_aggregate_transfer_tx(
         .map(ToString::to_string);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !is_transfer_aggregate_only(&tx, args.tenant_id, args.transfer_id)? {
+        return Err(TransferError::Conflict {
+            error_code: Some("TRANSFER_PROVENANCE_CHANGED"),
+            message: "Transfer lot/serial provenance changed concurrently; retry".to_string(),
+            details: None,
+        });
+    }
     let transfer: Option<(String, String, String, Option<i64>)> = tx
         .query_row(
             "SELECT status, from_site_id, to_site_id, sync_version
@@ -1864,6 +1896,13 @@ pub fn void_aggregate_transfer_tx(
     check_tenant_business_timezone(conn, args.tenant_id)?;
     let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !is_transfer_aggregate_only(&tx, args.tenant_id, args.transfer_id)? {
+        return Err(TransferError::Conflict {
+            error_code: Some("TRANSFER_PROVENANCE_CHANGED"),
+            message: "Transfer lot/serial provenance changed concurrently; retry".to_string(),
+            details: None,
+        });
+    }
 
     struct Head {
         status: String,

@@ -162,9 +162,15 @@ pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
         )?
     };
 
-    // Apply SQLCipher raw key before any page-reading PRAGMA so wrong keys fail fast.
+    // Apply SQLCipher raw key before any page-reading PRAGMA so wrong keys fail fast,
+    // and set busy_timeout first so concurrent WAL locks never fail connection open.
     if !is_memory && let Some(key) = config.encryption_key.as_deref() {
         conn.pragma_update(None, "key", format!("x'{key}'"))?;
+    }
+
+    conn.execute_batch(&format!("PRAGMA busy_timeout = {busy_timeout_ms};"))?;
+
+    if !is_memory && config.encryption_key.is_some() {
         let _: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
     }
 
@@ -181,7 +187,6 @@ pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
     let mmap_size_bytes = config.mmap_size_bytes;
     conn.execute_batch(&format!(
         "PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = {busy_timeout_ms};
          PRAGMA cache_size = {cache_size_kb};
          PRAGMA temp_store = MEMORY;
          PRAGMA analysis_limit = 400;"
@@ -245,11 +250,18 @@ impl std::ops::DerefMut for PooledConnection {
 
 impl Drop for PooledConnection {
     fn drop(&mut self) {
-        if let Some(conn) = self.conn.take()
-            && let Ok(mut guard) = self.inner.state.lock()
-        {
-            guard.conns.push(conn);
-            self.inner.available.notify_one();
+        if let Some(conn) = self.conn.take() {
+            if !conn.is_autocommit() {
+                let _ = conn.execute_batch("ROLLBACK;");
+            }
+            if let Ok(mut guard) = self.inner.state.lock() {
+                if conn.is_autocommit() {
+                    guard.conns.push(conn);
+                } else {
+                    guard.created = guard.created.saturating_sub(1);
+                }
+                self.inner.available.notify_one();
+            }
         }
     }
 }

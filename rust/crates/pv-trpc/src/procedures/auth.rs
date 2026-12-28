@@ -1,6 +1,9 @@
 //! Auth Wave 1 procedures: `auth.login`, `auth.me`, `auth.refresh`,
 //! `auth.logout`, and `auth.switchableCashiers`.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use pv_db::auth::{
     RefreshRotationResult, bind_device_session, check_login_ip, check_login_username,
     create_refresh_family, find_active_device, find_tenant_by_id, find_user_by_email,
@@ -23,6 +26,40 @@ use crate::security::{
     format_clear_refresh_cookie, format_csrf_set_cookie, format_refresh_set_cookie,
     hash_password_blocking, needs_rehash, sign_jwt, verify_password_blocking,
 };
+
+const MAX_CONCURRENT_ARGON2_VERIFY: usize = 4;
+const REFRESH_RATE_LIMIT_MAX: u32 = 30;
+const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
+const REFRESH_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+
+fn argon2_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_ARGON2_VERIFY))
+}
+
+fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
+    static BUCKETS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
+    let mut map = BUCKETS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
+    if map.len() >= REFRESH_RATE_LIMIT_MAX_BUCKETS && !map.contains_key(ip) {
+        map.clear();
+    }
+    let entry = map
+        .entry(ip.to_string())
+        .or_insert((0, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS));
+    if entry.1 <= now_ms {
+        *entry = (1, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS);
+        return None;
+    }
+    if entry.0 >= REFRESH_RATE_LIMIT_MAX {
+        return Some(((entry.1 - now_ms + 999) / 1000).max(1));
+    }
+    entry.0 += 1;
+    None
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -123,6 +160,17 @@ pub async fn login(
     let device_id = ctx.request_device_id.clone();
     let secure_cookies = ctx.secure_cookies;
     let password = parsed.password;
+
+    // Bound concurrent 64 MiB Argon2id hashes to prevent OOM on 4 GB tills.
+    let _argon2_permit = match argon2_semaphore().acquire().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                "Authentication verifier unavailable",
+            )));
+        }
+    };
 
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let now_ms = now_epoch_ms();
@@ -303,6 +351,17 @@ pub async fn me(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
     };
 
     let db = state.db.clone();
+    // Bound concurrent 64 MiB Argon2id hashes to prevent OOM on 4 GB tills.
+    let _argon2_permit = match argon2_semaphore().acquire().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                "Authentication verifier unavailable",
+            )));
+        }
+    };
+
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let (user, tenant, pwd_state) = db.with_conn(|conn| {
             let Some(user) = find_user_by_id(conn, &auth_user.id)? else {
@@ -360,6 +419,15 @@ pub async fn me(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
 }
 
 pub async fn refresh(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
+    if let Some(retry_secs) = check_refresh_rate_limit(&ctx.client_ip, now_epoch_ms()) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::TooManyRequests,
+            format!("Too many refresh requests. Try again in {retry_secs} seconds."),
+        )
+        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+        .with_details(json!({ "secondsUntilReset": retry_secs }))));
+    }
+
     let db = state.db.clone();
     let jwt_secret = state.config.jwt_secret.clone();
     let refresh_cookie = ctx.refresh_cookie.clone();
@@ -593,6 +661,17 @@ pub async fn switchable_cashiers(state: &AppState, ctx: &RequestContext) -> Proc
     }
 
     let db = state.db.clone();
+    // Bound concurrent 64 MiB Argon2id hashes to prevent OOM on 4 GB tills.
+    let _argon2_permit = match argon2_semaphore().acquire().await {
+        Ok(permit) => permit,
+        Err(_) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                "Authentication verifier unavailable",
+            )));
+        }
+    };
+
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let rows = db.with_conn(|conn| list_switchable_cashiers(conn, &tenant_id, &user.id))?;
         let val = serde_json::to_value(rows)

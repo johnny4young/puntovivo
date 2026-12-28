@@ -495,8 +495,8 @@ pub fn replace_site_location_assignments_tx(
     let now = now_iso_utc();
     for (assignment_id, _) in &removed {
         tx.execute(
-            "DELETE FROM location_x_site WHERE id = ?1",
-            params![assignment_id],
+            "DELETE FROM location_x_site WHERE id = ?1 AND tenant_id = ?2",
+            params![assignment_id, tenant_id],
         )?;
     }
     for (assignment_id, location_id) in &added {

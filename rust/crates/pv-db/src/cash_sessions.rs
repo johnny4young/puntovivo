@@ -911,16 +911,23 @@ pub fn ensure_register_assignment_template(
         conn.execute(
             "UPDATE denomination_templates
              SET label = ?1, opening_float = ?2, denominations = ?3, is_active = 1, updated_at = ?4
-             WHERE id = ?5",
-            params![register_name, rounded_float, denoms_json, now, id],
+             WHERE id = ?5 AND tenant_id = ?6",
+            params![
+                register_name,
+                rounded_float,
+                denoms_json,
+                now,
+                id,
+                tenant_id
+            ],
         )?;
         return Ok(id);
     }
 
     let max_sort: Option<i64> = conn
         .query_row(
-            "SELECT MAX(sort_order) FROM denomination_templates WHERE site_id = ?1",
-            params![site_id],
+            "SELECT MAX(sort_order) FROM denomination_templates WHERE site_id = ?1 AND tenant_id = ?2",
+            params![site_id, tenant_id],
             |r| r.get(0),
         )
         .optional()?

@@ -20,6 +20,10 @@ use crate::audit::normalize_js_json;
 use crate::cash_sessions::{
     assert_cash_session_still_open, get_active_cash_session_id, insert_cash_movement_in_tx,
 };
+use crate::idempotency::{
+    IdempotencyLookup, TxIdempotencyGuard, assert_active_device_identity_in_tx,
+    complete_idempotency_key_in_tx,
+};
 use crate::locale::resolve_tenant_locale;
 use crate::modules::is_module_active_for_tenant;
 use crate::money::{resolve_payable_total, round_money, round_payable};
@@ -30,7 +34,82 @@ use crate::{DbError, nanoid_21, now_iso_utc};
 const QUANTITY_EPSILON: f64 = 1e-6;
 const FRACTION_EPSILON: f64 = 1e-9;
 const PAYMENT_SUM_EPSILON: f64 = 0.005;
+const PRICE_OVERRIDE_EPSILON: f64 = 0.005;
 const MAX_CHECKOUT_DURATION_MS: i64 = 4 * 60 * 60 * 1_000;
+
+/// Mirrors `resolveTenantCurrency` in `packages/server/src/lib/currency.ts`.
+pub(crate) fn resolve_tenant_currency_code(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<String, DbError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT default_currency_code FROM tenants WHERE id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let trimmed = raw.as_deref().map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        Ok("COP".to_string())
+    } else {
+        Ok(trimmed.to_ascii_uppercase())
+    }
+}
+
+fn json_contains_enabled_true(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => {
+            if map.get("enabled").and_then(Value::as_bool) == Some(true) {
+                return true;
+            }
+            map.values().any(json_contains_enabled_true)
+        }
+        Value::Array(arr) => arr.iter().any(json_contains_enabled_true),
+        _ => false,
+    }
+}
+
+/// Checks `loss_prevention_settings.policy` (the authoritative LP table) so
+/// after-hours checkout blocks and approval gates are never bypassed.
+pub(crate) fn has_any_loss_prevention_rule_enabled(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<bool, DbError> {
+    let table_exists: Option<String> = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'loss_prevention_settings' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if table_exists.is_none() {
+        return Ok(false);
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT policy FROM loss_prevention_settings WHERE tenant_id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(policy_str) = raw else {
+        return Ok(false);
+    };
+    let Ok(policy) = serde_json::from_str::<Value>(&policy_str) else {
+        // Fail closed on unreadable policy JSON.
+        return Ok(true);
+    };
+    Ok(json_contains_enabled_true(&policy))
+}
+
+fn is_price_override(unit_price: f64, reference_price: f64) -> bool {
+    let scale = unit_price.abs().max(reference_price.abs()).max(1.0);
+    let tolerance = PRICE_OVERRIDE_EPSILON - 4.0 * f64::EPSILON * scale;
+    (unit_price - reference_price).abs() >= tolerance
+}
 
 fn round_quantity_12(val: f64) -> f64 {
     let factor = 1e12_f64;
@@ -120,7 +199,7 @@ fn legacy_inventory_value_cents(quantity: f64, unit_cost: f64) -> Option<i128> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateSaleItemInput {
     pub product_id: String,
     pub unit_id: String,
@@ -137,7 +216,7 @@ pub struct CreateSaleItemInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateSalePaymentInput {
     pub method: String,
     pub amount: f64,
@@ -148,7 +227,7 @@ pub struct CreateSalePaymentInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateSaleInput {
     pub customer_id: Option<String>,
     pub price_tier: Option<i64>,
@@ -159,7 +238,7 @@ pub struct CreateSaleInput {
     #[serde(default = "default_cash_method")]
     pub payment_method: String,
     pub amount_received: Option<f64>,
-    #[serde(default = "default_paid_status")]
+    #[serde(default = "default_pending_status")]
     pub payment_status: String,
     #[serde(default)]
     pub discount_amount: f64,
@@ -186,8 +265,8 @@ fn default_cash_method() -> String {
     "cash".to_string()
 }
 
-fn default_paid_status() -> String {
-    "paid".to_string()
+fn default_pending_status() -> String {
+    "pending".to_string()
 }
 
 fn default_completed_status() -> String {
@@ -333,12 +412,7 @@ pub fn is_retail_fast_path_eligible(
     {
         return Ok(false);
     }
-    if settings
-        .get("lossPrevention")
-        .and_then(|lp| lp.get("enabled"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if has_any_loss_prevention_rule_enabled(conn, tenant_id)? {
         return Ok(false);
     }
     if is_module_active_for_tenant(conn, tenant_id, "kds")?
@@ -428,21 +502,48 @@ pub fn is_retail_fast_path_eligible(
     };
 
     for item in &input.items {
-        let uxp: Option<(f64, f64, f64)> = conn
+        let uxp: Option<(f64, f64, f64, i64, f64, f64)> = conn
             .query_row(
-                "SELECT price, price2, price3 FROM unit_x_product
-                 WHERE product_id = ?1 AND unit_id = ?2 LIMIT 1",
-                params![item.product_id, item.unit_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                "SELECT uxp.price, uxp.price2, uxp.price3, uxp.is_base_unit,
+                        p.price2, p.price3
+                 FROM unit_x_product uxp
+                 INNER JOIN products p ON p.id = uxp.product_id AND p.tenant_id = ?1
+                 WHERE uxp.product_id = ?2 AND uxp.unit_id = ?3 LIMIT 1",
+                params![tenant_id, item.product_id, item.unit_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                        r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                        r.get::<_, Option<f64>>(5)?.unwrap_or(0.0),
+                    ))
+                },
             )
             .optional()?;
-        if let Some((p1, p2, p3)) = uxp {
+        if let Some((p1, uxp_p2, uxp_p3, is_base, prod_p2, prod_p3)) = uxp {
+            let p2 = if uxp_p2 > 0.0 {
+                uxp_p2
+            } else if is_base != 0 {
+                prod_p2
+            } else {
+                0.0
+            };
+            let p3 = if uxp_p3 > 0.0 {
+                uxp_p3
+            } else if is_base != 0 {
+                prod_p3
+            } else {
+                0.0
+            };
             let ref_price = match applied_tier {
                 2 if p2 > 0.0 => p2,
                 3 if p3 > 0.0 => p3,
                 _ => p1,
             };
-            if (item.unit_price - ref_price).abs() >= 0.005 && (item.unit_price - p1).abs() >= 0.005
+            if is_price_override(item.unit_price, ref_price)
+                && is_price_override(item.unit_price, p1)
             {
                 return Ok(false);
             }
@@ -508,6 +609,10 @@ pub enum CreateSaleError {
     },
     SaleNumberCollision,
     InventoryValueChanged,
+    InvalidInput(String),
+    FallbackRequired,
+    AuthIdentityChanged,
+    IdempotencyLeaseLost,
     Db(DbError),
 }
 
@@ -884,6 +989,7 @@ pub fn create_retail_sale_tx(
     cashier_id: &str,
     device_id: Option<&str>,
     operation_id: Option<&str>,
+    idempotency: Option<&TxIdempotencyGuard<'_>>,
     input: &CreateSaleInput,
 ) -> Result<CreateSaleOutcome, CreateSaleError> {
     if matches!(
@@ -891,6 +997,44 @@ pub fn create_retail_sale_tx(
         "partially_refunded" | "refunded"
     ) {
         return Err(CreateSaleError::PaymentStatusReturnManaged);
+    }
+    if !input.discount_amount.is_finite()
+        || input.discount_amount < 0.0
+        || !input.tip_amount.is_finite()
+        || input.tip_amount < 0.0
+        || !input.service_charge_amount.is_finite()
+        || input.service_charge_amount < 0.0
+    {
+        return Err(CreateSaleError::InvalidInput(
+            "Monetary amounts must be finite and non-negative".to_string(),
+        ));
+    }
+    if let Some(ar) = input.amount_received
+        && (!ar.is_finite() || ar < 0.0)
+    {
+        return Err(CreateSaleError::InvalidInput(
+            "amountReceived must be finite and non-negative".to_string(),
+        ));
+    }
+    if let Some(ref payments) = input.payments {
+        for p in payments {
+            if !p.amount.is_finite() || p.amount <= 0.0 {
+                return Err(CreateSaleError::InvalidInput(
+                    "Each payment amount must be finite and greater than zero".to_string(),
+                ));
+            }
+        }
+    }
+    for item in &input.items {
+        if !item.quantity.is_finite()
+            || item.quantity <= 0.0
+            || !item.unit_price.is_finite()
+            || item.unit_price < 0.0
+        {
+            return Err(CreateSaleError::InvalidInput(
+                "Item quantity and unitPrice must be valid finite numbers".to_string(),
+            ));
+        }
     }
 
     let now = now_iso_utc();
@@ -956,7 +1100,7 @@ pub fn create_retail_sale_tx(
 
     // 4. Tenant settings (pricing.priceIncludesTax, cashClose.cashRoundingStep, paymentFeeRates) + locale/currency
     let locale = resolve_tenant_locale(conn, tenant_id)?;
-    let sale_currency_code = locale.currency.clone();
+    let sale_currency_code = resolve_tenant_currency_code(conn, tenant_id)?;
     let settings_raw: Option<String> = conn
         .query_row(
             "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
@@ -1025,15 +1169,17 @@ pub fn create_retail_sale_tx(
         Option<f64>,
         bool,
         Option<i64>,
+        f64,
+        f64,
     );
-    type SaleUnitRow = (f64, f64, f64, f64, Option<String>, Option<i64>);
+    type SaleUnitRow = (f64, f64, f64, f64, i64, Option<String>, Option<i64>);
 
     for raw_item in &input.items {
         let prod: Option<SaleProductRow> = conn
             .query_row(
                 "SELECT name, sku, cost, tax_rate, tax_kind, vat_rate_id,
                         sell_by_fraction, fraction_step, fraction_minimum,
-                        tracks_stock, is_active
+                        tracks_stock, is_active, price2, price3
                  FROM products
                  WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                 params![raw_item.product_id, tenant_id],
@@ -1050,6 +1196,8 @@ pub fn create_retail_sale_tx(
                         r.get(8)?,
                         r.get::<_, i64>(9)? != 0,
                         r.get(10)?,
+                        r.get::<_, Option<f64>>(11)?.unwrap_or(0.0),
+                        r.get::<_, Option<f64>>(12)?.unwrap_or(0.0),
                     ))
                 },
             )
@@ -1066,6 +1214,8 @@ pub fn create_retail_sale_tx(
             fraction_minimum,
             tracks_stock,
             is_active,
+            prod_price2,
+            prod_price3,
         )) = prod
         else {
             return Err(CreateSaleError::ProductInvalid {
@@ -1080,7 +1230,7 @@ pub fn create_retail_sale_tx(
 
         let unit_row: Option<SaleUnitRow> = conn
             .query_row(
-                "SELECT uxp.equivalence, uxp.price, uxp.price2, uxp.price3,
+                "SELECT uxp.equivalence, uxp.price, uxp.price2, uxp.price3, uxp.is_base_unit,
                         u.standard_code, u.is_active
                  FROM unit_x_product uxp
                  INNER JOIN units u ON u.id = uxp.unit_id AND u.tenant_id = ?1
@@ -1093,18 +1243,41 @@ pub fn create_retail_sale_tx(
                         r.get(1)?,
                         r.get(2)?,
                         r.get(3)?,
-                        r.get(4)?,
+                        r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                         r.get(5)?,
+                        r.get(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((equivalence, cat_p1, cat_p2, cat_p3, unit_standard_code, unit_active)) = unit_row
+        let Some((
+            equivalence,
+            cat_p1,
+            uxp_p2,
+            uxp_p3,
+            is_base_unit,
+            unit_standard_code,
+            unit_active,
+        )) = unit_row
         else {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw_item.product_id.clone(),
                 unit_id: raw_item.unit_id.clone(),
             });
+        };
+        let cat_p2 = if uxp_p2 > 0.0 {
+            uxp_p2
+        } else if is_base_unit != 0 {
+            prod_price2
+        } else {
+            0.0
+        };
+        let cat_p3 = if uxp_p3 > 0.0 {
+            uxp_p3
+        } else if is_base_unit != 0 {
+            prod_price3
+        } else {
+            0.0
         };
         if unit_active == Some(0) {
             return Err(CreateSaleError::UnitInvalid {
@@ -1215,7 +1388,7 @@ pub fn create_retail_sale_tx(
             tax_rate: total_tax_rate,
             tax_kind: primary_tax_kind,
             tax_amount: line_tax,
-            cost_at_sale: round_money(prod_cost * equivalence),
+            cost_at_sale: round_money(prod_cost),
             total: line_total,
             notes: trimmed_notes,
             tracks_stock,
@@ -1225,7 +1398,7 @@ pub fn create_retail_sale_tx(
 
     // 7. Header totals & payable rounding
     let is_cash_only = match input.payments.as_deref() {
-        Some(list) if !list.is_empty() => list.len() == 1 && list[0].method == "cash",
+        Some(list) if !list.is_empty() => list.iter().all(|p| p.method == "cash"),
         _ => input.payment_method == "cash",
     };
     let gross_total = round_money(subtotal + tax_amount);
@@ -1344,6 +1517,24 @@ pub fn create_retail_sale_tx(
 
     // 9. Authoritative IMMEDIATE write transaction
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    // Re-verify fiscal/vertical/loss-prevention eligibility under the writer lock
+    // so concurrent flag toggles never bypass fiscal_outbox or LP gates.
+    if !is_retail_fast_path_eligible(&tx, tenant_id, input)? {
+        return Err(CreateSaleError::FallbackRequired);
+    }
+
+    if let Some(idem) = idempotency
+        && !assert_active_device_identity_in_tx(
+            &tx,
+            tenant_id,
+            idem.device_id,
+            cashier_id,
+            idem.device_identity_version,
+        )?
+    {
+        return Err(CreateSaleError::AuthIdentityChanged);
+    }
 
     if !assert_cash_session_still_open(&tx, tenant_id, &active_session_id)? {
         return Err(CreateSaleError::CashSessionRequired);
@@ -1701,6 +1892,29 @@ pub fn create_retail_sale_tx(
         },
     )?;
 
+    if let Some(idem) = idempotency {
+        let lookup = IdempotencyLookup {
+            tenant_id,
+            device_id: idem.device_id,
+            idempotency_key: idem.idempotency_key,
+            operation_kind: idem.operation_kind,
+        };
+        let committed_ref = json!({
+            "id": sale_id,
+            "saleNumber": sale_number,
+        });
+        let completed = complete_idempotency_key_in_tx(
+            &tx,
+            &lookup,
+            idem.reservation_id,
+            idem.request_hash,
+            &committed_ref,
+        )?;
+        if !completed {
+            return Err(CreateSaleError::IdempotencyLeaseLost);
+        }
+    }
+
     tx.commit()?;
 
     let record = match get_sale_record(conn, tenant_id, &sale_id)? {
@@ -1862,5 +2076,32 @@ mod tests {
         let c3 = allocate_inventory_value_cents(1000 - c1 - c2, 1.0, 1.0).unwrap();
         assert_eq!((c1, c2, c3), (333, 334, 333));
         assert_eq!(c1 + c2 + c3, 1000);
+    }
+
+    #[test]
+    fn price_override_matches_ts_floating_point_tolerance() {
+        // |799.995 - 800.0| = 0.0049999999999954525 -> must still trigger override.
+        assert!(is_price_override(799.995, 800.0));
+        assert!(!is_price_override(799.996, 800.0));
+        assert!(is_price_override(100.005, 100.0));
+    }
+
+    #[test]
+    fn loss_prevention_and_currency_helpers_match_ts_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tenants (id TEXT PRIMARY KEY, default_currency_code TEXT);
+             CREATE TABLE loss_prevention_settings (tenant_id TEXT PRIMARY KEY, policy TEXT NOT NULL);
+             INSERT INTO tenants (id, default_currency_code) VALUES ('t1', 'COP'), ('t2', NULL);
+             INSERT INTO loss_prevention_settings (tenant_id, policy) VALUES
+                ('t1', '{\"roles\":{\"cashier\":{\"afterHoursSale\":{\"enabled\":true}}}}'),
+                ('t2', '{\"roles\":{\"cashier\":{\"afterHoursSale\":{\"enabled\":false}}}}');",
+        )
+        .unwrap();
+
+        assert_eq!(resolve_tenant_currency_code(&conn, "t1").unwrap(), "COP");
+        assert_eq!(resolve_tenant_currency_code(&conn, "t2").unwrap(), "COP");
+        assert!(has_any_loss_prevention_rule_enabled(&conn, "t1").unwrap());
+        assert!(!has_any_loss_prevention_rule_enabled(&conn, "t2").unwrap());
     }
 }

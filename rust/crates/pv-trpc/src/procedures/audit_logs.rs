@@ -46,9 +46,11 @@ fn check_verify_rate_limit(tenant_id: &str, user_id: &str) -> Result<(), TrpcErr
     }
     let key = format!("auditLogs.verifyChain|tenant={tenant_id}|user={user_id}");
     let now = now_epoch_ms();
-    let Ok(mut map) = verify_buckets().lock() else {
-        return Ok(());
-    };
+    let mut map = verify_buckets().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, b| b.expires_at_ms > now);
+    if map.len() >= 4096 && !map.contains_key(&key) {
+        map.clear();
+    }
     let entry = map.entry(key).or_insert(RateBucket {
         count: 0,
         expires_at_ms: now + 60_000,
@@ -189,6 +191,39 @@ pub async fn list(
         && let Err(err) = validate_iso_datetime(before, "createdBefore")
     {
         return ProcedureOutcome::Handled(Err(err));
+    }
+    if parsed.action.is_some() || parsed.resource_type.is_some() {
+        // Delegate enum-filtered queries to Fastify when proxying so Drizzle's
+        // canonical `auditLogActionEnum` / `auditLogResourceTypeEnum` Zod validation
+        // remains the single source of truth without enum drift.
+        if state.proxy.is_some() {
+            return ProcedureOutcome::FallbackToFastify;
+        }
+        if let Some(ref action) = parsed.action
+            && (action.is_empty()
+                || !action.contains('.')
+                || !action.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.'
+                }))
+        {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Invalid audit log action",
+            )
+            .with_zod_field_error("action", "Invalid audit log action")));
+        }
+        if let Some(ref rt) = parsed.resource_type
+            && (rt.is_empty()
+                || !rt
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+        {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Invalid audit log resourceType",
+            )
+            .with_zod_field_error("resourceType", "Invalid audit log resourceType")));
+        }
     }
     if let Some(ref cat) = parsed.sensitive_category
         && !AUDIT_REVIEW_CATEGORIES.contains(&cat.as_str())

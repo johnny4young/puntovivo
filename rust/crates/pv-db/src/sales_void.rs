@@ -17,8 +17,13 @@ use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::cash_sessions::{
     assert_cash_session_still_open, get_active_cash_session_id, insert_cash_movement_in_tx,
 };
+use crate::idempotency::{
+    IdempotencyLookup, TxIdempotencyGuard, assert_active_device_identity_in_tx,
+    complete_idempotency_key_in_tx,
+};
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
+use crate::sales_create::has_any_loss_prevention_rule_enabled;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -118,6 +123,10 @@ pub enum VoidSaleError {
     CashSessionInsufficientBalance,
     ReversalProductMissing { product_id: String },
     InventoryValueChanged,
+    ConcurrentModification,
+    FallbackRequired,
+    AuthIdentityChanged,
+    IdempotencyLeaseLost,
     Db(DbError),
 }
 
@@ -241,12 +250,7 @@ pub fn is_void_fast_path_eligible(
     {
         return Ok(false);
     }
-    if settings
-        .get("lossPrevention")
-        .and_then(|lp| lp.get("enabled"))
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if has_any_loss_prevention_rule_enabled(conn, tenant_id)? {
         return Ok(false);
     }
     if is_module_active_for_tenant(conn, tenant_id, "kds")? {
@@ -274,6 +278,10 @@ pub fn is_void_fast_path_eligible(
         (
             "SELECT 1 FROM fiscal_documents WHERE tenant_id = ?1 AND source_id = ?2 LIMIT 1",
             "fiscal",
+        ),
+        (
+            "SELECT 1 FROM fiscal_emission_intents WHERE tenant_id = ?1 AND sale_id = ?2 LIMIT 1",
+            "fiscal_intents",
         ),
         (
             "SELECT 1 FROM external_orders WHERE tenant_id = ?1 AND sale_id = ?2 LIMIT 1",
@@ -508,6 +516,16 @@ fn credit_inventory_balance_and_valuation_in_tx(
         return Ok(None);
     }
 
+    let adopted =
+        stored_inv_cents.is_some() || stored_cogs_cents.is_some() || stored_val_qty.is_some();
+    if adopted
+        && (stored_inv_cents.is_none()
+            || stored_cogs_cents.is_none()
+            || stored_val_qty != Some(pre_total_stock))
+    {
+        return Err(VoidSaleError::InventoryValueChanged);
+    }
+
     let before_inv_cents: i64 = match stored_inv_cents {
         Some(c) => c,
         None => (round_money(pre_total_stock * initial_cost) * 100.0).round() as i64,
@@ -576,11 +594,32 @@ pub fn void_retail_sale_tx(
     tenant_id: &str,
     site_id: &str,
     actor_id: &str,
+    actor_role: &str,
     device_id: Option<&str>,
     operation_id: Option<&str>,
+    idempotency: Option<&TxIdempotencyGuard<'_>>,
     input: &VoidSaleInput,
 ) -> Result<VoidSaleOutcome, VoidSaleError> {
-    let existing = read_sale_row(conn, tenant_id, &input.id)?.ok_or(VoidSaleError::NotFound)?;
+    let now = now_iso_utc();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    if !is_void_fast_path_eligible(&tx, tenant_id, actor_role, input)? {
+        return Err(VoidSaleError::FallbackRequired);
+    }
+
+    if let Some(idem) = idempotency
+        && !assert_active_device_identity_in_tx(
+            &tx,
+            tenant_id,
+            idem.device_id,
+            actor_id,
+            idem.device_identity_version,
+        )?
+    {
+        return Err(VoidSaleError::AuthIdentityChanged);
+    }
+
+    let existing = read_sale_row(&tx, tenant_id, &input.id)?.ok_or(VoidSaleError::NotFound)?;
 
     if existing.status == "voided" {
         return Err(VoidSaleError::AlreadyVoided);
@@ -593,7 +632,7 @@ pub fn void_retail_sale_tx(
     }
 
     type SaleItemLine = (String, String, f64, f64, bool, Option<i64>, Option<i64>);
-    let mut item_stmt = conn.prepare(
+    let mut item_stmt = tx.prepare(
         "SELECT id, product_id, quantity, unit_equivalence,
                 tracks_stock_snapshot, inventory_cost_cents, cogs_cost_cents
          FROM sale_items
@@ -618,13 +657,13 @@ pub fn void_retail_sale_tx(
         return Err(VoidSaleError::WithoutItems);
     }
 
-    // Load current global stock totals for all tracked products.
+    // Load current global stock totals under the writer lock.
     let mut product_stock_state: HashMap<String, f64> = HashMap::new();
     for (_, product_id, _, _, tracks_stock, _, _) in &sale_items {
         if !tracks_stock || product_stock_state.contains_key(product_id) {
             continue;
         }
-        let exists_prod: Option<String> = conn
+        let exists_prod: Option<String> = tx
             .query_row(
                 "SELECT id FROM products WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                 params![product_id, tenant_id],
@@ -636,7 +675,7 @@ pub fn void_retail_sale_tx(
                 product_id: product_id.clone(),
             });
         }
-        let total: f64 = conn
+        let total: f64 = tx
             .query_row(
                 "SELECT COALESCE(total, 0) FROM product_stock_totals
                  WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
@@ -648,10 +687,10 @@ pub fn void_retail_sale_tx(
         product_stock_state.insert(product_id.clone(), total);
     }
 
-    // Resolve original cash session + persisted cash contribution.
+    // Resolve original cash session + persisted cash contribution under the writer lock.
     let original_session: Option<(String, String, String)> =
         if let Some(ref csid) = existing.cash_session_id {
-            conn.query_row(
+            tx.query_row(
                 "SELECT id, status, site_id FROM cash_sessions
                  WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                 params![csid, tenant_id],
@@ -662,7 +701,7 @@ pub fn void_retail_sale_tx(
             None
         };
 
-    let movement_cash: Option<f64> = conn
+    let movement_cash: Option<f64> = tx
         .query_row(
             "SELECT SUM(amount) FROM cash_movements
              WHERE tenant_id = ?1 AND reference_id = ?2 AND type = 'sale'",
@@ -699,14 +738,11 @@ pub fn void_retail_sale_tx(
     } else if original_is_open {
         original_session.as_ref().map(|(id, _, _)| id.clone())
     } else {
-        get_active_cash_session_id(conn, tenant_id, site_id, actor_id)?
+        get_active_cash_session_id(&tx, tenant_id, site_id, actor_id)?
     };
 
-    let now = now_iso_utc();
     let next_sync_version = existing.sync_version.unwrap_or(0) + 1;
     let next_notes = build_voided_sale_notes(existing.notes.as_deref(), input.reason.as_deref());
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     if refund_cash_amount > 0.0 {
         let Some(ref target_session_id) = refund_cash_session_id else {
@@ -754,7 +790,7 @@ pub fn void_retail_sale_tx(
         ],
     )?;
     if voided_rows != 1 {
-        return Err(VoidSaleError::NotCompleted);
+        return Err(VoidSaleError::ConcurrentModification);
     }
 
     // Reverse stock + restore WAC valuation for every stock-tracked line.
@@ -890,6 +926,29 @@ pub fn void_retail_sale_tx(
             created_at: Some(&now),
         },
     )?;
+
+    if let Some(idem) = idempotency {
+        let lookup = IdempotencyLookup {
+            tenant_id,
+            device_id: idem.device_id,
+            idempotency_key: idem.idempotency_key,
+            operation_kind: idem.operation_kind,
+        };
+        let committed_ref = json!({
+            "id": existing.id,
+            "status": "voided",
+        });
+        let completed = complete_idempotency_key_in_tx(
+            &tx,
+            &lookup,
+            idem.reservation_id,
+            idem.request_hash,
+            &committed_ref,
+        )?;
+        if !completed {
+            return Err(VoidSaleError::IdempotencyLeaseLost);
+        }
+    }
 
     tx.commit()?;
 

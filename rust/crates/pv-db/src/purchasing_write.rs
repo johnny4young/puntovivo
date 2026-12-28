@@ -419,10 +419,10 @@ pub fn create_order_tx(
             .query_row(
                 "SELECT uxp.equivalence, coalesce(u.is_active, 1)
                  FROM unit_x_product uxp
-                 INNER JOIN units u ON uxp.unit_id = u.id
+                 INNER JOIN units u ON uxp.unit_id = u.id AND u.tenant_id = ?3
                  WHERE uxp.product_id = ?1 AND uxp.unit_id = ?2
                  LIMIT 1",
-                params![item.product_id, item.unit_id],
+                params![item.product_id, item.unit_id, args.tenant_id],
                 |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()?;
@@ -2226,6 +2226,13 @@ pub fn return_aggregate_purchase_tx(
     let now = now_iso_utc();
     let purchase_return_id = nanoid_21();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !is_purchase_aggregate_only(&tx, args.tenant_id, args.purchase_id)? {
+        return Err(PurchasingWriteError::Conflict {
+            error_code: Some("PURCHASE_PROVENANCE_CHANGED"),
+            message: "Purchase lot/serial provenance changed concurrently; retry".to_string(),
+            details: None,
+        });
+    }
 
     struct PurchaseHead {
         purchase_number: String,
@@ -2832,6 +2839,13 @@ pub fn void_aggregate_purchase_tx(
 
     let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !is_purchase_aggregate_only(&tx, args.tenant_id, args.purchase_id)? {
+        return Err(PurchasingWriteError::Conflict {
+            error_code: Some("PURCHASE_PROVENANCE_CHANGED"),
+            message: "Purchase lot/serial provenance changed concurrently; retry".to_string(),
+            details: None,
+        });
+    }
 
     struct PurchaseVoidHead {
         purchase_number: String,

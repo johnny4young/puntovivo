@@ -711,11 +711,12 @@ pub async fn inventory_adjust_stock(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    // Match Zod-parsed canonical input object (trimmed notes) for idempotency hashing.
+    // Hash the raw `notes` string (before trimming) to match TS commandEnvelope
+    // middleware, which hashes `getRawInput()` prior to Zod transforms.
     let mut canonical_input = json!({
         "productId": parsed.product_id,
         "newStock": parsed.new_stock,
-        "notes": notes,
+        "notes": parsed.notes,
     });
     if let Some(ref sid) = parsed.site_id {
         canonical_input["siteId"] = json!(sid);

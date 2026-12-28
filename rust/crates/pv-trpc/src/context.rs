@@ -10,8 +10,10 @@ use pv_db::{Connection, DbPool, now_epoch_ms, now_iso_utc};
 use pv_db::auth::{
     PasswordChangeState, SiteSelectionError, find_user_created_at, is_access_family_active,
     is_live_refresh_family, is_refresh_family_revoked_by_device, resolve_password_change_state,
-    resolve_site_selection, verify_live_user_claims_with_created_at,
+    resolve_record_site_for_paired_guard, resolve_site_selection,
+    verify_live_user_claims_with_created_at,
 };
+use serde_json::{Map, Value};
 
 use crate::error::{TrpcCode, TrpcError};
 use crate::security::{
@@ -110,14 +112,32 @@ pub fn resolve_client_ip(
     fallback
 }
 
-pub fn should_use_secure_cookies(headers: &HeaderMap, force_secure: bool) -> bool {
+pub fn should_use_secure_cookies(
+    headers: &HeaderMap,
+    authority_mode: &str,
+    force_secure: bool,
+) -> bool {
     if force_secure {
         return true;
+    }
+    if authority_mode != "site_hub" {
+        return false;
     }
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|p| p.eq_ignore_ascii_case("https"))
+}
+
+fn parse_cookie_from_headers(headers: &HeaderMap, name: &str) -> Option<String> {
+    for val in headers.get_all(axum::http::header::COOKIE) {
+        if let Ok(raw) = val.to_str()
+            && let Some(found) = parse_cookie_header(raw, name)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Verifies either an access or refresh JWT against an already checked-out connection,
@@ -271,7 +291,7 @@ fn build_request_context_with_conn(
         site_selection_error,
         password_change_state,
         client_ip: resolve_client_ip(headers, peer_addr, authority_mode),
-        secure_cookies: should_use_secure_cookies(headers, force_secure_cookies),
+        secure_cookies: should_use_secure_cookies(headers, authority_mode, force_secure_cookies),
         refresh_cookie,
         csrf_cookie,
         csrf_header,
@@ -293,12 +313,8 @@ pub fn build_request_context_and_csrf(
     method: &Method,
     path_and_query: &str,
 ) -> Result<(RequestContext, Option<String>), TrpcError> {
-    let cookie_header = headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let refresh_cookie = parse_cookie_header(cookie_header, REFRESH_COOKIE_NAME);
-    let csrf_cookie = parse_cookie_header(cookie_header, CSRF_COOKIE_NAME);
+    let refresh_cookie = parse_cookie_from_headers(headers, REFRESH_COOKIE_NAME);
+    let csrf_cookie = parse_cookie_from_headers(headers, CSRF_COOKIE_NAME);
     let bearer = extract_bearer_token(headers);
 
     let pooled = if bearer.is_some() || refresh_cookie.is_some() {
@@ -332,12 +348,8 @@ pub fn build_request_context(
     headers: &HeaderMap,
     peer_addr: Option<SocketAddr>,
 ) -> Result<RequestContext, TrpcError> {
-    let cookie_header = headers
-        .get(axum::http::header::COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let refresh_cookie = parse_cookie_header(cookie_header, REFRESH_COOKIE_NAME);
-    let csrf_cookie = parse_cookie_header(cookie_header, CSRF_COOKIE_NAME);
+    let refresh_cookie = parse_cookie_from_headers(headers, REFRESH_COOKIE_NAME);
+    let csrf_cookie = parse_cookie_from_headers(headers, CSRF_COOKIE_NAME);
     let bearer = extract_bearer_token(headers);
     let pooled = if bearer.is_some() {
         Some(db.get()?)
@@ -611,4 +623,129 @@ pub fn require_tenant<'a>(
     }
 
     Ok((user, tenant_id.as_str()))
+}
+
+fn paired_site_mismatch_err() -> TrpcError {
+    TrpcError::new(
+        TrpcCode::Forbidden,
+        "This terminal is paired to a different site and cannot operate on the requested site",
+    )
+    .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")
+}
+
+fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)> {
+    match path {
+        "sales.getById"
+        | "sales.update"
+        | "sales.void"
+        | "sales.previewReturn"
+        | "sales.returnSale" => Some(("sales", "id")),
+        "sales.create" => Some(("restaurant_tables", "tableId")),
+        "cashSessions.movements"
+        | "cashSessions.pendingChecks"
+        | "cashSessions.dayCloseSummary" => Some(("cash_sessions", "sessionId")),
+        "purchases.getById" | "purchases.returnPurchase" | "purchases.void" => {
+            Some(("purchases", "id"))
+        }
+        "providerPayables.createInvoice" => Some(("purchases", "purchaseId")),
+        "orders.getById" | "orders.void" | "orders.submitDraft" => Some(("orders", "id")),
+        "purchases.createFromOrder" => Some(("orders", "orderId")),
+        "inventory.getMovement" => Some(("inventory_movements", "id")),
+        "promotions.activateExpirySuggestion" => Some(("price_suggestions", "suggestionId")),
+        "promotions.update" | "promotions.transition" => Some(("promotions", "id")),
+        "sequentials.delete" => Some(("sequentials", "id")),
+        _ => None,
+    }
+}
+
+fn is_optional_site_filter_path(path: &str) -> bool {
+    matches!(
+        path,
+        "inventory.listMovements" | "sales.listDrafts" | "sequentials.list"
+    )
+}
+
+/// Centralized paired-terminal site confinement mirroring `confineToPairedSite`
+/// in `trpc/middleware/tenant.ts` and `trpc/middleware/pairedRecordSite.ts`.
+pub fn confine_to_paired_site(
+    db: &DbPool,
+    ctx: &RequestContext,
+    path: &str,
+    input: Option<Value>,
+) -> Result<Option<Value>, TrpcError> {
+    let (Some(tenant_id), Some(paired_site)) =
+        (ctx.tenant_id.as_deref(), ctx.paired_site_id.as_deref())
+    else {
+        return Ok(input);
+    };
+    if STALE_SITE_HEADER_RECOVERY_PATHS.contains(&path) {
+        return Ok(input);
+    }
+
+    if let Some(Value::Object(ref map)) = input {
+        let site_key = if path == "transfers.create" {
+            "fromSiteId"
+        } else {
+            "siteId"
+        };
+        if let Some(req_site) = map.get(site_key).and_then(Value::as_str)
+            && !req_site.trim().is_empty()
+            && req_site.trim() != paired_site
+        {
+            return Err(paired_site_mismatch_err());
+        }
+        for val in map.values() {
+            if let Some(nested_site) = val
+                .as_object()
+                .and_then(|o| o.get("siteId"))
+                .and_then(Value::as_str)
+                && !nested_site.trim().is_empty()
+                && nested_site.trim() != paired_site
+            {
+                return Err(paired_site_mismatch_err());
+            }
+        }
+
+        if let Some((table_kind, input_key)) = record_site_guard_for_path(path)
+            && let Some(record_id) = map.get(input_key).and_then(Value::as_str)
+            && let Some(owner_site) = db.with_conn(|conn| {
+                resolve_record_site_for_paired_guard(conn, tenant_id, table_kind, record_id)
+            })?
+            && owner_site != paired_site
+        {
+            return Err(paired_site_mismatch_err());
+        }
+
+        // `providerPayables.createInvoice` can link multiple purchases via `purchaseIds`.
+        if path == "providerPayables.createInvoice"
+            && let Some(ids) = map.get("purchaseIds").and_then(Value::as_array)
+        {
+            for pid in ids.iter().filter_map(Value::as_str) {
+                if let Some(owner_site) = db.with_conn(|conn| {
+                    resolve_record_site_for_paired_guard(conn, tenant_id, "purchases", pid)
+                })? && owner_site != paired_site
+                {
+                    return Err(paired_site_mismatch_err());
+                }
+            }
+        }
+    }
+
+    if is_optional_site_filter_path(path) {
+        let mut map = match input {
+            Some(Value::Object(m)) => m,
+            None | Some(Value::Null) => Map::new(),
+            other => return Ok(other),
+        };
+        let has_site = map
+            .get("siteId")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_site {
+            map.insert("siteId".to_string(), Value::String(paired_site.to_string()));
+        }
+        return Ok(Some(Value::Object(map)));
+    }
+
+    Ok(input)
 }

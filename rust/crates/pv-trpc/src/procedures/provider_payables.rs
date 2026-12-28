@@ -443,7 +443,10 @@ pub async fn create_invoice(
             .with_zod_field_error("taxAmount", "Tax amount cannot exceed the invoice amount")));
         }
     }
-    let notes = parsed.notes.map(|s| s.trim().to_string());
+    let notes = parsed
+        .notes
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     if let Some(ref n) = notes
         && n.chars().count() > 500
     {
@@ -873,7 +876,10 @@ pub async fn record_payment(
     if let Err(e) = validate_calendar_day("paidAt", &parsed.paid_at) {
         return ProcedureOutcome::Handled(Err(e));
     }
-    let reference = parsed.reference.map(|s| s.trim().to_string());
+    let reference = parsed
+        .reference
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     if let Some(ref r) = reference
         && r.chars().count() > 120
     {
@@ -883,7 +889,10 @@ pub async fn record_payment(
         )
         .with_zod_field_error("reference", "reference must be at most 120 characters")));
     }
-    let notes = parsed.notes.map(|s| s.trim().to_string());
+    let notes = parsed
+        .notes
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     if let Some(ref n) = notes
         && n.chars().count() > 500
     {

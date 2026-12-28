@@ -51,6 +51,8 @@ export class SseManager {
   private clients: Map<string, SseClientState> = new Map();
   private eventIdsByTenant: Map<string, number> = new Map();
   private replayByTenant: Map<string, BufferedSseEvent[]> = new Map();
+  private bridgeTail: Promise<void> = Promise.resolve();
+  private bridgeQueued = 0;
 
   /**
    * Add a new client connection
@@ -160,29 +162,41 @@ export class SseManager {
       sseLog.debug({ eventName, sentCount }, 'broadcast delivered');
     }
 
-    // Opt-in Strangler Fig bridge: mirror broadcasts to the Rust SSE hub on
-    // loopback without ever blocking or failing the owning Fastify mutation.
+    // Opt-in Strangler Fig bridge: serialize loopback mirrors so sequential
+    // Fastify broadcasts preserve replay order without blocking mutations.
     const bridge = resolveLoopbackPublishTarget();
-    if (bridge) {
-      void fetch(bridge.url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-puntovivo-internal-token': bridge.token,
-        },
-        body: JSON.stringify({
-          eventName,
-          data,
-          tenantId,
-          audience: { siteId: eventSiteId },
-        }),
-        signal: AbortSignal.timeout(1500),
-      }).catch((err: unknown) => {
-        sseLog.debug(
-          { err: err instanceof Error ? err.message : String(err), eventName },
-          'loopback SSE publish bridge delivery skipped'
-        );
+    if (bridge && this.bridgeQueued < SSE_REPLAY_LIMIT) {
+      const payload = JSON.stringify({
+        eventName,
+        data,
+        tenantId,
+        audience: { siteId: eventSiteId },
       });
+      this.bridgeQueued += 1;
+      this.bridgeTail = this.bridgeTail
+        .then(async () => {
+          try {
+            await fetch(bridge.url, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-puntovivo-internal-token': bridge.token,
+              },
+              body: payload,
+              signal: AbortSignal.timeout(1500),
+            });
+          } catch (err: unknown) {
+            sseLog.debug(
+              { err: err instanceof Error ? err.message : String(err), eventName },
+              'loopback SSE publish bridge delivery skipped'
+            );
+          } finally {
+            this.bridgeQueued = Math.max(0, this.bridgeQueued - 1);
+          }
+        })
+        .catch(() => {
+          this.bridgeQueued = Math.max(0, this.bridgeQueued - 1);
+        });
     }
   }
 

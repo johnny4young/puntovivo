@@ -61,9 +61,11 @@ fn check_user_rate_limit(
     }
     let key = format!("{name}|user={user_id}");
     let now = now_epoch_ms();
-    let Ok(mut map) = rate_buckets().lock() else {
-        return Ok(());
-    };
+    let mut map = rate_buckets().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, b| b.expires_at_ms > now);
+    if map.len() >= 4096 && !map.contains_key(&key) {
+        map.clear();
+    }
     let entry = map.entry(key).or_insert(RateBucket {
         count: 0,
         expires_at_ms: now + window_ms,

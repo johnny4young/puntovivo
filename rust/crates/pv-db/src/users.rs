@@ -548,8 +548,12 @@ pub fn update_user_tx(
     }
 
     vals.push(SqlValue::Text(input.id.clone()));
+    vals.push(SqlValue::Text(tenant_id.to_string()));
     tx.execute(
-        &format!("UPDATE users SET {} WHERE id = ?", set_clauses.join(", ")),
+        &format!(
+            "UPDATE users SET {} WHERE id = ? AND tenant_id = ?",
+            set_clauses.join(", ")
+        ),
         rusqlite::params_from_iter(vals),
     )?;
 

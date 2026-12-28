@@ -783,6 +783,14 @@ fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
 }
 
+type FallbackLoginBucketMap = std::collections::HashMap<String, (i64, i64, i64)>;
+
+fn fallback_login_buckets() -> &'static std::sync::Mutex<FallbackLoginBucketMap> {
+    static BUCKETS: std::sync::OnceLock<std::sync::Mutex<FallbackLoginBucketMap>> =
+        std::sync::OnceLock::new();
+    BUCKETS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 fn read_bucket(
     conn: &Connection,
     kind: &str,
@@ -790,7 +798,12 @@ fn read_bucket(
     now_ms: i64,
 ) -> Result<Option<(i64, i64, i64)>, DbError> {
     if !login_attempts_table_exists(conn)? {
-        return Ok(None);
+        let map_key = format!("{kind}:{key}");
+        let mut map = fallback_login_buckets()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, &mut (_, _, exp)| exp > now_ms);
+        return Ok(map.get(&map_key).copied());
     }
     let row: Option<(i64, i64, i64)> = conn
         .query_row(
@@ -807,8 +820,8 @@ fn read_bucket(
     };
     if expires_at <= now_ms {
         conn.execute(
-            "DELETE FROM login_attempts WHERE kind = ?1 AND key = ?2",
-            params![kind, key],
+            "DELETE FROM login_attempts WHERE kind = ?1 AND key = ?2 AND expires_at <= ?3",
+            params![kind, key, now_ms],
         )?;
         return Ok(None);
     }
@@ -861,25 +874,37 @@ fn increment_login_bucket(
     window_ms: i64,
     now_ms: i64,
 ) -> Result<(), DbError> {
+    let synthetic_id = format!("{kind}:{key}");
+    let expires_at = now_ms + window_ms;
     if !login_attempts_table_exists(conn)? {
+        let mut map = fallback_login_buckets()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, &mut (_, _, exp)| exp > now_ms);
+        if map.len() >= 4096 && !map.contains_key(&synthetic_id) {
+            map.clear();
+        }
+        map.entry(synthetic_id)
+            .and_modify(|entry| {
+                if entry.2 <= now_ms {
+                    *entry = (1, now_ms, expires_at);
+                } else {
+                    entry.0 += 1;
+                }
+            })
+            .or_insert((1, now_ms, expires_at));
         return Ok(());
     }
-    let existing = read_bucket(conn, kind, key, now_ms)?;
-    let (count, first_at, expires_at) = match existing {
-        None => (1, now_ms, now_ms + window_ms),
-        Some((c, f, e)) => (c + 1, f, e),
-    };
     let now_iso = epoch_ms_to_iso_utc(now_ms);
-    let synthetic_id = format!("{kind}:{key}");
     conn.execute(
         "INSERT INTO login_attempts (id, kind, key, count, first_at, expires_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?6)
          ON CONFLICT(kind, key) DO UPDATE SET
-            count = excluded.count,
-            first_at = excluded.first_at,
-            expires_at = excluded.expires_at,
-            updated_at = excluded.updated_at",
-        params![synthetic_id, kind, key, count, first_at, expires_at, now_iso],
+            count = CASE WHEN login_attempts.expires_at <= ?4 THEN 1 ELSE login_attempts.count + 1 END,
+            first_at = CASE WHEN login_attempts.expires_at <= ?4 THEN ?4 ELSE login_attempts.first_at END,
+            expires_at = CASE WHEN login_attempts.expires_at <= ?4 THEN ?5 ELSE login_attempts.expires_at END,
+            updated_at = ?6",
+        params![synthetic_id, kind, key, now_ms, expires_at, now_iso],
     )?;
     Ok(())
 }
@@ -902,14 +927,65 @@ pub fn register_login_failure(
 }
 
 pub fn register_login_success(conn: &Connection, email: &str) -> Result<(), DbError> {
+    let key = normalize_email(email);
     if !login_attempts_table_exists(conn)? {
+        let mut map = fallback_login_buckets()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.remove(&format!("username:{key}"));
         return Ok(());
     }
     conn.execute(
         "DELETE FROM login_attempts WHERE kind = 'username' AND key = ?1",
-        params![normalize_email(email)],
+        params![key],
     )?;
     Ok(())
+}
+
+/// Resolves the owning `site_id` of a record for paired-terminal confinement,
+/// mirroring `RECORD_SITE_GUARDS` in `trpc/middleware/pairedRecordSite.ts`.
+pub fn resolve_record_site_for_paired_guard(
+    conn: &Connection,
+    tenant_id: &str,
+    table_kind: &str,
+    record_id: &str,
+) -> Result<Option<String>, DbError> {
+    let id = record_id.trim();
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let sql = match table_kind {
+        "sales" => {
+            "SELECT COALESCE(s.site_id, cs.site_id)
+             FROM sales s
+             LEFT JOIN cash_sessions cs
+               ON cs.id = s.cash_session_id AND cs.tenant_id = s.tenant_id
+             WHERE s.id = ?1 AND s.tenant_id = ?2
+             LIMIT 1"
+        }
+        "cash_sessions" => {
+            "SELECT site_id FROM cash_sessions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "purchases" => "SELECT site_id FROM purchases WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+        "orders" => "SELECT site_id FROM orders WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+        "inventory_movements" => {
+            "SELECT site_id FROM inventory_movements WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "price_suggestions" => {
+            "SELECT site_id FROM price_suggestions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "promotions" => "SELECT site_id FROM promotions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+        "sequentials" => "SELECT site_id FROM sequentials WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+        "restaurant_tables" => {
+            "SELECT site_id FROM restaurant_tables WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "quotations" => "SELECT site_id FROM quotations WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+        _ => return Ok(None),
+    };
+    let site_id: Option<Option<String>> = conn
+        .query_row(sql, params![id, tenant_id], |r| r.get(0))
+        .optional()?;
+    Ok(site_id.flatten())
 }
 
 fn parse_stored_timestamp_ms(value: &str) -> Option<i64> {

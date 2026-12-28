@@ -1011,8 +1011,8 @@ pub fn get_quotation_by_id(
         Some(actor_id) if actor_id == h.created_by => h.created_by_name.clone(),
         Some(actor_id) => conn
             .query_row(
-                "SELECT name FROM users WHERE id = ?1 LIMIT 1",
-                params![actor_id],
+                "SELECT name FROM users WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+                params![actor_id, tenant_id],
                 |r| r.get(0),
             )
             .optional()?,
@@ -1026,13 +1026,13 @@ pub fn get_quotation_by_id(
             p.name, p.sku, p.tracks_stock, p.tracks_serials,
             coalesce(p.sell_by_fraction, 0), p.fraction_step, p.fraction_minimum
          FROM quotation_items qi
-         INNER JOIN products p ON qi.product_id = p.id
-         LEFT JOIN units u ON qi.unit_id = u.id
+         INNER JOIN products p ON qi.product_id = p.id AND p.tenant_id = ?2
+         LEFT JOIN units u ON qi.unit_id = u.id AND u.tenant_id = ?2
          WHERE qi.quotation_id = ?1
          ORDER BY qi.created_at ASC, qi.id ASC",
     )?;
     let mut items: Vec<QuotationDetailItem> = i_stmt
-        .query_map(params![quotation_id], |r| {
+        .query_map(params![quotation_id, tenant_id], |r| {
             Ok(QuotationDetailItem {
                 id: r.get(0)?,
                 product_id: r.get(1)?,

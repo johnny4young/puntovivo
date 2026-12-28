@@ -605,7 +605,7 @@ pub fn list_sale_drafts(
         vals.push(SqlValue::Text(user_id.to_string()));
     }
 
-    if let Some(reachable_site) = site_filter.or(paired_site_id) {
+    if let Some(reachable_site) = paired_site_id.or(site_filter) {
         conds.push(
             "(s.cash_session_id IS NULL OR s.cash_session_id IN (
                 SELECT id FROM cash_sessions WHERE site_id = ? AND tenant_id = ?

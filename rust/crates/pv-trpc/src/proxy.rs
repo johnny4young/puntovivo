@@ -32,10 +32,11 @@ fn is_hop_by_hop(name: &str) -> bool {
 pub struct FastifyProxy {
     client: reqwest::Client,
     upstream_base: String,
+    trust_proxy: bool,
 }
 
 impl FastifyProxy {
-    pub fn new(upstream_base: impl Into<String>) -> Self {
+    pub fn new(upstream_base: impl Into<String>, trust_proxy: bool) -> Self {
         let base = upstream_base.into().trim_end_matches('/').to_string();
         // Avoid stale HTTP/1.1 keep-alive races against Node's 5s keepAliveTimeout
         // when streaming non-replayable bodies to loopback Fastify.
@@ -47,6 +48,7 @@ impl FastifyProxy {
         Self {
             client,
             upstream_base: base,
+            trust_proxy,
         }
     }
 
@@ -71,7 +73,11 @@ impl FastifyProxy {
 
         let mut builder = self.client.request(method, &target_url);
         for (name, value) in &parts.headers {
-            if is_hop_by_hop(name.as_str()) {
+            if is_hop_by_hop(name.as_str())
+                || (!self.trust_proxy
+                    && (name.as_str().eq_ignore_ascii_case("x-forwarded-for")
+                        || name.as_str().eq_ignore_ascii_case("x-forwarded-proto")))
+            {
                 continue;
             }
             if let Ok(req_name) = reqwest::header::HeaderName::from_bytes(name.as_str().as_bytes())
@@ -96,7 +102,8 @@ impl FastifyProxy {
     }
 
     /// Forwards a sub-slice of a mixed tRPC batch to upstream Fastify and
-    /// returns the decoded per-item JSON envelopes plus any `Set-Cookie` headers.
+    /// returns the decoded per-item JSON envelopes, any `Set-Cookie` headers,
+    /// an optional `Retry-After` header, and the HTTP status.
     pub async fn forward_trpc_subbatch(
         &self,
         method: &Method,
@@ -104,13 +111,26 @@ impl FastifyProxy {
         inputs: &[Option<Value>],
         original_headers: &HeaderMap,
         is_batch: bool,
-    ) -> Result<(Vec<Value>, Vec<HeaderValue>, StatusCode), TrpcError> {
+    ) -> Result<
+        (
+            Vec<Value>,
+            Vec<HeaderValue>,
+            Option<HeaderValue>,
+            StatusCode,
+        ),
+        TrpcError,
+    > {
         let joined = paths.join(",");
         let mut target_url = format!("{}/api/trpc/{joined}", self.upstream_base);
-        let req_method = if *method == Method::POST {
-            reqwest::Method::POST
-        } else {
-            reqwest::Method::GET
+        let req_method = match *method {
+            Method::POST => reqwest::Method::POST,
+            Method::GET => reqwest::Method::GET,
+            _ => {
+                return Err(TrpcError::new(
+                    TrpcCode::MethodNotSupported,
+                    format!("Unsupported HTTP method {method}"),
+                ));
+            }
         };
 
         let mut body_bytes: Option<Bytes> = None;
@@ -158,7 +178,11 @@ impl FastifyProxy {
 
         let mut builder = self.client.request(req_method, &target_url);
         for (name, value) in original_headers {
-            if is_hop_by_hop(name.as_str()) || name.as_str().eq_ignore_ascii_case("content-length")
+            if is_hop_by_hop(name.as_str())
+                || name.as_str().eq_ignore_ascii_case("content-length")
+                || (!self.trust_proxy
+                    && (name.as_str().eq_ignore_ascii_case("x-forwarded-for")
+                        || name.as_str().eq_ignore_ascii_case("x-forwarded-proto")))
             {
                 continue;
             }
@@ -184,6 +208,10 @@ impl FastifyProxy {
 
         let status = StatusCode::from_u16(upstream_res.status().as_u16())
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let retry_after = upstream_res
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
         let mut set_cookies = Vec::new();
         for val in upstream_res.headers().get_all(reqwest::header::SET_COOKIE) {
             if let Ok(hv) = HeaderValue::from_bytes(val.as_bytes()) {
@@ -216,7 +244,7 @@ impl FastifyProxy {
             vec![parsed]
         };
 
-        Ok((items, set_cookies, status))
+        Ok((items, set_cookies, retry_after, status))
     }
 }
 

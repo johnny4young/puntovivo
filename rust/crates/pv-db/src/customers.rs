@@ -9,8 +9,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
+use crate::sales_create::resolve_tenant_currency_code;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -356,7 +356,7 @@ pub fn create_customer_tx(
 
     let normalized_credit_limit = round_money(input.credit_limit.unwrap_or(0.0));
     let credit_limit_currency_code = if normalized_credit_limit > 0.0 {
-        Some(resolve_tenant_locale(conn, tenant_id)?.currency)
+        Some(resolve_tenant_currency_code(conn, tenant_id)?)
     } else {
         None
     };
@@ -436,14 +436,20 @@ pub fn update_customer_tx(
     actor_id: &str,
     input: &UpdateCustomerInput,
 ) -> Result<CustomerRow, CustomerMutationError> {
-    let existing = get_customer_by_id(conn, tenant_id, &input.id)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = get_customer_by_id(&tx, tenant_id, &input.id)?;
     let Some(existing) = existing.filter(|c| c.privacy_status == "active") else {
         return Err(CustomerMutationError::NotFound);
     };
+    if existing.version != input.version {
+        return Err(CustomerMutationError::StaleVersion {
+            expected: input.version,
+        });
+    }
 
     let identification_type_code = match &input.identification_type_id {
         Some(opt) => Some(validate_customer_catalog_code(
-            conn,
+            &tx,
             tenant_id,
             "identification_types",
             opt.as_deref(),
@@ -453,7 +459,7 @@ pub fn update_customer_tx(
     };
     let person_type_code = match &input.person_type_id {
         Some(opt) => Some(validate_customer_catalog_code(
-            conn,
+            &tx,
             tenant_id,
             "person_types",
             opt.as_deref(),
@@ -463,7 +469,7 @@ pub fn update_customer_tx(
     };
     let regime_type_code = match &input.regime_type_id {
         Some(opt) => Some(validate_customer_catalog_code(
-            conn,
+            &tx,
             tenant_id,
             "regime_types",
             opt.as_deref(),
@@ -473,7 +479,7 @@ pub fn update_customer_tx(
     };
     let client_type_code = match &input.client_type_id {
         Some(opt) => Some(validate_customer_catalog_code(
-            conn,
+            &tx,
             tenant_id,
             "client_types",
             opt.as_deref(),
@@ -483,7 +489,7 @@ pub fn update_customer_tx(
     };
     let commercial_activity_code = match &input.commercial_activity_id {
         Some(opt) => Some(validate_customer_catalog_code(
-            conn,
+            &tx,
             tenant_id,
             "commercial_activities",
             opt.as_deref(),
@@ -549,7 +555,7 @@ pub fn update_customer_tx(
     let (next_credit_limit, next_credit_currency) = if let Some(raw_lim) = input.credit_limit {
         let lim = round_money(raw_lim);
         let curr = if lim > 0.0 {
-            Some(resolve_tenant_locale(conn, tenant_id)?.currency)
+            Some(resolve_tenant_currency_code(&tx, tenant_id)?)
         } else {
             None
         };
@@ -645,7 +651,6 @@ pub fn update_customer_tx(
     }
     let sync_payload = Value::Object(sync_map);
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let changed = tx.execute(
         "UPDATE customers
          SET name = ?1, email = ?2, phone = ?3, address = ?4, city = ?5,

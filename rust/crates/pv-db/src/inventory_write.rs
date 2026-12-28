@@ -1541,10 +1541,10 @@ pub fn record_inventory_entry_tx(
         .query_row(
             "SELECT uxp.equivalence, coalesce(u.is_active, 1)
              FROM unit_x_product uxp
-             INNER JOIN units u ON uxp.unit_id = u.id
+             INNER JOIN units u ON uxp.unit_id = u.id AND u.tenant_id = ?3
              WHERE uxp.product_id = ?1 AND uxp.unit_id = ?2
              LIMIT 1",
-            params![args.product_id, args.unit_id],
+            params![args.product_id, args.unit_id, args.tenant_id],
             |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
         )
         .optional()?;

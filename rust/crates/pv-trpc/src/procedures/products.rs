@@ -688,8 +688,28 @@ pub async fn create(
         || parsed.sku.chars().count() > 100
         || !parsed.price.is_finite()
         || parsed.price < 0.0
+        || !parsed.price2.is_finite()
+        || parsed.price2 < 0.0
+        || !parsed.price3.is_finite()
+        || parsed.price3 < 0.0
         || !parsed.cost.is_finite()
         || parsed.cost < 0.0
+        || !parsed.initial_cost.is_finite()
+        || parsed.initial_cost < 0.0
+        || !parsed.margin_percent1.is_finite()
+        || parsed.margin_percent1 < 0.0
+        || !parsed.margin_percent2.is_finite()
+        || parsed.margin_percent2 < 0.0
+        || !parsed.margin_percent3.is_finite()
+        || parsed.margin_percent3 < 0.0
+        || !parsed.margin_amount1.is_finite()
+        || parsed.margin_amount1 < 0.0
+        || !parsed.margin_amount2.is_finite()
+        || parsed.margin_amount2 < 0.0
+        || !parsed.margin_amount3.is_finite()
+        || parsed.margin_amount3 < 0.0
+        || !parsed.returnable_deposit_amount.is_finite()
+        || parsed.returnable_deposit_amount < 0.0
         || !parsed.stock.is_finite()
         || parsed.stock < 0.0
         || !parsed.min_stock.is_finite()

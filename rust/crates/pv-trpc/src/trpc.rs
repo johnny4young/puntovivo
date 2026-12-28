@@ -12,9 +12,23 @@ use http_body_util::BodyExt;
 use serde_json::{Map, Value};
 
 use crate::AppState;
-use crate::context::{RequestContext, build_request_context_and_csrf};
+use crate::context::{RequestContext, build_request_context_and_csrf, confine_to_paired_site};
 use crate::error::{TrpcCode, TrpcError, wrap_success};
 use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
+
+const MAX_TRPC_RAW_PATH_LEN: usize = 1024;
+const MAX_TRPC_BATCH_SIZE: usize = 64;
+
+fn is_valid_procedure_path(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && !segment.starts_with('.')
+        && !segment.ends_with('.')
+        && !segment.contains("..")
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+}
 
 /// Procedures implemented natively in Rust.
 pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
@@ -221,6 +235,19 @@ pub async fn handle_trpc(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ci| ci.0);
+    if raw_paths.len() > MAX_TRPC_RAW_PATH_LEN {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            TrpcError::new(
+                TrpcCode::BadRequest,
+                "Procedure path exceeds maximum length",
+            )
+            .to_wire_json(None),
+            Vec::new(),
+            None,
+        );
+    }
+
     let paths: Vec<String> = raw_paths
         .split(',')
         .map(str::trim)
@@ -233,6 +260,20 @@ pub async fn handle_trpc(
             StatusCode::NOT_FOUND,
             TrpcError::new(TrpcCode::NotFound, "No procedure specified").to_wire_json(None),
             Vec::new(),
+            None,
+        );
+    }
+
+    if paths.len() > MAX_TRPC_BATCH_SIZE || !paths.iter().all(|p| is_valid_procedure_path(p)) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            TrpcError::new(
+                TrpcCode::BadRequest,
+                "Invalid tRPC procedure path or batch size",
+            )
+            .to_wire_json(None),
+            Vec::new(),
+            None,
         );
     }
 
@@ -253,6 +294,7 @@ pub async fn handle_trpc(
                 )
                 .to_wire_json(paths.first().map(String::as_str)),
                 Vec::new(),
+                None,
             ),
         };
     }
@@ -271,6 +313,20 @@ pub async fn handle_trpc(
         .collect();
     let is_batch = query_params.get("batch").is_some_and(|v| v == "1") || paths.len() > 1;
 
+    if method != Method::GET && method != Method::POST {
+        let err = TrpcError::new(
+            TrpcCode::MethodNotSupported,
+            format!("Unsupported HTTP method {method}"),
+        );
+        let wire = err.to_wire_json(paths.first().map(String::as_str));
+        let body_json = if is_batch {
+            Value::Array(vec![wire; paths.len()])
+        } else {
+            wire
+        };
+        return json_response(err.code.http_status(), body_json, Vec::new(), None);
+    }
+
     // Parse inputs from query string (GET) or JSON body (POST).
     let inputs = match extract_inputs(&method, &query_params, body, is_batch, paths.len()).await {
         Ok(v) => v,
@@ -281,7 +337,7 @@ pub async fn handle_trpc(
             } else {
                 wire
             };
-            return json_response(err.code.http_status(), body_json, Vec::new());
+            return json_response(err.code.http_status(), body_json, Vec::new(), None);
         }
     };
 
@@ -312,15 +368,21 @@ pub async fn handle_trpc(
         Ok(Ok(pair)) => pair,
         Ok(Err(err)) => {
             let wire = err.to_wire_json(paths.first().map(String::as_str));
-            return json_response(err.code.http_status(), wire, Vec::new());
+            return json_response(err.code.http_status(), wire, Vec::new(), None);
         }
         Err(e) => {
             let err = TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}"));
-            return json_response(err.code.http_status(), err.to_wire_json(None), Vec::new());
+            return json_response(
+                err.code.http_status(),
+                err.to_wire_json(None),
+                Vec::new(),
+                None,
+            );
         }
     };
 
     let mut response_cookies: Vec<HeaderValue> = Vec::new();
+    let mut response_retry_after: Option<HeaderValue> = None;
     if let Some(c) = initial_csrf_cookie
         && let Ok(hv) = HeaderValue::from_str(&c)
     {
@@ -342,14 +404,6 @@ pub async fn handle_trpc(
             let err = TrpcError::new(
                 TrpcCode::MethodNotSupported,
                 format!("Unsupported GET-request to mutation procedure at path \"{proc_path}\""),
-            );
-            results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
-            continue;
-        }
-        if method != Method::GET && method != Method::POST {
-            let err = TrpcError::new(
-                TrpcCode::MethodNotSupported,
-                format!("Unsupported HTTP method {method}"),
             );
             results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
             continue;
@@ -391,8 +445,15 @@ pub async fn handle_trpc(
                     .forward_trpc_subbatch(&method, &sub_paths, &sub_inputs, &headers, is_batch)
                     .await
                 {
-                    Ok((sub_items, sub_cookies, sub_status)) => {
-                        response_cookies.extend(sub_cookies);
+                    Ok((sub_items, sub_cookies, retry_after, sub_status)) => {
+                        if response_retry_after.is_none() {
+                            response_retry_after = retry_after;
+                        }
+                        // Prepend Fastify sub-batch cookies so Rust-owned auth
+                        // session/CSRF cookies (e.g. auth.login/refresh) stay authoritative.
+                        let mut merged_cookies = sub_cookies;
+                        merged_cookies.extend(response_cookies);
+                        response_cookies = merged_cookies;
                         for (pos, &orig_idx) in fastify_indices.iter().enumerate() {
                             let val = sub_items.get(pos).cloned().unwrap_or_else(|| {
                                 TrpcError::new(
@@ -452,7 +513,7 @@ pub async fn handle_trpc(
             .unwrap_or(Value::Null)
     };
 
-    json_response(status, body_value, response_cookies)
+    json_response(status, body_value, response_cookies, response_retry_after)
 }
 
 async fn dispatch_rust_procedure(
@@ -461,6 +522,27 @@ async fn dispatch_rust_procedure(
     path: &str,
     input: Option<Value>,
 ) -> ProcedureOutcome {
+    let input = if ctx.paired_site_id.is_some() && ctx.tenant_id.is_some() {
+        let db = state.db.clone();
+        let ctx_clone = ctx.clone();
+        let path_owned = path.to_string();
+        match tokio::task::spawn_blocking(move || {
+            confine_to_paired_site(&db, &ctx_clone, &path_owned, input)
+        })
+        .await
+        {
+            Ok(Ok(filtered)) => filtered,
+            Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                )));
+            }
+        }
+    } else {
+        input
+    };
     match path {
         "health.check" => procedures::health::trpc_health_check(),
         "auth.login" => procedures::auth::login(state, ctx, input).await,
@@ -806,12 +888,16 @@ fn json_response(
     status: StatusCode,
     value: Value,
     set_cookies: Vec<HeaderValue>,
+    retry_after: Option<HeaderValue>,
 ) -> Response<Body> {
     let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
     let mut builder = Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8");
     if let Some(headers) = builder.headers_mut() {
+        if let Some(ra) = retry_after {
+            headers.insert(header::RETRY_AFTER, ra);
+        }
         // Keep the last Set-Cookie per cookie name so session cookies minted
         // by auth.login/refresh supersede any pre-auth cookie from the hook.
         let mut deduped: Vec<(Option<String>, HeaderValue)> = Vec::new();

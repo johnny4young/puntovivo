@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
 use crate::products::{ProductDetail, get_product_by_id};
+use crate::sales_create::resolve_tenant_currency_code;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -650,7 +650,7 @@ pub fn create_product_fast_path_tx(
         },
     )?;
 
-    let product_currency_code = resolve_tenant_locale(conn, tenant_id)?.currency;
+    let product_currency_code = resolve_tenant_currency_code(conn, tenant_id)?;
     let opening_initial_cost = if input.initial_cost > 0.0 || input.stock <= 0.0 {
         round_money(input.initial_cost)
     } else {
@@ -1252,6 +1252,26 @@ pub fn update_product_fast_path_tx(
             Some(&input.id),
             next_barcode.as_deref(),
         )?;
+        // When reactivating an inactive product, also verify none of its
+        // package barcodes collide with currently active products.
+        if !existing.is_active {
+            let mut pkg_stmt = tx.prepare(
+                "SELECT barcode FROM unit_x_product
+                 WHERE product_id = ?1 AND barcode IS NOT NULL AND trim(barcode) <> ''",
+            )?;
+            let pkg_barcodes: Vec<String> = pkg_stmt
+                .query_map(params![input.id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(pkg_stmt);
+            for pkg_bc in &pkg_barcodes {
+                assert_unique_product_barcode_in_tx(
+                    &tx,
+                    tenant_id,
+                    Some(&input.id),
+                    Some(pkg_bc.as_str()),
+                )?;
+            }
+        }
     }
 
     let changed = tx.execute(

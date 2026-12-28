@@ -745,7 +745,7 @@ pub async fn open(
                 TrpcCode::BadRequest,
                 "An active site is required before opening a cash session",
             )
-            .with_error_code("SITE_REQUIRED");
+            .with_error_code("CASH_SESSION_SITE_REQUIRED");
             finish_critical_command_err(&db, &tenant_id, "cashSessions.open", &cmd, &err);
             return Err(err);
         };

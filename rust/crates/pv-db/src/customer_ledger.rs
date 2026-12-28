@@ -575,6 +575,16 @@ pub fn add_customer_till_payment_tx(
     let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+    // Always re-verify the cash session inside the writer lock, even when the
+    // payment settles a sub-unit payable rounding residual with cash_amount == 0.
+    if !assert_cash_session_still_open(&tx, tenant_id, &session.id)? {
+        return Err(CustomerLedgerError::BadRequest {
+            error_code: Some("CASH_SESSION_REQUIRED"),
+            message: "Cash session is no longer open".to_string(),
+            details: None,
+        });
+    }
+
     let owed = read_customer_balance(&tx, tenant_id, customer_id)?;
     assert_cash_payment_payable(plan, amount, owed, &currency_code)?;
     if amount > owed {

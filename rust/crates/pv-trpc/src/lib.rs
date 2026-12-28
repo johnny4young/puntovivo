@@ -14,11 +14,15 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::DefaultBodyLimit;
-use axum::http::{HeaderName, HeaderValue, Method, header};
+use axum::http::{HeaderName, HeaderValue, Method, Request, Response, header};
+use axum::middleware::{self, Next};
 use axum::routing::{any, get, post};
+use base64::Engine as _;
 use pv_db::audit::AuditAnchorKey;
 use pv_db::{DatabaseConfig, DbError, DbPool};
+use rand::RngCore;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -48,6 +52,97 @@ pub struct ServerConfig {
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
     pub static_web_dir: Option<PathBuf>,
+}
+
+const KNOWN_PLACEHOLDER_SECRETS: &[&str] = &[
+    "puntovivo-dev-jwt-secret",
+    "dev-secret",
+    "change-me",
+    "changeme",
+    "secret",
+    "jwt-secret",
+];
+
+fn generate_ephemeral_jwt_secret() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// Validates JWT secret & LAN origin policy matching `packages/server/src/server/config.ts`.
+pub fn validate_security_policy(
+    authority_mode: &str,
+    runtime_env: &str,
+    explicit_jwt_secret: Option<&str>,
+    allowed_lan_origins: &[String],
+) -> Result<String, String> {
+    let is_site_hub = authority_mode == "site_hub";
+    let is_prod = runtime_env.eq_ignore_ascii_case("production");
+
+    let check_strength = |secret: &str| -> Vec<&'static str> {
+        let mut errs = Vec::new();
+        if secret.len() < 32 {
+            errs.push("at least 32 characters");
+        }
+        let unique: HashSet<char> = secret.chars().collect();
+        if unique.len() < 8 {
+            errs.push("at least 8 distinct characters");
+        }
+        let lower = secret.to_ascii_lowercase();
+        if KNOWN_PLACEHOLDER_SECRETS
+            .iter()
+            .any(|p| lower == *p || lower.contains("dev-jwt-secret"))
+        {
+            errs.push("non-placeholder value");
+        }
+        errs
+    };
+
+    if is_site_hub {
+        let mut missing = Vec::new();
+        match explicit_jwt_secret {
+            None => {
+                missing.push("JWT_SECRET (explicit, >=32 chars, >=8 distinct chars)".to_string())
+            }
+            Some(s) => {
+                let failures = check_strength(s);
+                if !failures.is_empty() {
+                    missing.push(format!("JWT_SECRET ({})", failures.join(", ")));
+                }
+            }
+        }
+        if allowed_lan_origins.is_empty() {
+            missing.push("PUNTOVIVO_ALLOWED_LAN_ORIGINS".to_string());
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "[runtime-config] site_hub mode requires explicit {}",
+                missing.join(" and ")
+            ));
+        }
+        return Ok(explicit_jwt_secret.unwrap().to_string());
+    }
+
+    if is_prod {
+        match explicit_jwt_secret {
+            Some(s) if check_strength(s).is_empty() => return Ok(s.to_string()),
+            Some(s) => {
+                return Err(format!(
+                    "[runtime-config] production mode requires strong JWT_SECRET ({})",
+                    check_strength(s).join(", ")
+                ));
+            }
+            None => {
+                return Err(
+                    "[runtime-config] production mode requires explicit JWT_SECRET".to_string(),
+                );
+            }
+        }
+    }
+
+    Ok(explicit_jwt_secret
+        .map(ToString::to_string)
+        .unwrap_or_else(generate_ephemeral_jwt_secret))
 }
 
 impl ServerConfig {
@@ -85,17 +180,47 @@ impl ServerConfig {
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(pv_db::DEFAULT_SQLITE_MMAP_BYTES);
-        let jwt_secret = std::env::var("JWT_SECRET")
-            .or_else(|_| std::env::var("PUNTOVIVO_JWT_SECRET"))
-            .unwrap_or_else(|_| "puntovivo-dev-jwt-secret".to_string());
         let authority_mode = std::env::var("PUNTOVIVO_AUTHORITY_MODE")
             .unwrap_or_else(|_| "device_local".to_string());
+        let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var("NODE_ENV")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_else(|| "development".to_string());
+        let explicit_jwt_secret = std::env::var("JWT_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("PUNTOVIVO_JWT_SECRET")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        let allowed_lan_origins: Vec<String> = std::env::var("PUNTOVIVO_ALLOWED_LAN_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        let jwt_secret = validate_security_policy(
+            &authority_mode,
+            &runtime_env,
+            explicit_jwt_secret.as_deref(),
+            &allowed_lan_origins,
+        )
+        .unwrap_or_else(|msg| panic!("{msg}"));
         let app_version =
             std::env::var("PUNTOVIVO_APP_VERSION").unwrap_or_else(|_| "0.1.0-rs".to_string());
         let upstream_fastify_url = std::env::var("PUNTOVIVO_FASTIFY_UPSTREAM")
             .ok()
             .filter(|s| !s.is_empty());
-        let cors_origins = std::env::var("CORS_ORIGIN")
+        let mut cors_origins: Vec<String> = std::env::var("CORS_ORIGIN")
             .unwrap_or_else(|_| {
                 "http://localhost:3000,http://localhost:5173,http://127.0.0.1:3000,http://127.0.0.1:5173"
                     .to_string()
@@ -105,6 +230,13 @@ impl ServerConfig {
             .filter(|s| !s.is_empty())
             .map(ToString::to_string)
             .collect();
+        if authority_mode == "site_hub" {
+            for origin in allowed_lan_origins {
+                if !cors_origins.contains(&origin) {
+                    cors_origins.push(origin);
+                }
+            }
+        }
         let force_secure_cookies = std::env::var("PUNTOVIVO_SECURE_COOKIES")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let disabled_procedures = std::env::var("PUNTOVIVO_RS_DISABLED_PROCEDURES")
@@ -168,10 +300,11 @@ impl AppState {
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
         let db = DbPool::open(&db_cfg)?;
         let routes = RouteTable::wave1(&config.disabled_procedures);
+        let trust_proxy = config.authority_mode == "site_hub";
         let proxy = config
             .upstream_fastify_url
             .as_ref()
-            .map(|url| FastifyProxy::new(url.clone()));
+            .map(|url| FastifyProxy::new(url.clone(), trust_proxy));
         let audit_anchor = config
             .audit_anchor_key
             .as_deref()
@@ -185,6 +318,31 @@ impl AppState {
             audit_anchor,
         })
     }
+}
+
+async fn apply_security_headers(req: Request<Body>, next: Next) -> Response<Body> {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::X_FRAME_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("DENY"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    headers
+        .entry(HeaderName::from_static("cross-origin-resource-policy"))
+        .or_insert_with(|| HeaderValue::from_static("same-site"));
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| {
+            HeaderValue::from_static(
+                "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'",
+            )
+        });
+    res
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -242,6 +400,7 @@ pub fn build_router(state: AppState) -> Router {
 
     routed
         .layer(DefaultBodyLimit::max(SERVER_BODY_LIMIT_BYTES))
+        .layer(middleware::from_fn(apply_security_headers))
         .layer(cors)
         .with_state(state)
 }
@@ -862,8 +1021,8 @@ mod tests {
             .unwrap();
         assert_eq!(bad_pub.status(), StatusCode::FORBIDDEN);
 
-        // Internal publish with valid token delivers to the live SSE subscriber.
-        let ok_pub = app
+        // Internal publish without ConnectInfo fails closed (403).
+        let no_peer_pub = app
             .clone()
             .oneshot(
                 Request::post("/api/internal/realtime/publish")
@@ -877,6 +1036,21 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(no_peer_pub.status(), StatusCode::FORBIDDEN);
+
+        // Internal publish with loopback ConnectInfo and valid token delivers to the live SSE subscriber.
+        let mut ok_req = Request::post("/api/internal/realtime/publish")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-puntovivo-internal-token", "test-internal-bridge-token")
+            .body(Body::from(
+                json!({"eventName":"sales.completed","data":{"id":"sale-1"},"tenantId":"t1"})
+                    .to_string(),
+            ))
+            .unwrap();
+        ok_req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "127.0.0.1:43210".parse::<SocketAddr>().unwrap(),
+        ));
+        let ok_pub = app.clone().oneshot(ok_req).await.unwrap();
         assert_eq!(ok_pub.status(), StatusCode::ACCEPTED);
         let next_frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
         let next_text = String::from_utf8(next_frame.to_vec()).unwrap();
@@ -1026,5 +1200,242 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn security_policy_rejects_weak_secrets_in_site_hub_and_production() {
+        assert!(validate_security_policy("site_hub", "development", None, &[]).is_err());
+        assert!(
+            validate_security_policy(
+                "site_hub",
+                "development",
+                Some("puntovivo-dev-jwt-secret-long-enough-123456"),
+                &["http://192.168.1.10:3000".into()],
+            )
+            .is_err()
+        );
+        assert!(
+            validate_security_policy(
+                "site_hub",
+                "development",
+                Some("a".repeat(40).as_str()),
+                &["http://192.168.1.10:3000".into()],
+            )
+            .is_err()
+        );
+        assert!(
+            validate_security_policy(
+                "site_hub",
+                "development",
+                Some("S3cur3-Random-Production-Secret-Value-2026!"),
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            validate_security_policy(
+                "site_hub",
+                "development",
+                Some("S3cur3-Random-Production-Secret-Value-2026!"),
+                &["http://192.168.1.10:3000".into()],
+            )
+            .is_ok()
+        );
+        assert!(validate_security_policy("device_local", "production", None, &[]).is_err());
+        let ephemeral = validate_security_policy("device_local", "development", None, &[]).unwrap();
+        assert_ne!(ephemeral, "puntovivo-dev-jwt-secret");
+        assert!(ephemeral.len() >= 32);
+    }
+
+    #[tokio::test]
+    async fn security_headers_multi_cookie_csrf_batch_validation_and_paired_confinement() {
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            db_path: ":memory:".to_string(),
+            encryption_key: None,
+            busy_timeout_ms: 5000,
+            db_pool_size: 1,
+            db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
+            db_mmap_size_bytes: pv_db::DEFAULT_SQLITE_MMAP_BYTES,
+            jwt_secret: "test-secret-0123456789abcdef-strong-value".to_string(),
+            authority_mode: "device_local".to_string(),
+            app_version: "1.25.0-test".to_string(),
+            upstream_fastify_url: None,
+            cors_origins: vec!["http://localhost:3000".to_string()],
+            force_secure_cookies: false,
+            disabled_procedures: HashSet::new(),
+            internal_publish_token: None,
+            audit_anchor_key: None,
+            static_web_dir: None,
+        };
+        let state = AppState::open(cfg).expect("open memory db");
+        let _ = seed_test_db(&state.db);
+        // Add second site, paired device on s1, and a sale on s2.
+        state
+            .db
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "INSERT OR IGNORE INTO sites (id, tenant_id, name, is_active) VALUES ('s2', 't1', 'Sucursal 2', 1);
+                     INSERT OR IGNORE INTO devices (id, tenant_id, name, authority_role, paired_site_id, is_active, identity_version)
+                       VALUES ('dev-paired', 't1', 'Caja 1', 'hub_client', 's1', 1, 1);
+                     CREATE TABLE IF NOT EXISTS cash_sessions (
+                        id TEXT PRIMARY KEY,
+                        tenant_id TEXT NOT NULL,
+                        site_id TEXT NOT NULL
+                     );
+                     ALTER TABLE sales ADD COLUMN site_id TEXT;
+                     ALTER TABLE sales ADD COLUMN cash_session_id TEXT;
+                     INSERT OR IGNORE INTO sales (id, tenant_id, site_id, status) VALUES ('sale-s2', 't1', 's2', 'completed');",
+                )?;
+                Ok::<_, pv_db::DbError>(())
+            })
+            .unwrap();
+        let app = build_router(state);
+
+        // 1. Security headers present on /api/health.
+        let health = app
+            .clone()
+            .oneshot(Request::get("/api/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(
+            health
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            health.headers().get(header::X_FRAME_OPTIONS).unwrap(),
+            "DENY"
+        );
+        assert!(
+            health
+                .headers()
+                .contains_key(header::CONTENT_SECURITY_POLICY)
+        );
+
+        // 2. Path traversal and unsupported methods rejected before dispatch/forwarding.
+        let trav = app
+            .clone()
+            .oneshot(
+                Request::get("/api/trpc/health.check,..%2Fhealth?batch=1&input=%7B%7D")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(trav.status(), StatusCode::BAD_REQUEST);
+
+        let bad_method = app
+            .clone()
+            .oneshot(
+                Request::delete("/api/trpc/health.check,companies.list?batch=1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        // 3. Login with spoofed X-Forwarded-Proto in device_local does NOT mark cookies Secure,
+        // and pairs session to dev-paired (site s1).
+        let login_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.login?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-forwarded-proto", "https")
+                    .header("x-device-id", "dev-paired")
+                    .body(Body::from(
+                        json!({"0":{"email":"admin@tienda.co","password":"CashierPass1!"}})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login_resp.status(), StatusCode::OK);
+        let mut refresh_val = String::new();
+        for cookie in login_resp.headers().get_all(header::SET_COOKIE) {
+            let s = cookie.to_str().unwrap();
+            assert!(
+                !s.contains("; Secure"),
+                "device_local must ignore X-Forwarded-Proto"
+            );
+            if let Some(rest) = s.strip_prefix("puntovivo_refresh=") {
+                refresh_val = rest.split(';').next().unwrap().to_string();
+            }
+        }
+        let login_json: Value =
+            serde_json::from_slice(&login_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let token = login_json[0]["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 4. Multi-Cookie header CSRF check: refresh cookie in 2nd Cookie header MUST require CSRF.
+        let csrf_bypass_attempt = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/auth.logout?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::COOKIE, "other=1")
+                    .header(header::COOKIE, format!("puntovivo_refresh={refresh_val}"))
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(csrf_bypass_attempt.status(), StatusCode::FORBIDDEN);
+
+        // 5. Centralized paired-terminal confinement blocks Site B record/site mutations.
+        let cross_site_update = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/sales.update?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("x-device-id", "dev-paired")
+                    .body(Body::from(
+                        json!({"0":{"id":"sale-s2","notes":"tamper"}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site_update.status(), StatusCode::FORBIDDEN);
+        let cross_body: Value = serde_json::from_slice(
+            &cross_site_update
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            cross_body[0]["error"]["data"]["errorCode"],
+            "DEVICE_PAIRED_SITE_MISMATCH"
+        );
+
+        let cross_site_transfer = app
+            .clone()
+            .oneshot(
+                Request::post("/api/trpc/transfers.create?batch=1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header("x-device-id", "dev-paired")
+                    .body(Body::from(
+                        json!({"0":{"fromSiteId":"s2","toSiteId":"s1","items":[]}}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_site_transfer.status(), StatusCode::FORBIDDEN);
     }
 }

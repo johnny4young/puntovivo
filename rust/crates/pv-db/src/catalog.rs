@@ -942,7 +942,7 @@ pub fn set_site_quick_key_tx(
             "UPDATE site_quick_keys
              SET kind = ?1, product_id = ?2, unit_id = ?3, label = ?4, colour = ?5,
                  updated_at = ?6, updated_by = ?7
-             WHERE id = ?8",
+             WHERE id = ?8 AND tenant_id = ?9",
             params![
                 input.kind,
                 input.product_id,
@@ -952,6 +952,7 @@ pub fn set_site_quick_key_tx(
                 now,
                 user_id,
                 existing.id,
+                tenant_id,
             ],
         )?;
     } else {
