@@ -68,6 +68,20 @@ pub enum DbError {
     Sqlite(#[from] rusqlite::Error),
     #[error("database pool poisoned")]
     PoolPoisoned,
+    #[error("the authenticated user or device changed while the command was running")]
+    AuthIdentityChanged,
+    #[error("the command reservation changed before the transaction could commit")]
+    CommandLeaseLost,
+}
+
+impl DbError {
+    /// Another writer held the lock past the busy timeout, so a retry is safe.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Sqlite(err) if matches!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -367,19 +381,28 @@ impl DbPool {
     }
 }
 
-/// Verifies that `site_id` exists, is active, and belongs to `tenant_id`.
+/// Whether `site_id` belongs to `tenant_id`. A closed site counts, so its history stays readable.
 pub fn ensure_tenant_site(
     conn: &Connection,
     tenant_id: &str,
     site_id: &str,
 ) -> Result<bool, DbError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 LIMIT 1",
-    )?;
-    let exists: Option<i64> = rusqlite::OptionalExtension::optional(
-        stmt.query_row(rusqlite::params![site_id, tenant_id], |row| row.get(0)),
-    )?;
-    Ok(exists.is_some())
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 LIMIT 1")?
+        .exists(rusqlite::params![site_id, tenant_id])?)
+}
+
+/// Whether a request may work at `site_id`: it belongs to `tenant_id` and is still open.
+pub fn is_active_tenant_site(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<bool, DbError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 LIMIT 1",
+        )?
+        .exists(rusqlite::params![site_id, tenant_id])?)
 }
 
 /// Generates a 21-character URL-safe ID matching Node's `nanoid()`.
@@ -439,7 +462,9 @@ mod tests {
             )?;
             assert!(ensure_tenant_site(conn, "t1", "s1")?);
             assert!(!ensure_tenant_site(conn, "t1", "s2")?);
-            assert!(!ensure_tenant_site(conn, "t1", "s3")?);
+            assert!(ensure_tenant_site(conn, "t1", "s3")?);
+            assert!(is_active_tenant_site(conn, "t1", "s1")?);
+            assert!(!is_active_tenant_site(conn, "t1", "s3")?);
             Ok(())
         })
         .expect("site checks");

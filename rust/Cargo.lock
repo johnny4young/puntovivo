@@ -2220,6 +2220,7 @@ dependencies = [
  "http",
  "http-body-util",
  "jsonwebtoken",
+ "percent-encoding",
  "pv-db",
  "rand 0.8.8",
  "reqwest",

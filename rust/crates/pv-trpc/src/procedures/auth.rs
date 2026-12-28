@@ -27,15 +27,9 @@ use crate::security::{
     hash_password_blocking, needs_rehash, sign_jwt, verify_password_blocking,
 };
 
-const MAX_CONCURRENT_ARGON2_VERIFY: usize = 4;
 const REFRESH_RATE_LIMIT_MAX: u32 = 30;
 const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
 const REFRESH_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
-
-fn argon2_semaphore() -> &'static tokio::sync::Semaphore {
-    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_ARGON2_VERIFY))
-}
 
 fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
     static BUCKETS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
@@ -161,17 +155,6 @@ pub async fn login(
     let secure_cookies = ctx.secure_cookies;
     let password = parsed.password;
 
-    // Bound concurrent 64 MiB Argon2id hashes to prevent OOM on 4 GB tills.
-    let _argon2_permit = match argon2_semaphore().acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::InternalServerError,
-                "Authentication verifier unavailable",
-            )));
-        }
-    };
-
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let now_ms = now_epoch_ms();
 
@@ -218,7 +201,7 @@ pub async fn login(
         let Some(user) = user_opt else {
             // Equalize timing against unknown-email probes.
             let _ = verify_password_blocking(dummy_hash, &password);
-            let _ = db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()));
+            db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()))?;
             return Err(
                 TrpcError::new(TrpcCode::Unauthorized, "Email or password is incorrect")
                     .with_error_code("AUTH_INVALID_CREDENTIALS"),
@@ -228,7 +211,7 @@ pub async fn login(
         // Verify password BEFORE checking is_active to prevent timing enumeration.
         let valid_password = verify_password_blocking(&user.password_hash, &password);
         if !valid_password {
-            let _ = db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()));
+            db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()))?;
             return Err(
                 TrpcError::new(TrpcCode::Unauthorized, "Email or password is incorrect")
                     .with_error_code("AUTH_INVALID_CREDENTIALS"),
@@ -236,7 +219,7 @@ pub async fn login(
         }
 
         if !user.is_active {
-            let _ = db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()));
+            db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()))?;
             return Err(TrpcError::new(
                 TrpcCode::Unauthorized,
                 "Your account has been disabled. Please contact an administrator.",
@@ -246,7 +229,7 @@ pub async fn login(
 
         let tenant = db.with_conn(|conn| find_tenant_by_id(conn, &user.tenant_id))?;
         let Some(tenant) = tenant.filter(|t| t.is_active) else {
-            let _ = db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()));
+            db.with_conn(|conn| register_login_failure(conn, &ip, &email, now_epoch_ms()))?;
             return Err(TrpcError::new(
                 TrpcCode::Unauthorized,
                 "Your organization has been disabled. Please contact support.",
@@ -351,17 +334,6 @@ pub async fn me(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
     };
 
     let db = state.db.clone();
-    // Bound concurrent 64 MiB Argon2id hashes to prevent OOM on 4 GB tills.
-    let _argon2_permit = match argon2_semaphore().acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::InternalServerError,
-                "Authentication verifier unavailable",
-            )));
-        }
-    };
-
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let (user, tenant, pwd_state) = db.with_conn(|conn| {
             let Some(user) = find_user_by_id(conn, &auth_user.id)? else {
@@ -661,17 +633,6 @@ pub async fn switchable_cashiers(state: &AppState, ctx: &RequestContext) -> Proc
     }
 
     let db = state.db.clone();
-    // Bound concurrent 64 MiB Argon2id hashes to prevent OOM on 4 GB tills.
-    let _argon2_permit = match argon2_semaphore().acquire().await {
-        Ok(permit) => permit,
-        Err(_) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::InternalServerError,
-                "Authentication verifier unavailable",
-            )));
-        }
-    };
-
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let rows = db.with_conn(|conn| list_switchable_cashiers(conn, &tenant_id, &user.id))?;
         let val = serde_json::to_value(rows)

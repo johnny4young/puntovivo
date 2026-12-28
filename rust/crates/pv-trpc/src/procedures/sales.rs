@@ -1,7 +1,6 @@
 //! Sales procedures: `sales.list`, `sales.summary`, `sales.findByReceipt`,
 //! `sales.getById`, `sales.create`, and `sales.void` (retail POS fast paths).
 
-use pv_db::ensure_tenant_site;
 use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::now_iso_utc;
 use pv_db::sales::{
@@ -14,11 +13,12 @@ use pv_db::sales_create::{
 };
 use pv_db::sales_read::{
     DraftAccessError, GetSaleRecordOutcome, check_can_view_sale_draft, get_sale_record,
-    site_of_sale,
+    resolve_sale_result_ref, site_of_sale,
 };
 use pv_db::sales_void::{
     VoidSaleError, VoidSaleInput, is_void_fast_path_eligible, void_retail_sale_tx,
 };
+use pv_db::{DbPool, ensure_tenant_site};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -380,6 +380,14 @@ pub async fn get_by_id(
     }
 }
 
+fn replay_sale_command(db: &DbPool, tenant_id: &str, cached: Value) -> ProcedureOutcome {
+    match db.with_conn(|conn| resolve_sale_result_ref(conn, tenant_id, cached)) {
+        Ok(Some(sale)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(sale))),
+        Ok(None) => ProcedureOutcome::FallbackToFastify,
+        Err(err) => ProcedureOutcome::Handled(Err(err.into())),
+    }
+}
+
 fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
     match err {
         CreateSaleError::PaymentStatusReturnManaged => TrpcError::new(
@@ -524,16 +532,6 @@ fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
         )
         .with_error_code("INVENTORY_VALUE_CHANGED"),
         CreateSaleError::InvalidInput(msg) => TrpcError::new(TrpcCode::BadRequest, msg),
-        CreateSaleError::AuthIdentityChanged => TrpcError::new(
-            TrpcCode::Unauthorized,
-            "Another staff member is active on this device. Switch user or sign in again.",
-        )
-        .with_error_code("AUTH_IDENTITY_CHANGED"),
-        CreateSaleError::IdempotencyLeaseLost => TrpcError::new(
-            TrpcCode::Conflict,
-            "Command reservation expired or was superseded; retry the sale",
-        )
-        .with_error_code("COMMAND_IN_PROGRESS"),
         CreateSaleError::FallbackRequired => {
             TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
         }
@@ -607,10 +605,7 @@ pub async fn create(
                 &raw_for_hash,
             ) {
                 Ok(CriticalCommandGate::Cached(cached)) => {
-                    return (
-                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached))),
-                        None,
-                    );
+                    return (replay_sale_command(&db, &tenant_id, cached), None);
                 }
                 Ok(CriticalCommandGate::Proceed(c)) => c,
                 Err(err) => return (ProcedureOutcome::Handled(Err(err)), None),
@@ -618,7 +613,7 @@ pub async fn create(
 
             let idem_guard = TxIdempotencyGuard {
                 device_id: &cmd.device_id,
-                device_identity_version: cmd.device_identity_version,
+                identity: cmd.identity(),
                 idempotency_key: &cmd.envelope.idempotency_key,
                 operation_kind: "sales.create",
                 reservation_id: &cmd.reservation_id,
@@ -854,16 +849,6 @@ fn map_void_sale_error(err: VoidSaleError) -> TrpcError {
             "Sale was modified concurrently; retry the void",
         )
         .with_error_code("SALE_VOID_CONCURRENT_MODIFICATION"),
-        VoidSaleError::AuthIdentityChanged => TrpcError::new(
-            TrpcCode::Unauthorized,
-            "Another staff member is active on this device. Switch user or sign in again.",
-        )
-        .with_error_code("AUTH_IDENTITY_CHANGED"),
-        VoidSaleError::IdempotencyLeaseLost => TrpcError::new(
-            TrpcCode::Conflict,
-            "Command reservation expired or was superseded; retry the void",
-        )
-        .with_error_code("COMMAND_IN_PROGRESS"),
         VoidSaleError::FallbackRequired => {
             TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
         }
@@ -948,10 +933,7 @@ pub async fn void_sale(
                 &raw_for_hash,
             ) {
                 Ok(CriticalCommandGate::Cached(cached)) => {
-                    return (
-                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached))),
-                        None,
-                    );
+                    return (replay_sale_command(&db, &tenant_id, cached), None);
                 }
                 Ok(CriticalCommandGate::Proceed(c)) => c,
                 Err(err) => return (ProcedureOutcome::Handled(Err(err)), None),
@@ -959,7 +941,7 @@ pub async fn void_sale(
 
             let idem_guard = TxIdempotencyGuard {
                 device_id: &cmd.device_id,
-                device_identity_version: cmd.device_identity_version,
+                identity: cmd.identity(),
                 idempotency_key: &cmd.envelope.idempotency_key,
                 operation_kind: "sales.void",
                 reservation_id: &cmd.reservation_id,
@@ -1158,6 +1140,21 @@ pub async fn sales_list_drafts(
         .with_zod_field_error("perPage", "perPage must be between 1 and 200")));
     }
 
+    let search = parsed
+        .search
+        .map(|raw| raw.trim().to_string())
+        .filter(|text| !text.is_empty());
+    if search
+        .as_deref()
+        .is_some_and(|text| text.encode_utf16().count() > 120)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "search must be at most 120 characters",
+        )
+        .with_zod_field_error("search", "search must be at most 120 characters")));
+    }
+
     let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.listDrafts", None) {
         Ok(pair) => (pair.0.clone(), pair.1.to_string()),
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
@@ -1172,7 +1169,6 @@ pub async fn sales_list_drafts(
     let db = state.db.clone();
     let paired_site_id = ctx.paired_site_id.clone();
     let site_filter = parsed.site_id;
-    let search = parsed.search;
     let page = parsed.page;
     let per_page = parsed.per_page;
 

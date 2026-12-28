@@ -3,7 +3,7 @@
 //! - Argon2id (64 MiB, t=3, p=4) PHC strings matching Node `argon2`
 //! - Session-bound HMAC-SHA256 CSRF tokens matching `security/csrf.ts`
 
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -75,7 +75,41 @@ fn pinned_argon2() -> Argon2<'static> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
 }
 
+/// Bounds concurrent Argon2id work: each hash takes 64 MiB and a till can have 4 GB.
+pub(crate) struct Argon2Slots {
+    in_use: Mutex<usize>,
+    released: Condvar,
+}
+
+pub(crate) struct Argon2Slot(&'static Argon2Slots);
+
+impl Argon2Slots {
+    pub(crate) const MAX: usize = 4;
+
+    pub(crate) fn acquire() -> Argon2Slot {
+        static SLOTS: Argon2Slots = Argon2Slots {
+            in_use: Mutex::new(0),
+            released: Condvar::new(),
+        };
+        let in_use = SLOTS.in_use.lock().unwrap_or_else(|e| e.into_inner());
+        let mut in_use = SLOTS
+            .released
+            .wait_while(in_use, |n| *n >= Self::MAX)
+            .unwrap_or_else(|e| e.into_inner());
+        *in_use += 1;
+        Argon2Slot(&SLOTS)
+    }
+}
+
+impl Drop for Argon2Slot {
+    fn drop(&mut self) {
+        *self.0.in_use.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.released.notify_one();
+    }
+}
+
 pub fn hash_password_blocking(plaintext: &str) -> Result<String, String> {
+    let _slot = Argon2Slots::acquire();
     let mut salt_bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt_bytes);
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|e| e.to_string())?;
@@ -89,6 +123,7 @@ pub fn verify_password_blocking(stored_hash: &str, plaintext: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(stored_hash) else {
         return false;
     };
+    let _slot = Argon2Slots::acquire();
     Argon2::default()
         .verify_password(plaintext.as_bytes(), &parsed)
         .is_ok()

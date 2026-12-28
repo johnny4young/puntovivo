@@ -238,6 +238,11 @@ pub async fn update(
         )));
     }
 
+    // Fastify stores the name ICU considers canonical, which the time zone database here does not know.
+    if matches!(timezone_override, Some(Some(_))) {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
     let input = UpdateTenantLocaleInput {
         version: parsed.version,
         country_code,

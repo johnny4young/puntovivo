@@ -127,16 +127,15 @@ fn parse_js_array_index(key: &str) -> Option<u32> {
     if idx == u32::MAX { None } else { Some(idx) }
 }
 
-fn push_js_number(n: &serde_json::Number, buf: &mut String) {
-    if let Some(f) = n.as_f64()
-        && f.is_finite()
-        && f.fract() == 0.0
-        && f.abs() <= 9_007_199_254_740_991.0
-    {
-        buf.push_str(&(f as i64).to_string());
-        return;
+/// Formats a number as JS `String(n)`: plain digits from 1e-6 up to 1e21, else an exponent.
+pub(crate) fn js_number(n: &serde_json::Number) -> String {
+    match n.as_f64() {
+        Some(0.0) => "0".to_string(),
+        Some(f) if (1e-6..1e21).contains(&f.abs()) => f.to_string(),
+        Some(f) if f.abs() >= 1e21 => format!("{f:e}").replace('e', "e+"),
+        Some(f) => format!("{f:e}"),
+        None => n.to_string(),
     }
-    buf.push_str(&n.to_string());
 }
 
 /// Serializes a `serde_json::Value` matching JS `JSON.stringify(JSON.parse(...))`:
@@ -146,7 +145,7 @@ pub(crate) fn serialize_js_canonical_json(value: &Value, buf: &mut String) {
     match value {
         Value::Null => buf.push_str("null"),
         Value::Bool(b) => buf.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => push_js_number(n, buf),
+        Value::Number(n) => buf.push_str(&js_number(n)),
         Value::String(s) => {
             buf.push_str(&serde_json::to_string(s).expect("string json"));
         }

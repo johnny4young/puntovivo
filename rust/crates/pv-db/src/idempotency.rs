@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::audit::js_number;
 use crate::{DbError, epoch_ms_to_iso_utc, nanoid_21, now_epoch_ms, now_iso_utc};
 
 pub const IDEMPOTENCY_DEFAULT_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -20,16 +21,7 @@ pub fn canonicalize_json(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        Value::Number(n) => {
-            if let Some(f) = n.as_f64()
-                && f.is_finite()
-                && f.fract() == 0.0
-                && f.abs() <= 9_007_199_254_740_991.0
-            {
-                return (f as i64).to_string();
-            }
-            n.to_string()
-        }
+        Value::Number(n) => js_number(n),
         Value::String(s) => serde_json::to_string(s).expect("string json"),
         Value::Array(arr) => {
             let parts: Vec<String> = arr.iter().map(canonicalize_json).collect();
@@ -93,10 +85,19 @@ pub struct IdempotencyLookup<'a> {
     pub operation_kind: &'a str,
 }
 
+/// Who reserved a command, rechecked before its transaction commits.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandIdentity<'a> {
+    pub user_id: &'a str,
+    pub role: &'a str,
+    pub session_version: i64,
+    pub device_identity_version: i64,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TxIdempotencyGuard<'a> {
     pub device_id: &'a str,
-    pub device_identity_version: i64,
+    pub identity: CommandIdentity<'a>,
     pub idempotency_key: &'a str,
     pub operation_kind: &'a str,
     pub reservation_id: &'a str,
@@ -289,16 +290,21 @@ pub fn complete_idempotency_key(
     Ok(changed == 1)
 }
 
-/// Completes a reserved idempotency key inside the caller's write transaction,
-/// failing closed if the lease was lost or replaced concurrently.
-pub fn complete_idempotency_key_in_tx(
+/// Completes a command as the last write of its transaction. An error must roll the
+/// transaction back: the actor changed, or a retry took over the reservation.
+pub fn complete_command_in_tx(
     tx: &Transaction<'_>,
     lookup: &IdempotencyLookup<'_>,
+    identity: &CommandIdentity<'_>,
     reservation_id: &str,
     request_hash: &str,
     result_ref: &Value,
-) -> Result<bool, DbError> {
-    complete_idempotency_key(tx, lookup, reservation_id, request_hash, result_ref)
+) -> Result<(), DbError> {
+    assert_current_identity(tx, lookup.tenant_id, lookup.device_id, identity)?;
+    if !complete_idempotency_key(tx, lookup, reservation_id, request_hash, result_ref)? {
+        return Err(DbError::CommandLeaseLost);
+    }
+    Ok(())
 }
 
 /// Refines `result_ref` on an already-succeeded idempotency row without touching status.
@@ -333,29 +339,54 @@ pub fn refine_idempotency_result_ref(
     Ok(())
 }
 
-/// Re-asserts that the device is still active and owned by `user_id` at the same
-/// `identity_version` inside the write transaction before committing.
-pub fn assert_active_device_identity_in_tx(
-    tx: &Transaction<'_>,
+fn is_current_actor(
+    conn: &Connection,
+    tenant_id: &str,
+    identity: &CommandIdentity<'_>,
+) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM users
+            WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
+              AND session_version = ?3 AND role = ?4
+         )",
+        params![
+            identity.user_id,
+            tenant_id,
+            identity.session_version,
+            identity.role
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+/// Fails when the user, their session or role, or the device owner changed since the
+/// command was reserved.
+pub fn assert_current_identity(
+    conn: &Connection,
     tenant_id: &str,
     device_id: &str,
-    user_id: &str,
-    expected_identity_version: i64,
-) -> Result<bool, DbError> {
-    let row: Option<(Option<String>, i64, i64)> = tx
-        .query_row(
-            "SELECT active_user_id, identity_version, is_active
-             FROM devices
-             WHERE id = ?1 AND tenant_id = ?2
-             LIMIT 1",
-            params![device_id, tenant_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    Ok(matches!(
-        row,
-        Some((Some(active), ver, 1)) if active == user_id && ver == expected_identity_version
-    ))
+    identity: &CommandIdentity<'_>,
+) -> Result<(), DbError> {
+    let device_is_current: bool = conn.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM devices
+            WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
+              AND active_user_id = ?3 AND identity_version = ?4
+         )",
+        params![
+            device_id,
+            tenant_id,
+            identity.user_id,
+            identity.device_identity_version
+        ],
+        |r| r.get(0),
+    )?;
+    if device_is_current && is_current_actor(conn, tenant_id, identity)? {
+        Ok(())
+    } else {
+        Err(DbError::AuthIdentityChanged)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,14 +431,57 @@ pub fn fail_idempotency_key(
     Ok(())
 }
 
-/// Validates active device registration for a critical command and claims
-/// `active_user_id` if unset, rejecting another cashier's active terminal ownership.
+/// Validates active device registration for a critical command. A device nobody owns is
+/// adopted under the writer lock, and only by an actor whose session is still current.
 pub fn validate_and_claim_device(
+    conn: &mut Connection,
+    tenant_id: &str,
+    device_id: &str,
+    user_id: &str,
+    role: &str,
+    session_version: i64,
+) -> Result<DeviceClaimStatus, DbError> {
+    let mut status = read_device_claim(conn, tenant_id, device_id, user_id)?;
+    if status.is_none() {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        status = read_device_claim(&tx, tenant_id, device_id, user_id)?;
+        if status.is_none() {
+            let actor = CommandIdentity {
+                user_id,
+                role,
+                session_version,
+                device_identity_version: 0,
+            };
+            if !is_current_actor(&tx, tenant_id, &actor)? {
+                return Err(DbError::AuthIdentityChanged);
+            }
+            tx.execute(
+                "UPDATE devices
+                 SET active_user_id = ?1, identity_version = identity_version + 1, updated_at = ?2
+                 WHERE id = ?3 AND tenant_id = ?4",
+                params![user_id, now_iso_utc(), device_id, tenant_id],
+            )?;
+            status = read_device_claim(&tx, tenant_id, device_id, user_id)?;
+        }
+        tx.commit()?;
+    }
+    let status = status.unwrap_or(DeviceClaimStatus::NotRegistered);
+    if matches!(status, DeviceClaimStatus::Active { .. }) {
+        let _ = conn.execute(
+            "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND tenant_id = ?3",
+            params![now_iso_utc(), device_id, tenant_id],
+        );
+    }
+    Ok(status)
+}
+
+/// `None` means the device is registered but nobody owns it.
+fn read_device_claim(
     conn: &Connection,
     tenant_id: &str,
     device_id: &str,
     user_id: &str,
-) -> Result<DeviceClaimStatus, DbError> {
+) -> Result<Option<DeviceClaimStatus>, DbError> {
     let row: Option<(Option<String>, i64)> = conn
         .query_row(
             "SELECT active_user_id, identity_version
@@ -418,55 +492,17 @@ pub fn validate_and_claim_device(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some((active_user_id, identity_version)) = row else {
-        return Ok(DeviceClaimStatus::NotRegistered);
-    };
-    let now_iso = now_iso_utc();
-    match active_user_id {
-        None => {
-            let claimed = conn.execute(
-                "UPDATE devices
-                 SET active_user_id = ?1, last_seen_at = ?2, updated_at = ?2
-                 WHERE id = ?3 AND tenant_id = ?4 AND is_active = 1 AND active_user_id IS NULL",
-                params![user_id, now_iso, device_id, tenant_id],
-            )?;
-            if claimed == 1 {
-                return Ok(DeviceClaimStatus::Active { identity_version });
-            }
-            // Concurrent claim raced ahead; re-read to determine current owner.
-            let reread: Option<(Option<String>, i64)> = conn
-                .query_row(
-                    "SELECT active_user_id, identity_version
-                     FROM devices
-                     WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
-                     LIMIT 1",
-                    params![device_id, tenant_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            match reread {
-                Some((Some(owner), ver)) if owner == user_id => Ok(DeviceClaimStatus::Active {
-                    identity_version: ver,
-                }),
-                Some((Some(owner), ver)) => Ok(DeviceClaimStatus::DifferentUser {
-                    active_user_id: owner,
-                    identity_version: ver,
-                }),
-                _ => Ok(DeviceClaimStatus::NotRegistered),
-            }
+    Ok(match row {
+        None => Some(DeviceClaimStatus::NotRegistered),
+        Some((None, _)) => None,
+        Some((Some(owner), identity_version)) if owner == user_id => {
+            Some(DeviceClaimStatus::Active { identity_version })
         }
-        Some(owner) if owner == user_id => {
-            let _ = conn.execute(
-                "UPDATE devices SET last_seen_at = ?1 WHERE id = ?2 AND tenant_id = ?3",
-                params![now_iso, device_id, tenant_id],
-            );
-            Ok(DeviceClaimStatus::Active { identity_version })
-        }
-        Some(owner) => Ok(DeviceClaimStatus::DifferentUser {
-            active_user_id: owner,
+        Some((Some(active_user_id), identity_version)) => Some(DeviceClaimStatus::DifferentUser {
+            active_user_id,
             identity_version,
         }),
-    }
+    })
 }
 
 pub fn record_operation_start(
@@ -698,9 +734,14 @@ mod tests {
 
     #[test]
     fn validate_and_claim_device_rejects_different_active_user() {
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE devices (
+            "CREATE TABLE users (
+                id TEXT PRIMARY KEY, tenant_id TEXT, is_active INTEGER,
+                session_version INTEGER, role TEXT
+            );
+            INSERT INTO users VALUES ('u1', 't1', 1, 5, 'cashier');
+            CREATE TABLE devices (
                 id TEXT PRIMARY KEY,
                 tenant_id TEXT NOT NULL,
                 is_active INTEGER NOT NULL,
@@ -715,29 +756,33 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            validate_and_claim_device(&conn, "t1", "d1", "u1").unwrap(),
+            validate_and_claim_device(&mut conn, "t1", "d1", "u1", "cashier", 5).unwrap(),
             DeviceClaimStatus::DifferentUser {
                 active_user_id: "u2".to_string(),
                 identity_version: 3,
             }
         );
         assert_eq!(
-            validate_and_claim_device(&conn, "t1", "d1", "u2").unwrap(),
+            validate_and_claim_device(&mut conn, "t1", "d1", "u2", "cashier", 5).unwrap(),
             DeviceClaimStatus::Active {
                 identity_version: 3
             }
         );
+        assert!(matches!(
+            validate_and_claim_device(&mut conn, "t1", "d2", "u1", "cashier", 4),
+            Err(DbError::AuthIdentityChanged)
+        ));
         assert_eq!(
-            validate_and_claim_device(&conn, "t1", "d2", "u1").unwrap(),
+            validate_and_claim_device(&mut conn, "t1", "d2", "u1", "cashier", 5).unwrap(),
             DeviceClaimStatus::Active {
-                identity_version: 1
+                identity_version: 2
             }
         );
         assert_eq!(
-            validate_and_claim_device(&conn, "t1", "d2", "u2").unwrap(),
+            validate_and_claim_device(&mut conn, "t1", "d2", "u2", "cashier", 5).unwrap(),
             DeviceClaimStatus::DifferentUser {
                 active_user_id: "u1".to_string(),
-                identity_version: 1,
+                identity_version: 2,
             }
         );
     }

@@ -26,6 +26,7 @@ hmac = "0.12"
 http = "1"
 http-body-util = "0.1"
 jsonwebtoken = "9"
+percent-encoding = "2"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "modern_sqlite"] }

@@ -10,6 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::dashboard::parse_supported_timezone;
+use crate::locale::resolve_tenant_locale;
 use crate::{DbError, now_iso_utc};
 
 const MAX_QUERY_TOKENS: usize = 8;
@@ -920,7 +922,14 @@ fn resolve_next_lot_hints(
         return Ok(hints);
     }
     let now_utc = Utc::now();
-    let business_date = now_utc.date_naive();
+    // A broken tenant time zone drops the hint, it never fails the search that carries it.
+    let Some(tz) = resolve_tenant_locale(conn, tenant_id)
+        .ok()
+        .and_then(|locale| parse_supported_timezone(&locale.timezone))
+    else {
+        return Ok(hints);
+    };
+    let business_date = now_utc.with_timezone(&tz).date_naive();
     let near_expiry_days = resolve_near_expiry_days(conn, tenant_id);
     let ids_json = serde_json::to_string(product_ids).unwrap_or_else(|_| "[]".to_string());
 

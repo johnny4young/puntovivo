@@ -244,6 +244,21 @@ pub fn enqueue_sync_with_priority_in_tx(
     }
 }
 
+/// The outbox payload of a create: the validated input with its defaults, without the keys
+/// the schema does not know and without the optional ones the caller left out.
+pub fn validated_payload<T: serde::Serialize>(
+    input: &T,
+    raw: &Value,
+) -> Result<serde_json::Map<String, Value>, DbError> {
+    let Value::Object(mut payload) = serde_json::to_value(input)
+        .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?
+    else {
+        return Ok(serde_json::Map::new());
+    };
+    payload.retain(|key, value| !value.is_null() || raw.get(key).is_some());
+    Ok(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

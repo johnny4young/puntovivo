@@ -25,7 +25,9 @@ const isWindows = process.platform === 'win32';
 const pnpmEntry = process.env.npm_execpath?.trim() || (isWindows ? 'pnpm.cmd' : 'pnpm');
 const pnpmInvocation = resolvePnpmInvocation(pnpmEntry);
 
-const bindHost = process.env.PUNTOVIVO_BIND_HOST?.trim() || '127.0.0.1';
+// `localhost` can resolve to ::1 for one process and 127.0.0.1 for the other.
+const requestedHost = process.env.PUNTOVIVO_BIND_HOST?.trim() || '127.0.0.1';
+const bindHost = requestedHost === 'localhost' ? '127.0.0.1' : requestedHost;
 const internalLoopbackHost = bindHost === '::1' || bindHost === '[::1]' ? '::1' : '127.0.0.1';
 const internalLoopbackUrlHost = internalLoopbackHost === '::1' ? '[::1]' : internalLoopbackHost;
 const frontDoorPort = Number.parseInt(process.env.PUNTOVIVO_BIND_PORT ?? '8090', 10);
@@ -71,6 +73,12 @@ const internalPublishToken =
 const fastifyUpstreamUrl = `http://${internalLoopbackUrlHost}:${fastifyPort}`;
 const rustPublishUrl = `http://${internalLoopbackUrlHost}:${frontDoorPort}/api/internal/realtime/publish`;
 const fastifyScript = process.env.PUNTOVIVO_FASTIFY_DEV_WATCH === '1' ? 'dev' : 'dev:once';
+
+if (!['127.0.0.1', '0.0.0.0', '::', '[::]', '::1', '[::1]'].includes(bindHost)) {
+  console.warn(
+    `[rust-strangler] ${bindHost} does not answer on loopback, so Fastify cannot forward realtime events. Bind 0.0.0.0 to keep them.`
+  );
+}
 
 const children = [];
 let shuttingDown = false;

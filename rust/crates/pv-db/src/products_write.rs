@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::companies::is_url_scheme_blocked;
 use crate::money::round_money;
 use crate::products::{ProductDetail, get_product_by_id};
 use crate::sales_create::resolve_tenant_currency_code;
-use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
+use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx, validated_payload};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 const FRACTION_EPSILON: f64 = 1e-9;
@@ -193,7 +194,7 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateProductInput {
     pub name: String,
@@ -258,7 +259,11 @@ pub struct CreateProductInput {
 /// Fast-path gate for `products.create`. Vertical/complex creations delegate
 /// cleanly to Fastify with zero side effects.
 pub fn is_create_product_fast_path(input: &CreateProductInput) -> bool {
-    !(input.tracks_lots
+    !(input
+        .image_url
+        .as_deref()
+        .is_some_and(is_url_scheme_blocked)
+        || input.tracks_lots
         || input.tracks_serials
         || input.is_returnable_container
         || input.pharmacy.as_ref().is_some_and(|v| !v.is_null())
@@ -357,6 +362,22 @@ pub fn is_update_product_fast_path_input(input: &UpdateProductInput) -> bool {
         && input.provider_id.is_none()
         && input.provider_assignments.is_none()
         && input.tax_components.is_none()
+        && !input
+            .image_url
+            .as_ref()
+            .and_then(|url| url.as_deref())
+            .is_some_and(is_url_scheme_blocked)
+        && [
+            input.margin_percent1,
+            input.margin_percent2,
+            input.margin_percent3,
+            input.margin_amount1,
+            input.margin_amount2,
+            input.margin_amount3,
+        ]
+        .iter()
+        .flatten()
+        .all(|margin| *margin >= 0.0)
 }
 
 #[derive(Debug)]
@@ -927,7 +948,7 @@ pub fn create_product_fast_path_tx(
         )?;
     }
 
-    let mut sync_obj = raw_input.as_object().cloned().unwrap_or_default();
+    let mut sync_obj = validated_payload(input, raw_input)?;
     sync_obj.remove("pharmacy");
     sync_obj.remove("siteId");
     sync_obj.insert("id".to_string(), json!(id));
@@ -1030,6 +1051,7 @@ struct ExistingProductSnapshot {
     image_url: Option<String>,
     version: i64,
     sync_version: i64,
+    tracks_stock: bool,
 }
 
 fn read_existing_product(
@@ -1047,7 +1069,7 @@ fn read_existing_product(
                     initial_cost, min_stock,
                     sell_by_fraction, fraction_step, fraction_minimum,
                     tracks_lots, tracks_serials, catalog_type,
-                    is_active, barcode, image_url, version, sync_version
+                    is_active, barcode, image_url, version, sync_version, tracks_stock
              FROM products
              WHERE id = ?1 AND tenant_id = ?2
              LIMIT 1",
@@ -1085,10 +1107,93 @@ fn read_existing_product(
                     image_url: r.get(28)?,
                     version: r.get(29)?,
                     sync_version: r.get::<_, Option<i64>>(30)?.unwrap_or(0),
+                    tracks_stock: r.get(31)?,
                 })
             },
         )
         .optional()?)
+}
+
+fn stored_units_are_valid(
+    conn: &Connection,
+    tenant_id: &str,
+    product_id: &str,
+    product_barcode: Option<&str>,
+) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(SUM(uxp.is_base), 0) = 1
+            AND COALESCE(SUM(uxp.is_base = 1 AND uxp.equivalence <> 1), 0) = 0
+            AND COALESCE(SUM(u.id IS NULL OR COALESCE(u.is_active, 1) = 0), 0) = 0
+            AND COALESCE(SUM(uxp.is_base = 0 AND TRIM(uxp.barcode) = TRIM(?3)), 0) = 0
+            AND COUNT(NULLIF(TRIM(uxp.barcode), ''))
+                = COUNT(DISTINCT NULLIF(TRIM(uxp.barcode), ''))
+         FROM unit_x_product uxp
+         LEFT JOIN units u ON u.id = uxp.unit_id AND u.tenant_id = ?1
+         WHERE uxp.product_id = ?2",
+        params![tenant_id, product_id, product_barcode],
+        |r| r.get(0),
+    )?)
+}
+
+fn read_unit_assignments_payload(
+    conn: &Connection,
+    product_id: &str,
+) -> Result<Vec<Value>, DbError> {
+    Ok(conn
+        .prepare(
+            "SELECT unit_id, equivalence, price, price2, price3, is_base, barcode
+             FROM unit_x_product WHERE product_id = ?1",
+        )?
+        .query_map(params![product_id], |r| {
+            Ok(json!({
+                "unitId": r.get::<_, String>(0)?,
+                "equivalence": r.get::<_, f64>(1)?,
+                "price": round_money(r.get(2)?),
+                "price2": round_money(r.get(3)?),
+                "price3": round_money(r.get(4)?),
+                "isBase": r.get::<_, bool>(5)?,
+                "barcode": r.get::<_, Option<String>>(6)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The stored components with their product, or the single one a new rate or an older
+/// product implies, as Fastify sends them.
+fn read_tax_components_payload(
+    conn: &Connection,
+    tenant_id: &str,
+    product_id: &str,
+    replaced: bool,
+    (vat_rate_id, tax_kind, tax_rate): (Option<&str>, &str, f64),
+) -> Result<Vec<Value>, DbError> {
+    let rows: Vec<Value> = conn
+        .prepare(
+            "SELECT component_key, vat_rate_id, tax_kind, tax_rate, position
+             FROM product_tax_components
+             WHERE tenant_id = ?1 AND product_id = ?2 ORDER BY position",
+        )?
+        .query_map(params![tenant_id, product_id], |r| {
+            Ok(json!({
+                "productId": product_id,
+                "componentKey": r.get::<_, String>(0)?,
+                "vatRateId": r.get::<_, Option<String>>(1)?,
+                "taxKind": r.get::<_, String>(2)?,
+                "taxRate": r.get::<_, f64>(3)?,
+                "position": r.get::<_, i64>(4)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    if !replaced && !rows.is_empty() {
+        return Ok(rows);
+    }
+    Ok(vec![json!({
+        "componentKey": legacy_component_key(vat_rate_id, tax_kind, tax_rate),
+        "vatRateId": vat_rate_id,
+        "taxKind": tax_kind,
+        "taxRate": tax_rate,
+        "position": 0,
+    })])
 }
 
 pub fn update_product_fast_path_tx(
@@ -1245,6 +1350,10 @@ pub fn update_product_fast_path_tx(
             expected: input.version,
         });
     }
+    // Fastify revalidates the stored units on every edit and owns those errors.
+    if !stored_units_are_valid(&tx, tenant_id, &input.id, next_barcode.as_deref())? {
+        return Err(ProductWriteError::FallbackToFastify);
+    }
     if next_is_active {
         assert_unique_product_barcode_in_tx(
             &tx,
@@ -1392,7 +1501,7 @@ pub fn update_product_fast_path_tx(
                 resource_id: &input.id,
                 before: Some(&before_val),
                 after: Some(&after_val),
-                metadata: None,
+                metadata: Some(&json!({ "name": next_name })),
                 operation_id: None,
                 id: None,
                 created_at: Some(&now),
@@ -1400,23 +1509,68 @@ pub fn update_product_fast_path_tx(
         )?;
     }
 
-    let sync_payload = json!({
+    let mut sync_payload = json!({
         "id": input.id,
         "updatedAt": now,
         "syncStatus": "pending",
         "syncVersion": next_sync_version,
         "version": next_version,
-        "name": next_name,
-        "sku": next_sku,
         "price": pricing.price,
         "price2": pricing.price2,
         "price3": pricing.price3,
+        "cost": pricing.cost,
+        "marginPercent1": pricing.margin_percent1,
+        "marginPercent2": pricing.margin_percent2,
+        "marginPercent3": pricing.margin_percent3,
+        "marginAmount1": pricing.margin_amount1,
+        "marginAmount2": pricing.margin_amount2,
+        "marginAmount3": pricing.margin_amount3,
         "taxRate": next_tax_rate,
         "taxKind": next_tax_kind,
         "vatRateId": next_vat_rate_id,
-        "isActive": next_is_active,
-        "barcode": next_barcode,
+        "sellByFraction": fraction.sell_by_fraction,
+        "fractionStep": fraction.fraction_step,
+        "fractionMinimum": fraction.fraction_minimum,
+        "tracksStock": existing.tracks_stock,
+        "tracksLots": existing.tracks_lots,
+        "tracksSerials": existing.tracks_serials,
+        "unitAssignments": read_unit_assignments_payload(&tx, &input.id)?,
+        "taxComponents": read_tax_components_payload(
+            &tx,
+            tenant_id,
+            &input.id,
+            tax_changed,
+            (next_vat_rate_id.as_deref(), &next_tax_kind, next_tax_rate),
+        )?,
     });
+    // Like Fastify, optional columns travel only when the caller sent them.
+    for (sent, key, value) in [
+        (input.name.is_some(), "name", json!(next_name)),
+        (input.sku.is_some(), "sku", json!(next_sku)),
+        (
+            input.description.is_some(),
+            "description",
+            json!(next_description),
+        ),
+        (
+            input.category_id.is_some(),
+            "categoryId",
+            json!(next_category_id),
+        ),
+        (
+            input.location_id.is_some(),
+            "locationId",
+            json!(next_location_id),
+        ),
+        (input.min_stock.is_some(), "minStock", json!(next_min_stock)),
+        (input.is_active.is_some(), "isActive", json!(next_is_active)),
+        (input.barcode.is_some(), "barcode", json!(next_barcode)),
+        (input.image_url.is_some(), "imageUrl", json!(next_image_url)),
+    ] {
+        if sent {
+            sync_payload[key] = value;
+        }
+    }
     enqueue_sync_in_tx(
         &tx,
         &EnqueueSyncArgs {

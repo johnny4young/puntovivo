@@ -14,7 +14,7 @@ use rusqlite::{
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::idempotency::{IdempotencyLookup, complete_idempotency_key};
+use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory::{InitialInventoryEntryItem, InventoryMovementDetail, map_initial_entry_row};
 use crate::money::round_money;
 use crate::sales_create::allocate_inventory_value_cents;
@@ -30,7 +30,14 @@ pub fn round_quantity(value: f64, decimal_places: i32) -> f64 {
         return value;
     }
     let factor = 10_f64.powi(decimal_places);
-    let rounded = (value * factor + 0.5).floor() / factor;
+    let scaled = value * factor;
+    let floor = scaled.floor();
+    // Adding 0.5 first would round 0.49999999999999994 up, which Math.round does not.
+    let rounded = (if scaled - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    }) / factor;
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
@@ -1255,6 +1262,7 @@ pub struct CreateMovementArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub request_site_id: Option<&'a str>,
     pub paired_site_id: Option<&'a str>,
     pub product_id: &'a str,
@@ -1459,9 +1467,10 @@ pub fn create_inventory_movement_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "inventory.createMovement",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,

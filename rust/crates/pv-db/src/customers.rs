@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::money::round_money;
 use crate::sales_create::resolve_tenant_currency_code;
-use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
+use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx, validated_payload};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 #[derive(Debug, Clone, Serialize)]
@@ -218,7 +218,8 @@ pub fn search_customers(
     Ok(items)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CreateCustomerInput {
     pub name: String,
     pub email: Option<String>,
@@ -407,7 +408,7 @@ pub fn create_customer_tx(
         ],
     )?;
 
-    let mut sync_obj = raw_sync_data.as_object().cloned().unwrap_or_default();
+    let mut sync_obj = validated_payload(input, raw_sync_data)?;
     sync_obj.insert("id".to_string(), json!(id));
     let sync_payload = Value::Object(sync_obj);
     enqueue_sync_in_tx(

@@ -1,12 +1,13 @@
 //! Module activation procedures: `modules.{list,setActive,applyPreset}`.
 //! (`modules.getEffective` lives in `bootstrap.rs`.)
 
+use pv_db::idempotency::complete_command_in_tx;
 use pv_db::modules::{
     ModuleWriteError, VERTICAL_PRESET_IDS, apply_module_preset_tx, find_module_descriptor,
     list_modules, set_module_active_tx,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
@@ -153,21 +154,28 @@ pub async fn set_active(
     let tenant_clone = tenant_id.clone();
 
     let res = tokio::task::spawn_blocking(move || -> Result<Value, TrpcError> {
-        let out = db
-            .with_immediate_tx(|tx| {
-                set_module_active_tx(
-                    tx,
-                    anchor.as_ref(),
-                    &tenant_clone,
-                    &user.id,
-                    Some(&cmd_clone.envelope.operation_id),
-                    &module_id,
-                    enabled,
-                )
-            })
+        db.with_immediate_tx(|tx| -> Result<Value, TrpcError> {
+            let out = set_module_active_tx(
+                tx,
+                anchor.as_ref(),
+                &tenant_clone,
+                &user.id,
+                Some(&cmd_clone.envelope.operation_id),
+                &module_id,
+                enabled,
+            )
             .map_err(map_module_err)?;
-        serde_json::to_value(out)
-            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))
+            let result = json!(out);
+            complete_command_in_tx(
+                tx,
+                &cmd_clone.lookup(&tenant_clone, "modules.setActive"),
+                &cmd_clone.identity(),
+                &cmd_clone.reservation_id,
+                &cmd_clone.request_hash,
+                &result,
+            )?;
+            Ok(result)
+        })
     })
     .await;
 
@@ -245,20 +253,27 @@ pub async fn apply_preset(
     let tenant_clone = tenant_id.clone();
 
     let res = tokio::task::spawn_blocking(move || -> Result<Value, TrpcError> {
-        let out = db
-            .with_immediate_tx(|tx| {
-                apply_module_preset_tx(
-                    tx,
-                    anchor.as_ref(),
-                    &tenant_clone,
-                    &user.id,
-                    Some(&cmd_clone.envelope.operation_id),
-                    &preset_id,
-                )
-            })
+        db.with_immediate_tx(|tx| -> Result<Value, TrpcError> {
+            let out = apply_module_preset_tx(
+                tx,
+                anchor.as_ref(),
+                &tenant_clone,
+                &user.id,
+                Some(&cmd_clone.envelope.operation_id),
+                &preset_id,
+            )
             .map_err(map_module_err)?;
-        serde_json::to_value(out)
-            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))
+            let result = json!(out);
+            complete_command_in_tx(
+                tx,
+                &cmd_clone.lookup(&tenant_clone, "modules.applyPreset"),
+                &cmd_clone.identity(),
+                &cmd_clone.reservation_id,
+                &cmd_clone.request_hash,
+                &result,
+            )?;
+            Ok(result)
+        })
     })
     .await;
 

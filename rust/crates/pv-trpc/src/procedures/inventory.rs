@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
     CriticalCommandGate, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok,
+    finish_critical_command_ok, publishes_public_event,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -711,6 +711,12 @@ pub async fn inventory_adjust_stock(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
+    match publishes_public_event(&state.db, &tenant_id) {
+        Ok(false) => {}
+        Ok(true) => return ProcedureOutcome::FallbackToFastify,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    }
+
     // Hash the raw `notes` string (before trimming) to match TS commandEnvelope
     // middleware, which hashes `getRawInput()` prior to Zod transforms.
     let mut canonical_input = json!({
@@ -897,6 +903,7 @@ pub async fn inventory_create_movement(
                         idempotency_key: &cmd.envelope.idempotency_key,
                         reservation_id: &cmd.reservation_id,
                         request_hash: &cmd.request_hash,
+                        identity: cmd.identity(),
                         request_site_id: ctx_clone.site_id.as_deref(),
                         paired_site_id: ctx_clone.paired_site_id.as_deref(),
                         product_id: &parsed.product_id,

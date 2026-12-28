@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::DbError;
 use crate::money::round_money;
@@ -351,6 +351,39 @@ pub enum GetSaleRecordOutcome {
     /// Sale has fiscal documents or transfer-confirmation lifecycle deposits;
     /// delegate to upstream Fastify until Wave 4 ports fiscal/payment packs.
     FallbackToFastify,
+}
+
+/// Marks a command result stored inside the sale transaction, before the full response
+/// exists. Fastify reads and writes the same shape (`commandResultRef.ts`).
+pub const COMMAND_RESULT_REF_KEY: &str = "__puntovivoCommandResult";
+
+/// Rebuilds the response of an already committed sale command from its stored reference.
+/// `None` means Fastify has to answer the replay.
+pub fn resolve_sale_result_ref(
+    conn: &Connection,
+    tenant_id: &str,
+    result_ref: Value,
+) -> Result<Option<Value>, DbError> {
+    let Some(payload) = result_ref.get(COMMAND_RESULT_REF_KEY) else {
+        return Ok(Some(result_ref));
+    };
+    let kind = payload["kind"].as_str();
+    let (Some(1), Some("sale_completion" | "sale_resource"), Some(sale_id)) = (
+        payload["schemaVersion"].as_i64(),
+        kind,
+        payload["saleId"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    let GetSaleRecordOutcome::Found(record) = get_sale_record(conn, tenant_id, sale_id)? else {
+        return Ok(None);
+    };
+    let mut sale = json!(record);
+    if kind == Some("sale_completion") {
+        sale["change"] = payload["change"].clone();
+        sale["loyaltyPointsEarned"] = payload["loyaltyPointsEarned"].clone();
+    }
+    Ok(Some(sale))
 }
 
 /// Resolves the site that owns a sale (`cash_sessions.site_id` else open

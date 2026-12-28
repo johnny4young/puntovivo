@@ -14,6 +14,7 @@ pub enum TrpcCode {
     MethodNotSupported,
     Conflict,
     PreconditionFailed,
+    PayloadTooLarge,
     TooManyRequests,
     InternalServerError,
 }
@@ -29,6 +30,7 @@ impl TrpcCode {
             Self::MethodNotSupported => "METHOD_NOT_SUPPORTED",
             Self::Conflict => "CONFLICT",
             Self::PreconditionFailed => "PRECONDITION_FAILED",
+            Self::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
             Self::TooManyRequests => "TOO_MANY_REQUESTS",
             Self::InternalServerError => "INTERNAL_SERVER_ERROR",
         }
@@ -44,6 +46,7 @@ impl TrpcCode {
             Self::MethodNotSupported => -32005,
             Self::Conflict => -32009,
             Self::PreconditionFailed => -32012,
+            Self::PayloadTooLarge => -32013,
             Self::TooManyRequests => -32029,
             Self::InternalServerError => -32603,
         }
@@ -58,6 +61,7 @@ impl TrpcCode {
             Self::MethodNotSupported => StatusCode::METHOD_NOT_ALLOWED,
             Self::Conflict => StatusCode::CONFLICT,
             Self::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -140,8 +144,29 @@ impl TrpcError {
     }
 }
 
+/// The web client keeps the command envelope and retries when it sees this code.
+pub const COMMAND_DATABASE_BUSY: &str = "COMMAND_DATABASE_BUSY";
+
 impl From<pv_db::DbError> for TrpcError {
     fn from(err: pv_db::DbError) -> Self {
+        match err {
+            pv_db::DbError::AuthIdentityChanged => {
+                return Self::new(TrpcCode::Unauthorized, err.to_string())
+                    .with_error_code("AUTH_IDENTITY_CHANGED");
+            }
+            pv_db::DbError::CommandLeaseLost => {
+                return Self::new(TrpcCode::Conflict, err.to_string())
+                    .with_error_code("COMMAND_IN_PROGRESS");
+            }
+            _ if err.is_busy() => {
+                return Self::new(
+                    TrpcCode::Conflict,
+                    "The local command store is temporarily busy. Retry the same command envelope.",
+                )
+                .with_error_code(COMMAND_DATABASE_BUSY);
+            }
+            _ => {}
+        }
         tracing::error!(error = %err, "database error");
         Self::new(TrpcCode::InternalServerError, "Internal database error")
     }

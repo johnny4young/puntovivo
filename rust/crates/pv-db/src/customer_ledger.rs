@@ -279,6 +279,36 @@ fn insert_audited_paid_in_in_tx(
     Ok((movement_id, audit_log_id))
 }
 
+/// Leaves both timestamps to the column defaults, as Fastify does: they are stored as
+/// `YYYY-MM-DD HH:MM:SS`, and an ISO value would sort after every other entry of its day.
+#[allow(clippy::too_many_arguments)]
+fn insert_ledger_entry_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    actor_id: &str,
+    customer_id: &str,
+    entry_id: &str,
+    kind: &str,
+    amount: f64,
+    note: Option<&str>,
+) -> Result<(), DbError> {
+    tx.execute(
+        "INSERT INTO customer_ledger_entries (
+            id, tenant_id, customer_id, kind, amount, note, created_by
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            entry_id,
+            tenant_id,
+            customer_id,
+            kind,
+            amount,
+            note,
+            actor_id
+        ],
+    )?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn insert_payable_rounding_residual_in_tx(
     tx: &Transaction<'_>,
@@ -294,20 +324,15 @@ fn insert_payable_rounding_residual_in_tx(
     anchor_key: Option<&AuditAnchorKey>,
 ) -> Result<String, CustomerLedgerError> {
     let note = "Payable-unit rounding on full settlement";
-    let now = now_iso_utc();
-    tx.execute(
-        "INSERT INTO customer_ledger_entries (
-            id, tenant_id, customer_id, occurred_at, kind, amount, note, created_by, created_at
-         ) VALUES (?1, ?2, ?3, ?4, 'adjustment', ?5, ?6, ?7, ?4)",
-        params![
-            residual_entry_id,
-            tenant_id,
-            customer_id,
-            now,
-            residual_amount,
-            note,
-            actor_id,
-        ],
+    insert_ledger_entry_in_tx(
+        tx,
+        tenant_id,
+        actor_id,
+        customer_id,
+        residual_entry_id,
+        "adjustment",
+        residual_amount,
+        Some(note),
     )?;
     let after_val = json!({
         "ledgerEntryId": residual_entry_id,
@@ -411,7 +436,6 @@ pub fn add_customer_ledger_payment_tx(
         None
     };
 
-    let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     if let (Some(cc), Some(_)) = (currency_code.as_deref(), residual_entry_id.as_ref()) {
@@ -420,19 +444,15 @@ pub fn add_customer_ledger_payment_tx(
     }
 
     if let Some(ref pid) = payment_entry_id {
-        tx.execute(
-            "INSERT INTO customer_ledger_entries (
-                id, tenant_id, customer_id, occurred_at, kind, amount, note, created_by, created_at
-             ) VALUES (?1, ?2, ?3, ?4, 'payment', ?5, ?6, ?7, ?4)",
-            params![
-                pid,
-                tenant_id,
-                customer_id,
-                now,
-                -plan.cash_amount,
-                note,
-                actor_id,
-            ],
+        insert_ledger_entry_in_tx(
+            &tx,
+            tenant_id,
+            actor_id,
+            customer_id,
+            pid,
+            "payment",
+            -plan.cash_amount,
+            note,
         )?;
     }
 
@@ -572,7 +592,6 @@ pub fn add_customer_till_payment_tx(
         None
     };
 
-    let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
     // Always re-verify the cash session inside the writer lock, even when the
@@ -598,19 +617,15 @@ pub fn add_customer_till_payment_tx(
     let mut movement_id: Option<String> = None;
     let mut audit_log_id: Option<String> = None;
     if let Some(ref pid) = payment_entry_id {
-        tx.execute(
-            "INSERT INTO customer_ledger_entries (
-                id, tenant_id, customer_id, occurred_at, kind, amount, note, created_by, created_at
-             ) VALUES (?1, ?2, ?3, ?4, 'payment', ?5, ?6, ?7, ?4)",
-            params![
-                pid,
-                tenant_id,
-                customer_id,
-                now,
-                -plan.cash_amount,
-                user_note,
-                actor_id,
-            ],
+        insert_ledger_entry_in_tx(
+            &tx,
+            tenant_id,
+            actor_id,
+            customer_id,
+            pid,
+            "payment",
+            -plan.cash_amount,
+            user_note,
         )?;
         let (mid, aid) = insert_audited_paid_in_in_tx(
             &tx,
@@ -713,13 +728,16 @@ pub fn add_customer_ledger_adjustment_tx(
     }
 
     let id = nanoid_21();
-    let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute(
-        "INSERT INTO customer_ledger_entries (
-            id, tenant_id, customer_id, occurred_at, kind, amount, note, created_by, created_at
-         ) VALUES (?1, ?2, ?3, ?4, 'adjustment', ?5, ?6, ?7, ?4)",
-        params![id, tenant_id, customer_id, now, amount, note, actor_id],
+    insert_ledger_entry_in_tx(
+        &tx,
+        tenant_id,
+        actor_id,
+        customer_id,
+        &id,
+        "adjustment",
+        amount,
+        Some(note),
     )?;
 
     let after_val = json!({

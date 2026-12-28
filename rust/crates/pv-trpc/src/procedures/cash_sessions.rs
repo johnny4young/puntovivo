@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::envelope::{
     CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok,
+    finish_critical_command_ok, publishes_public_event,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -964,6 +964,12 @@ pub async fn close(
             TrpcCode::Forbidden,
             "Cashier, manager, or admin role required",
         )));
+    }
+
+    match publishes_public_event(&state.db, &tenant_id) {
+        Ok(false) => {}
+        Ok(true) => return ProcedureOutcome::FallbackToFastify,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
     }
 
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);

@@ -17,13 +17,11 @@ use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::cash_sessions::{
     assert_cash_session_still_open, get_active_cash_session_id, insert_cash_movement_in_tx,
 };
-use crate::idempotency::{
-    IdempotencyLookup, TxIdempotencyGuard, assert_active_device_identity_in_tx,
-    complete_idempotency_key_in_tx,
-};
+use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
 use crate::sales_create::has_any_loss_prevention_rule_enabled;
+use crate::sales_read::COMMAND_RESULT_REF_KEY;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -125,8 +123,6 @@ pub enum VoidSaleError {
     InventoryValueChanged,
     ConcurrentModification,
     FallbackRequired,
-    AuthIdentityChanged,
-    IdempotencyLeaseLost,
     Db(DbError),
 }
 
@@ -254,6 +250,16 @@ pub fn is_void_fast_path_eligible(
         return Ok(false);
     }
     if is_module_active_for_tenant(conn, tenant_id, "kds")? {
+        return Ok(false);
+    }
+    // Voiding reconciles kitchen orders even after the module was turned off, and another
+    // check can hold the last share of a dish, so any kitchen history goes to Fastify.
+    let has_kitchen_orders: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM kds_orders WHERE tenant_id = ?1)",
+        params![tenant_id],
+        |r| r.get(0),
+    )?;
+    if has_kitchen_orders {
         return Ok(false);
     }
 
@@ -607,18 +613,6 @@ pub fn void_retail_sale_tx(
         return Err(VoidSaleError::FallbackRequired);
     }
 
-    if let Some(idem) = idempotency
-        && !assert_active_device_identity_in_tx(
-            &tx,
-            tenant_id,
-            idem.device_id,
-            actor_id,
-            idem.device_identity_version,
-        )?
-    {
-        return Err(VoidSaleError::AuthIdentityChanged);
-    }
-
     let existing = read_sale_row(&tx, tenant_id, &input.id)?.ok_or(VoidSaleError::NotFound)?;
 
     if existing.status == "voided" {
@@ -935,19 +929,20 @@ pub fn void_retail_sale_tx(
             operation_kind: idem.operation_kind,
         };
         let committed_ref = json!({
-            "id": existing.id,
-            "status": "voided",
+            COMMAND_RESULT_REF_KEY: {
+                "schemaVersion": 1,
+                "kind": "sale_resource",
+                "saleId": existing.id,
+            }
         });
-        let completed = complete_idempotency_key_in_tx(
+        complete_command_in_tx(
             &tx,
             &lookup,
+            &idem.identity,
             idem.reservation_id,
             idem.request_hash,
             &committed_ref,
         )?;
-        if !completed {
-            return Err(VoidSaleError::IdempotencyLeaseLost);
-        }
     }
 
     tx.commit()?;

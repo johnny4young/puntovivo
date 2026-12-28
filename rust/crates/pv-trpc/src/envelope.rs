@@ -4,17 +4,19 @@
 use chrono::DateTime;
 use pv_db::DbPool;
 use pv_db::idempotency::{
-    CommandActorIdentity, DeviceClaimStatus, IdempotencyLookup, IdempotencyReservation,
-    complete_idempotency_key, fail_idempotency_key, hash_command_request, mark_operation_completed,
-    record_operation_effect, record_operation_error, record_operation_start,
-    refine_idempotency_result_ref, reserve_idempotency_key, validate_and_claim_device,
+    CommandActorIdentity, CommandIdentity, DeviceClaimStatus, IdempotencyLookup,
+    IdempotencyReservation, assert_current_identity, complete_idempotency_key,
+    fail_idempotency_key, hash_command_request, mark_operation_completed, record_operation_effect,
+    record_operation_error, record_operation_start, refine_idempotency_result_ref,
+    reserve_idempotency_key, validate_and_claim_device,
 };
+use pv_db::modules::is_module_active_for_tenant;
 use pv_db::now_epoch_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::context::{AuthUser, RequestContext};
-use crate::error::{TrpcCode, TrpcError};
+use crate::error::{COMMAND_DATABASE_BUSY, TrpcCode, TrpcError};
 
 pub const COMMAND_ENVELOPE_HEADER: &str = "x-puntovivo-envelope";
 
@@ -29,11 +31,38 @@ pub struct CommandEnvelope {
 #[derive(Debug, Clone)]
 pub struct ActiveCommand {
     pub device_id: String,
+    pub user_id: String,
+    pub role: String,
+    pub session_version: i64,
     pub device_identity_version: i64,
     pub envelope: CommandEnvelope,
     pub operation_event_id: String,
     pub reservation_id: String,
     pub request_hash: String,
+}
+
+impl ActiveCommand {
+    pub fn identity(&self) -> CommandIdentity<'_> {
+        CommandIdentity {
+            user_id: &self.user_id,
+            role: &self.role,
+            session_version: self.session_version,
+            device_identity_version: self.device_identity_version,
+        }
+    }
+
+    pub fn lookup<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        operation_kind: &'a str,
+    ) -> IdempotencyLookup<'a> {
+        IdempotencyLookup {
+            tenant_id,
+            device_id: &self.device_id,
+            idempotency_key: &self.envelope.idempotency_key,
+            operation_kind,
+        }
+    }
 }
 
 pub enum CriticalCommandGate {
@@ -93,6 +122,12 @@ fn parse_command_envelope(raw: Option<&str>) -> Result<CommandEnvelope, TrpcErro
     Ok(env)
 }
 
+/// Only Fastify projects a finished command to the webhook outbox, so while the tenant uses
+/// the events API it must run every command that maps to a public event.
+pub fn publishes_public_event(db: &DbPool, tenant_id: &str) -> Result<bool, TrpcError> {
+    Ok(db.with_conn(|conn| is_module_active_for_tenant(conn, tenant_id, "events-api"))?)
+}
+
 /// Validates device registration + Command Envelope + atomic idempotency reservation.
 pub fn begin_critical_command(
     db: &DbPool,
@@ -113,11 +148,17 @@ pub fn begin_critical_command(
     let envelope = parse_command_envelope(ctx.command_envelope_header.as_deref())?;
 
     db.with_conn(|conn| -> Result<CriticalCommandGate, TrpcError> {
-        let device_identity_version =
-            match validate_and_claim_device(conn, tenant_id, device_id, &user.id)? {
-                DeviceClaimStatus::Active { identity_version } => identity_version,
-                DeviceClaimStatus::DifferentUser { active_user_id, .. } => {
-                    return Err(TrpcError::new(
+        let device_identity_version = match validate_and_claim_device(
+            conn,
+            tenant_id,
+            device_id,
+            &user.id,
+            &user.role,
+            user.session_version,
+        )? {
+            DeviceClaimStatus::Active { identity_version } => identity_version,
+            DeviceClaimStatus::DifferentUser { active_user_id, .. } => {
+                return Err(TrpcError::new(
                     TrpcCode::Unauthorized,
                     "Another staff member is active on this device. Switch user or sign in again.",
                 )
@@ -126,16 +167,16 @@ pub fn begin_critical_command(
                     "deviceId": device_id,
                     "activeUserId": active_user_id,
                 })));
-                }
-                DeviceClaimStatus::NotRegistered => {
-                    return Err(TrpcError::new(
-                        TrpcCode::BadRequest,
-                        "Device is missing, inactive, or belongs to another tenant",
-                    )
-                    .with_error_code("DEVICE_NOT_REGISTERED")
-                    .with_details(json!({ "deviceId": device_id })));
-                }
-            };
+            }
+            DeviceClaimStatus::NotRegistered => {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Device is missing, inactive, or belongs to another tenant",
+                )
+                .with_error_code("DEVICE_NOT_REGISTERED")
+                .with_details(json!({ "deviceId": device_id })));
+            }
+        };
 
         let request_hash = hash_command_request(
             raw_input,
@@ -157,6 +198,17 @@ pub fn begin_critical_command(
 
         match reserve_idempotency_key(conn, &lookup, &request_hash, now_epoch_ms())? {
             IdempotencyReservation::Cached { result_ref, .. } => {
+                assert_current_identity(
+                    conn,
+                    tenant_id,
+                    device_id,
+                    &CommandIdentity {
+                        user_id: &user.id,
+                        role: &user.role,
+                        session_version: user.session_version,
+                        device_identity_version,
+                    },
+                )?;
                 Ok(CriticalCommandGate::Cached(result_ref))
             }
             IdempotencyReservation::Processing { locked_at, .. } => Err(TrpcError::new(
@@ -195,6 +247,9 @@ pub fn begin_critical_command(
                 )?;
                 Ok(CriticalCommandGate::Proceed(ActiveCommand {
                     device_id: device_id.clone(),
+                    user_id: user.id.clone(),
+                    role: user.role.clone(),
+                    session_version: user.session_version,
                     device_identity_version,
                     envelope,
                     operation_event_id,
@@ -215,12 +270,7 @@ pub fn finish_critical_command_ok(
     effects: &[JournalEffect],
 ) {
     let _ = db.with_conn(|conn| -> Result<(), pv_db::DbError> {
-        let lookup = IdempotencyLookup {
-            tenant_id,
-            device_id: &cmd.device_id,
-            idempotency_key: &cmd.envelope.idempotency_key,
-            operation_kind,
-        };
+        let lookup = cmd.lookup(tenant_id, operation_kind);
         let completed = complete_idempotency_key(
             conn,
             &lookup,
@@ -260,15 +310,17 @@ pub fn finish_critical_command_err(
     err: &TrpcError,
 ) {
     let _ = db.with_conn(|conn| -> Result<(), pv_db::DbError> {
-        let lookup = IdempotencyLookup {
-            tenant_id,
-            device_id: &cmd.device_id,
-            idempotency_key: &cmd.envelope.idempotency_key,
-            operation_kind,
-        };
+        let lookup = cmd.lookup(tenant_id, operation_kind);
         let _ = fail_idempotency_key(conn, &lookup, &cmd.reservation_id, &cmd.request_hash);
         let code = err.error_code.as_deref().unwrap_or(err.code.as_str());
-        let _ = record_operation_error(conn, &cmd.operation_event_id, code, &err.message, false);
+        let recoverable = code == COMMAND_DATABASE_BUSY;
+        let _ = record_operation_error(
+            conn,
+            &cmd.operation_event_id,
+            code,
+            &err.message,
+            recoverable,
+        );
         let _ = mark_operation_completed(conn, &cmd.operation_event_id, "failed");
         Ok(())
     });

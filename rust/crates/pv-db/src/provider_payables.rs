@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::cash_sessions::{assert_cash_session_still_open, insert_cash_movement_in_tx};
 use crate::dashboard::parse_supported_timezone;
-use crate::idempotency::{IdempotencyLookup, complete_idempotency_key};
+use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory_write::round_quantity;
 use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
@@ -906,6 +906,7 @@ pub struct CreateProviderInvoiceArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub provider_id: &'a str,
     pub purchase_id: Option<&'a str>,
     pub purchase_ids: Option<&'a [String]>,
@@ -1223,9 +1224,10 @@ pub fn create_provider_invoice_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "providerPayables.createInvoice",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1249,6 +1251,7 @@ pub struct CreateOpeningBalanceArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub provider_id: &'a str,
     pub as_of: &'a str,
     pub due_at: &'a str,
@@ -1351,9 +1354,10 @@ pub fn create_provider_opening_balance_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "providerPayables.createOpeningBalance",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1551,6 +1555,7 @@ pub struct RecordProviderPaymentArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub provider_id: &'a str,
     pub amount: f64,
     pub method: &'a str,
@@ -1738,9 +1743,10 @@ pub fn record_provider_payment_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "providerPayables.recordPayment",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1764,6 +1770,7 @@ pub struct RecordProviderCreditArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub provider_id: &'a str,
     pub amount: f64,
     pub document_number: &'a str,
@@ -1897,9 +1904,10 @@ pub fn record_provider_credit_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "providerPayables.recordCredit",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,

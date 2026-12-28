@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use axum::response::IntoResponse;
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, LengthLimitError};
 use serde_json::{Map, Value};
 
 use crate::AppState;
@@ -123,7 +123,6 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.upsert", ProcedureKind::Mutation),
     ("companies.setLogo", ProcedureKind::Mutation),
     ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
-    ("companies.updateTelemetryOptIn", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
     ("discountSettings.update", ProcedureKind::Mutation),
     ("providers.list", ProcedureKind::Query),
@@ -444,7 +443,14 @@ pub async fn handle_trpc(
         match state.proxy {
             Some(ref proxy) => {
                 match proxy
-                    .forward_trpc_subbatch(&method, &sub_paths, &sub_inputs, &headers, is_batch)
+                    .forward_trpc_subbatch(
+                        &method,
+                        &sub_paths,
+                        &sub_inputs,
+                        &headers,
+                        &ctx.client_ip,
+                        is_batch,
+                    )
                     .await
                 {
                     Ok((sub_items, sub_cookies, retry_after, sub_status)) => {
@@ -676,9 +682,6 @@ async fn dispatch_rust_procedure(
         "companies.updatePriceIncludesTax" => {
             procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
         }
-        "companies.updateTelemetryOptIn" => {
-            procedures::companies::companies_update_telemetry_opt_in(state, ctx, input).await
-        }
         "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
         "discountSettings.update" => {
             procedures::companies::discount_settings_update(state, ctx, input).await
@@ -835,7 +838,13 @@ async fn extract_inputs(
         let collected = body
             .collect()
             .await
-            .map_err(|_| TrpcError::new(TrpcCode::BadRequest, "Failed reading request body"))?
+            .map_err(|err| {
+                if err.into_inner().is::<LengthLimitError>() {
+                    TrpcError::new(TrpcCode::PayloadTooLarge, "Request body is too large")
+                } else {
+                    TrpcError::new(TrpcCode::BadRequest, "Failed reading request body")
+                }
+            })?
             .to_bytes();
         if collected.is_empty() {
             None

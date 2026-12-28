@@ -53,6 +53,7 @@ export class SseManager {
   private replayByTenant: Map<string, BufferedSseEvent[]> = new Map();
   private bridgeTail: Promise<void> = Promise.resolve();
   private bridgeQueued = 0;
+  private bridgeFailing = false;
 
   /**
    * Add a new client connection
@@ -165,7 +166,9 @@ export class SseManager {
     // Opt-in Strangler Fig bridge: serialize loopback mirrors so sequential
     // Fastify broadcasts preserve replay order without blocking mutations.
     const bridge = resolveLoopbackPublishTarget();
-    if (bridge && this.bridgeQueued < SSE_REPLAY_LIMIT) {
+    if (bridge && this.bridgeQueued >= SSE_REPLAY_LIMIT) {
+      this.reportBridgeDrop(eventName, 'queue full');
+    } else if (bridge) {
       const payload = JSON.stringify({
         eventName,
         data,
@@ -176,7 +179,7 @@ export class SseManager {
       this.bridgeTail = this.bridgeTail
         .then(async () => {
           try {
-            await fetch(bridge.url, {
+            const response = await fetch(bridge.url, {
               method: 'POST',
               headers: {
                 'content-type': 'application/json',
@@ -185,11 +188,12 @@ export class SseManager {
               body: payload,
               signal: AbortSignal.timeout(1500),
             });
+            // Unread bodies keep their socket busy.
+            await response.body?.cancel();
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            this.bridgeFailing = false;
           } catch (err: unknown) {
-            sseLog.debug(
-              { err: err instanceof Error ? err.message : String(err), eventName },
-              'loopback SSE publish bridge delivery skipped'
-            );
+            this.reportBridgeDrop(eventName, err instanceof Error ? err.message : String(err));
           } finally {
             this.bridgeQueued = Math.max(0, this.bridgeQueued - 1);
           }
@@ -198,6 +202,13 @@ export class SseManager {
           this.bridgeQueued = Math.max(0, this.bridgeQueued - 1);
         });
     }
+  }
+
+  /** Warns once per outage, so a stopped front door cannot flood the log. */
+  private reportBridgeDrop(eventName: string, reason: string): void {
+    const level = this.bridgeFailing ? 'debug' : 'warn';
+    this.bridgeFailing = true;
+    sseLog[level]({ eventName, reason }, 'realtime event not forwarded to the front door');
   }
 
   /**

@@ -486,6 +486,31 @@ describe('SSE loopback publish bridge', () => {
     ]);
   });
 
+  it('warns once per outage when the front door drops events', async () => {
+    const statuses = [403, 403, 200, 403];
+    const fetchMock = vi.fn(async () => new Response(null, { status: statuses.shift()! }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('PUNTOVIVO_SSE_PUBLISH_URL', 'http://127.0.0.1:8090/publish');
+    vi.stubEnv('PUNTOVIVO_INTERNAL_PUBLISH_TOKEN', 'bridge-token');
+    const manager = new SseManager();
+
+    await __withExpectedTestLogs(
+      [
+        {
+          level: 'warn',
+          module: 'sse',
+          message: 'realtime event not forwarded to the front door',
+          count: 2,
+        },
+      ],
+      async () => {
+        for (let sent = 0; sent < 4; sent += 1) manager.broadcast('products', {}, 'tenant-a');
+        await vi.waitFor(() => expect(statuses).toHaveLength(0));
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    );
+  });
+
   it('never sends the token outside loopback', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

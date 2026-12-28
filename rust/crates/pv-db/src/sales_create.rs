@@ -20,14 +20,13 @@ use crate::audit::normalize_js_json;
 use crate::cash_sessions::{
     assert_cash_session_still_open, get_active_cash_session_id, insert_cash_movement_in_tx,
 };
-use crate::idempotency::{
-    IdempotencyLookup, TxIdempotencyGuard, assert_active_device_identity_in_tx,
-    complete_idempotency_key_in_tx,
-};
+use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
 use crate::locale::resolve_tenant_locale;
 use crate::modules::is_module_active_for_tenant;
 use crate::money::{resolve_payable_total, round_money, round_payable};
-use crate::sales_read::{GetSaleRecordOutcome, SaleRecord, get_sale_record};
+use crate::sales_read::{
+    COMMAND_RESULT_REF_KEY, GetSaleRecordOutcome, SaleRecord, get_sale_record,
+};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -109,6 +108,30 @@ fn is_price_override(unit_price: f64, reference_price: f64) -> bool {
     let scale = unit_price.abs().max(reference_price.abs()).max(1.0);
     let tolerance = PRICE_OVERRIDE_EPSILON - 4.0 * f64::EPSILON * scale;
     (unit_price - reference_price).abs() >= tolerance
+}
+
+/// Catalog price of a unit for a customer tier; mirrors the shared `resolveTierUnitPrice`.
+fn resolve_tier_unit_price(
+    tier: i64,
+    assignment_prices: [f64; 3],
+    is_base_unit: bool,
+    product_prices: [f64; 3],
+) -> f64 {
+    let source = if is_base_unit {
+        product_prices
+    } else {
+        assignment_prices
+    };
+    let tier_price = match tier {
+        2 => source[1],
+        3 => source[2],
+        _ => 0.0,
+    };
+    round_money(if tier_price > 0.0 {
+        tier_price
+    } else {
+        assignment_prices[0]
+    })
 }
 
 fn round_quantity_12(val: f64) -> f64 {
@@ -313,6 +336,13 @@ pub fn is_retail_fast_path_input(input: &CreateSaleInput) -> bool {
     if !matches!(input.payment_method.as_str(), "cash" | "card" | "other") {
         return false;
     }
+    // Fastify owns the schema error for a status it does not accept.
+    if !matches!(
+        input.payment_status.as_str(),
+        "pending" | "paid" | "partial"
+    ) {
+        return false;
+    }
     if let Some(ref payments) = input.payments {
         for p in payments {
             if !matches!(p.method.as_str(), "cash" | "card" | "other")
@@ -455,6 +485,33 @@ pub fn is_retail_fast_path_eligible(
         return Ok(false);
     }
 
+    // Mexico and Chile cannot represent every tax mix; Fastify rejects those sales.
+    if matches!(
+        resolve_tenant_locale(conn, tenant_id)?
+            .country_code
+            .as_str(),
+        "MX" | "CL"
+    ) {
+        let unrepresentable: Option<String> = conn
+            .query_row(
+                "SELECT p.id FROM products p
+                 LEFT JOIN product_tax_components c
+                   ON c.tenant_id = p.tenant_id AND c.product_id = p.id
+                 WHERE p.tenant_id = ?1
+                   AND p.id IN (SELECT value FROM json_each(?2))
+                   AND COALESCE(c.tax_rate, p.tax_rate) > 0
+                 GROUP BY p.id
+                 HAVING COUNT(*) > 1 OR SUM(COALESCE(c.tax_kind, p.tax_kind) <> 'iva') > 0
+                 LIMIT 1",
+                params![tenant_id, ids_json],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if unrepresentable.is_some() {
+            return Ok(false);
+        }
+    }
+
     let has_pharmacy: Option<String> = conn
         .query_row(
             "SELECT product_id FROM pharmacy_product_profiles
@@ -523,27 +580,17 @@ pub fn is_retail_fast_path_eligible(
             )
             .optional()?;
         if let Some((p1, uxp_p2, uxp_p3, is_base, prod_p2, prod_p3)) = uxp {
-            let p2 = if uxp_p2 > 0.0 {
-                uxp_p2
-            } else if is_base != 0 {
-                prod_p2
-            } else {
-                0.0
+            let price_for = |tier| {
+                resolve_tier_unit_price(
+                    tier,
+                    [p1, uxp_p2, uxp_p3],
+                    is_base != 0,
+                    [p1, prod_p2, prod_p3],
+                )
             };
-            let p3 = if uxp_p3 > 0.0 {
-                uxp_p3
-            } else if is_base != 0 {
-                prod_p3
-            } else {
-                0.0
-            };
-            let ref_price = match applied_tier {
-                2 if p2 > 0.0 => p2,
-                3 if p3 > 0.0 => p3,
-                _ => p1,
-            };
+            let ref_price = price_for(applied_tier);
             if is_price_override(item.unit_price, ref_price)
-                && is_price_override(item.unit_price, p1)
+                && is_price_override(item.unit_price, price_for(1))
             {
                 return Ok(false);
             }
@@ -611,8 +658,6 @@ pub enum CreateSaleError {
     InventoryValueChanged,
     InvalidInput(String),
     FallbackRequired,
-    AuthIdentityChanged,
-    IdempotencyLeaseLost,
     Db(DbError),
 }
 
@@ -1265,19 +1310,13 @@ pub fn create_retail_sale_tx(
                 unit_id: raw_item.unit_id.clone(),
             });
         };
-        let cat_p2 = if uxp_p2 > 0.0 {
-            uxp_p2
-        } else if is_base_unit != 0 {
-            prod_price2
-        } else {
-            0.0
-        };
-        let cat_p3 = if uxp_p3 > 0.0 {
-            uxp_p3
-        } else if is_base_unit != 0 {
-            prod_price3
-        } else {
-            0.0
+        let catalog_price = |tier| {
+            resolve_tier_unit_price(
+                tier,
+                [cat_p1, uxp_p2, uxp_p3],
+                is_base_unit != 0,
+                [cat_p1, prod_price2, prod_price3],
+            )
         };
         if unit_active == Some(0) {
             return Err(CreateSaleError::UnitInvalid {
@@ -1382,9 +1421,9 @@ pub fn create_retail_sale_tx(
             quantity: raw_item.quantity,
             normalized_quantity: normalized_qty,
             unit_price: round_money(raw_item.unit_price),
-            cat_price1: cat_p1,
-            cat_price2: cat_p2,
-            cat_price3: cat_p3,
+            cat_price1: catalog_price(1),
+            cat_price2: catalog_price(2),
+            cat_price3: catalog_price(3),
             tax_rate: total_tax_rate,
             tax_kind: primary_tax_kind,
             tax_amount: line_tax,
@@ -1465,6 +1504,7 @@ pub fn create_retail_sale_tx(
     } else {
         let amt_received = input.amount_received.map(round_money);
         if let Some(ar) = amt_received
+            && input.payment_method == "cash"
             && round_payable(ar, Some(&sale_currency_code), None) != ar
         {
             return Err(CreateSaleError::TenderNotPayableUnit {
@@ -1522,18 +1562,6 @@ pub fn create_retail_sale_tx(
     // so concurrent flag toggles never bypass fiscal_outbox or LP gates.
     if !is_retail_fast_path_eligible(&tx, tenant_id, input)? {
         return Err(CreateSaleError::FallbackRequired);
-    }
-
-    if let Some(idem) = idempotency
-        && !assert_active_device_identity_in_tx(
-            &tx,
-            tenant_id,
-            idem.device_id,
-            cashier_id,
-            idem.device_identity_version,
-        )?
-    {
-        return Err(CreateSaleError::AuthIdentityChanged);
     }
 
     if !assert_cash_session_still_open(&tx, tenant_id, &active_session_id)? {
@@ -1900,19 +1928,23 @@ pub fn create_retail_sale_tx(
             operation_kind: idem.operation_kind,
         };
         let committed_ref = json!({
-            "id": sale_id,
-            "saleNumber": sale_number,
+            COMMAND_RESULT_REF_KEY: {
+                "schemaVersion": 1,
+                "kind": "sale_completion",
+                "saleId": sale_id,
+                "responseShape": "fresh",
+                "change": change,
+                "loyaltyPointsEarned": 0,
+            }
         });
-        let completed = complete_idempotency_key_in_tx(
+        complete_command_in_tx(
             &tx,
             &lookup,
+            &idem.identity,
             idem.reservation_id,
             idem.request_hash,
             &committed_ref,
         )?;
-        if !completed {
-            return Err(CreateSaleError::IdempotencyLeaseLost);
-        }
     }
 
     tx.commit()?;

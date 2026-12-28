@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::parse_supported_timezone;
-use crate::idempotency::{IdempotencyLookup, complete_idempotency_key};
+use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory_write::{
     InventoryWriteError, ValueDeltaCents, apply_product_value_delta,
     assert_aggregate_stock_mutation_allowed, plan_product_value_delta, read_product_valuation,
@@ -868,6 +868,7 @@ pub struct CreateTransferArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub from_site_id: &'a str,
     pub to_site_id: &'a str,
     pub items: &'a [CreateTransferItemInput],
@@ -1350,9 +1351,10 @@ pub fn create_aggregate_transfer_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "transfers.create",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1381,6 +1383,7 @@ pub struct ReceiveTransferArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub transfer_id: &'a str,
     pub lines: Option<&'a [ReceiveTransferLineInput]>,
     pub discrepancy_notes: Option<&'a str>,
@@ -1824,9 +1827,10 @@ pub fn receive_aggregate_transfer_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "transfers.receive",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1849,6 +1853,7 @@ pub struct VoidTransferArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub transfer_id: &'a str,
     pub reason: Option<&'a str>,
 }
@@ -2318,9 +2323,10 @@ pub fn void_aggregate_transfer_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "transfers.void",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,

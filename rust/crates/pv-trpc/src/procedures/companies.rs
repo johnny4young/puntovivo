@@ -4,7 +4,7 @@ use pv_db::companies::{
     CompanyWriteError, ExpiryDiscountTier, UpsertCompanyInput, acknowledge_setup,
     get_current_company, get_discount_settings, get_pricing_settings, is_url_scheme_blocked,
     set_company_logo_tx, update_discount_settings_tx, update_price_includes_tax_tx,
-    update_telemetry_opt_in_tx, upsert_company_tx,
+    upsert_company_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -212,12 +212,6 @@ struct RawSetCompanyLogoInput {
 #[serde(rename_all = "camelCase")]
 struct RawUpdatePriceIncludesTaxInput {
     price_includes_tax: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawUpdateTelemetryOptInInput {
-    opted_in: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -434,61 +428,6 @@ pub async fn companies_update_price_includes_tax(
         })?;
         Ok(ProcedureOutput::ok(json!({
             "priceIncludesTax": parsed.price_includes_tax,
-            "updatedAt": updated_at,
-        })))
-    })
-    .await;
-    match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner),
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::InternalServerError,
-            format!("task join: {e}"),
-        ))),
-    }
-}
-
-pub async fn companies_update_telemetry_opt_in(
-    state: &AppState,
-    ctx: &RequestContext,
-    raw_input: Option<Value>,
-) -> ProcedureOutcome {
-    let parsed: RawUpdateTelemetryOptInInput = match raw_input {
-        Some(v) => match serde_json::from_value(v) {
-            Ok(i) => i,
-            Err(e) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid companies.updateTelemetryOptIn input: {e}"),
-                )));
-            }
-        },
-        None => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "optedIn is required",
-            )));
-        }
-    };
-    let (user, tenant_id) =
-        match require_tenant(&state.db, ctx, "companies.updateTelemetryOptIn", None) {
-            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
-            Err(err) => return ProcedureOutcome::Handled(Err(err)),
-        };
-    if user.role != "admin" {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::Forbidden,
-            "Only administrators can perform this action",
-        )));
-    }
-
-    let anchor = state.audit_anchor.clone();
-    let db = state.db.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let updated_at = db.with_immediate_tx(|tx| {
-            update_telemetry_opt_in_tx(tx, anchor.as_ref(), &tenant_id, &user.id, parsed.opted_in)
-        })?;
-        Ok(ProcedureOutput::ok(json!({
-            "telemetryOptIn": parsed.opted_in,
             "updatedAt": updated_at,
         })))
     })

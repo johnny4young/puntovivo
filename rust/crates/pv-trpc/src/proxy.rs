@@ -2,12 +2,16 @@
 //! unported routes, SSE streams, binary artifacts, and Fastify slices of mixed
 //! tRPC batches.
 
+use std::net::SocketAddr;
+
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
 use bytes::Bytes;
 use futures_util::TryStreamExt;
 use serde_json::{Map, Value};
 
+use crate::context::resolve_client_ip;
 use crate::error::{TrpcCode, TrpcError};
 
 const HOP_BY_HOP_HEADERS: &[&str] = &[
@@ -32,11 +36,11 @@ fn is_hop_by_hop(name: &str) -> bool {
 pub struct FastifyProxy {
     client: reqwest::Client,
     upstream_base: String,
-    trust_proxy: bool,
+    authority_mode: String,
 }
 
 impl FastifyProxy {
-    pub fn new(upstream_base: impl Into<String>, trust_proxy: bool) -> Self {
+    pub fn new(upstream_base: impl Into<String>, authority_mode: impl Into<String>) -> Self {
         let base = upstream_base.into().trim_end_matches('/').to_string();
         // Avoid stale HTTP/1.1 keep-alive races against Node's 5s keepAliveTimeout
         // when streaming non-replayable bodies to loopback Fastify.
@@ -48,8 +52,13 @@ impl FastifyProxy {
         Self {
             client,
             upstream_base: base,
-            trust_proxy,
+            authority_mode: authority_mode.into(),
         }
+    }
+
+    /// Fastify trusts one hop in this mode, and that hop is this process.
+    fn trusts_proxy(&self) -> bool {
+        self.authority_mode == "site_hub"
     }
 
     pub fn upstream_base(&self) -> &str {
@@ -74,9 +83,8 @@ impl FastifyProxy {
         let mut builder = self.client.request(method, &target_url);
         for (name, value) in &parts.headers {
             if is_hop_by_hop(name.as_str())
-                || (!self.trust_proxy
-                    && (name.as_str().eq_ignore_ascii_case("x-forwarded-for")
-                        || name.as_str().eq_ignore_ascii_case("x-forwarded-proto")))
+                || name.as_str().eq_ignore_ascii_case("x-forwarded-for")
+                || (!self.trusts_proxy() && name.as_str().eq_ignore_ascii_case("x-forwarded-proto"))
             {
                 continue;
             }
@@ -85,6 +93,17 @@ impl FastifyProxy {
             {
                 builder = builder.header(req_name, req_val);
             }
+        }
+
+        if self.trusts_proxy() {
+            let peer = parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|info| info.0);
+            builder = builder.header(
+                "x-forwarded-for",
+                resolve_client_ip(&parts.headers, peer, &self.authority_mode),
+            );
         }
 
         let stream = body
@@ -110,6 +129,7 @@ impl FastifyProxy {
         paths: &[String],
         inputs: &[Option<Value>],
         original_headers: &HeaderMap,
+        client_ip: &str,
         is_batch: bool,
     ) -> Result<
         (
@@ -180,9 +200,8 @@ impl FastifyProxy {
         for (name, value) in original_headers {
             if is_hop_by_hop(name.as_str())
                 || name.as_str().eq_ignore_ascii_case("content-length")
-                || (!self.trust_proxy
-                    && (name.as_str().eq_ignore_ascii_case("x-forwarded-for")
-                        || name.as_str().eq_ignore_ascii_case("x-forwarded-proto")))
+                || name.as_str().eq_ignore_ascii_case("x-forwarded-for")
+                || (!self.trusts_proxy() && name.as_str().eq_ignore_ascii_case("x-forwarded-proto"))
             {
                 continue;
             }
@@ -191,6 +210,9 @@ impl FastifyProxy {
             {
                 builder = builder.header(req_name, req_val);
             }
+        }
+        if self.trusts_proxy() {
+            builder = builder.header("x-forwarded-for", client_ip);
         }
         if let Some(bytes) = body_bytes {
             builder = builder

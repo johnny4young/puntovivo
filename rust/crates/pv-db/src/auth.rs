@@ -504,7 +504,7 @@ pub fn resolve_site_selection(
                 site_selection_error: Some(SiteSelectionError::DevicePairedSiteMismatch),
             });
         }
-        let valid = crate::ensure_tenant_site(conn, tenant_id, paired)?;
+        let valid = crate::is_active_tenant_site(conn, tenant_id, paired)?;
         return Ok(SiteResolution {
             site_id: if valid { Some(paired.clone()) } else { None },
             bound_device_id: confinement.bound_device_id,
@@ -519,7 +519,7 @@ pub fn resolve_site_selection(
     }
 
     if let Some(req_site) = requested_site_id {
-        let valid = crate::ensure_tenant_site(conn, tenant_id, req_site)?;
+        let valid = crate::is_active_tenant_site(conn, tenant_id, req_site)?;
         return Ok(SiteResolution {
             site_id: if valid {
                 Some(req_site.to_string())

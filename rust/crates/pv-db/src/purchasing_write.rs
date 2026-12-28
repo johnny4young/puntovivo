@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::parse_supported_timezone;
-use crate::idempotency::{IdempotencyLookup, complete_idempotency_key};
+use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory::ensure_inventory_balances_for_site_in_tx;
 use crate::inventory_write::{
     InventoryWriteError, ValueDeltaCents, apply_inventory_balance_delta_in_tx,
@@ -338,6 +338,7 @@ pub struct CreateOrderArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub request_site_id: Option<&'a str>,
     pub paired_site_id: Option<&'a str>,
     pub provider_id: &'a str,
@@ -590,9 +591,10 @@ pub fn create_order_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "orders.create",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -616,6 +618,7 @@ pub struct OrderTransitionArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub paired_site_id: Option<&'a str>,
     pub order_id: &'a str,
     pub reason: Option<&'a str>,
@@ -760,9 +763,10 @@ pub fn submit_order_draft_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "orders.submitDraft",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -913,9 +917,10 @@ pub fn void_order_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "orders.void",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1009,6 +1014,7 @@ pub struct CreatePurchaseArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub request_site_id: Option<&'a str>,
     pub paired_site_id: Option<&'a str>,
     pub provider_id: &'a str,
@@ -1471,9 +1477,10 @@ pub fn create_aggregate_purchase_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "purchases.create",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -1502,6 +1509,7 @@ pub struct CreatePurchaseFromOrderArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub paired_site_id: Option<&'a str>,
     pub order_id: &'a str,
     pub items: Option<&'a [ReceiveOrderLineInput]>,
@@ -2048,9 +2056,10 @@ pub fn create_aggregate_purchase_from_order_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "purchases.createFromOrder",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -2198,6 +2207,7 @@ pub struct ReturnPurchaseArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub purchase_id: &'a str,
     pub items: &'a [ReturnPurchaseLineInput],
     pub reason: Option<&'a str>,
@@ -2745,9 +2755,10 @@ pub fn return_aggregate_purchase_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "purchases.returnPurchase",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,
@@ -2795,6 +2806,7 @@ pub struct VoidPurchaseArgs<'a> {
     pub idempotency_key: &'a str,
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
+    pub identity: CommandIdentity<'a>,
     pub purchase_id: &'a str,
     pub reason: Option<&'a str>,
 }
@@ -3252,9 +3264,10 @@ pub fn void_aggregate_purchase_tx(
         idempotency_key: args.idempotency_key,
         operation_kind: "purchases.void",
     };
-    complete_idempotency_key(
+    complete_command_in_tx(
         &tx,
         &lookup,
+        &args.identity,
         args.reservation_id,
         args.request_hash,
         &result_val,

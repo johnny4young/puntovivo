@@ -1,6 +1,7 @@
 //! Axum front-door server for Puntovivo's Rust Strangler Fig backend.
 
 pub mod context;
+pub mod edge;
 pub mod envelope;
 pub mod error;
 pub mod procedures;
@@ -10,12 +11,11 @@ pub mod sse;
 pub mod trpc;
 
 use std::collections::HashSet;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::DefaultBodyLimit;
 use axum::http::{HeaderName, HeaderValue, Method, Request, Response, header};
 use axum::middleware::{self, Next};
 use axum::routing::{any, get, post};
@@ -24,6 +24,7 @@ use pv_db::audit::AuditAnchorKey;
 use pv_db::{DatabaseConfig, DbError, DbPool};
 use rand::RngCore;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::proxy::FastifyProxy;
@@ -52,16 +53,43 @@ pub struct ServerConfig {
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
     pub static_web_dir: Option<PathBuf>,
+    pub global_rate_limit_max: u32,
 }
 
-const KNOWN_PLACEHOLDER_SECRETS: &[&str] = &[
-    "puntovivo-dev-jwt-secret",
-    "dev-secret",
-    "change-me",
+/// Keep in step with `packages/server/src/server/jwt-secret.ts`.
+const PLACEHOLDER_SECRETS: &[&str] = &[
+    "admin",
     "changeme",
+    "development",
+    "devsecret",
+    "jwtsecret",
+    "localhost",
+    "password",
+    "puntovivo",
     "secret",
-    "jwt-secret",
+    "testsecret",
+    "testsecretnonempty",
+    "testsecretmustbenonempty",
+    "12345678901234567890123456789012",
 ];
+
+/// Ignores case and punctuation, and catches a placeholder repeated to reach the length.
+fn is_placeholder_secret(secret: &str) -> bool {
+    let normalized: String = secret
+        .to_lowercase()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    normalized.is_empty()
+        || normalized.contains("devjwtsecret")
+        || PLACEHOLDER_SECRETS.iter().any(|placeholder| {
+            placeholder
+                .chars()
+                .cycle()
+                .zip(normalized.chars())
+                .all(|(expected, actual)| expected == actual)
+        })
+}
 
 fn generate_ephemeral_jwt_secret() -> String {
     let mut bytes = [0u8; 32];
@@ -88,11 +116,7 @@ pub fn validate_security_policy(
         if unique.len() < 8 {
             errs.push("at least 8 distinct characters");
         }
-        let lower = secret.to_ascii_lowercase();
-        if KNOWN_PLACEHOLDER_SECRETS
-            .iter()
-            .any(|p| lower == *p || lower.contains("dev-jwt-secret"))
-        {
+        if is_placeholder_secret(secret) {
             errs.push("non-placeholder value");
         }
         errs
@@ -145,6 +169,12 @@ pub fn validate_security_policy(
         .unwrap_or_else(generate_ephemeral_jwt_secret))
 }
 
+/// Accepts what Node's `listen` does: a name, an IPv4 address, or IPv6 with or without brackets.
+fn resolve_bind_addr(host: &str, port: u16) -> Option<SocketAddr> {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    (host, port).to_socket_addrs().ok()?.next()
+}
+
 impl ServerConfig {
     pub fn from_env() -> Self {
         let host = std::env::var("PUNTOVIVO_RS_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
@@ -152,9 +182,8 @@ impl ServerConfig {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(8091);
-        let bind_addr: SocketAddr = format!("{host}:{port}")
-            .parse()
-            .expect("valid PUNTOVIVO_RS_HOST:PUNTOVIVO_RS_PORT");
+        let bind_addr =
+            resolve_bind_addr(&host, port).expect("valid PUNTOVIVO_RS_HOST:PUNTOVIVO_RS_PORT");
         let db_path = std::env::var("PUNTOVIVO_DB_PATH")
             .ok()
             .filter(|s| !s.is_empty())
@@ -258,6 +287,12 @@ impl ServerConfig {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
 
+        let global_rate_limit_max = std::env::var("PUNTOVIVO_GLOBAL_RATE_LIMIT_MAX")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(edge::DEFAULT_GLOBAL_RATE_LIMIT);
+
         Self {
             bind_addr,
             db_path,
@@ -276,6 +311,7 @@ impl ServerConfig {
             internal_publish_token,
             audit_anchor_key,
             static_web_dir,
+            global_rate_limit_max,
         }
     }
 }
@@ -288,6 +324,7 @@ pub struct AppState {
     pub proxy: Option<FastifyProxy>,
     pub sse: SseHub,
     pub audit_anchor: Option<AuditAnchorKey>,
+    pub rate_limiter: edge::RateLimiter,
 }
 
 impl AppState {
@@ -300,11 +337,10 @@ impl AppState {
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
         let db = DbPool::open(&db_cfg)?;
         let routes = RouteTable::wave1(&config.disabled_procedures);
-        let trust_proxy = config.authority_mode == "site_hub";
         let proxy = config
             .upstream_fastify_url
             .as_ref()
-            .map(|url| FastifyProxy::new(url.clone(), trust_proxy));
+            .map(|url| FastifyProxy::new(url.clone(), config.authority_mode.clone()));
         let audit_anchor = config
             .audit_anchor_key
             .as_deref()
@@ -316,6 +352,7 @@ impl AppState {
             proxy,
             sse: SseHub::new(),
             audit_anchor,
+            rate_limiter: edge::RateLimiter::default(),
         })
     }
 }
@@ -339,7 +376,7 @@ async fn apply_security_headers(req: Request<Body>, next: Next) -> Response<Body
         .entry(header::CONTENT_SECURITY_POLICY)
         .or_insert_with(|| {
             HeaderValue::from_static(
-                "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'",
+                "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:",
             )
         });
     res
@@ -393,13 +430,17 @@ pub fn build_router(state: AppState) -> Router {
         && dir.join("index.html").is_file()
     {
         let index_file = dir.join("index.html");
-        base.fallback_service(ServeDir::new(dir).not_found_service(ServeFile::new(index_file)))
+        base.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index_file)))
     } else {
         base.fallback(trpc::proxy_fallback)
     };
 
     routed
-        .layer(DefaultBodyLimit::max(SERVER_BODY_LIMIT_BYTES))
+        .layer(RequestBodyLimitLayer::new(SERVER_BODY_LIMIT_BYTES))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            edge::guard_edge,
+        ))
         .layer(middleware::from_fn(apply_security_headers))
         .layer(cors)
         .with_state(state)
@@ -731,6 +772,7 @@ mod tests {
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
             audit_anchor_key: Some("0123456789abcdef".repeat(4)),
             static_web_dir: None,
+            global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };
         let state = AppState::open(cfg).expect("open test state");
         seed_test_db(&state.db);
@@ -756,6 +798,112 @@ mod tests {
         let app = build_router(test_state(None));
         let res = post_trpc(&app, "sites.create", None, json!({})).await;
         assert_eq!(res["error"]["data"]["code"], "UNAUTHORIZED");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_password_hashing_waits_for_a_hashing_slot() {
+        let state = test_state(None);
+        let app = build_router(state.clone());
+        let login = json!({"email": "cashier@tienda.co", "password": "CashierPass1!"});
+        let started = std::time::Instant::now();
+        let res = post_trpc(&app, "auth.login", None, login).await;
+        let token = res["result"]["data"]["token"].as_str().unwrap().to_string();
+        let one_hash = started.elapsed();
+        let blocked = json!({"email": "blocked@tienda.co", "password": "x"});
+        state
+            .db
+            .with_conn(|conn| -> Result<(), DbError> {
+                for _ in 0..50 {
+                    pv_db::auth::register_login_failure(
+                        conn,
+                        "9.9.9.9",
+                        "blocked@tienda.co",
+                        pv_db::now_epoch_ms(),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let slots = tokio::task::spawn_blocking(|| {
+            std::array::from_fn::<_, { security::Argon2Slots::MAX }, _>(|_| {
+                security::Argon2Slots::acquire()
+            })
+        })
+        .await
+        .unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        for (path, code) in [
+            ("auth.me", Value::Null),
+            ("auth.switchableCashiers", Value::Null),
+            ("auth.login", json!("AUTH_RATE_LIMIT_EXCEEDED")),
+        ] {
+            let resp = if path == "auth.login" {
+                let call = post_trpc(&app, path, None, blocked.clone());
+                tokio::time::timeout(wait, call).await
+            } else {
+                let req = Request::get(format!("/api/trpc/{path}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap();
+                tokio::time::timeout(wait, async {
+                    let resp = app.clone().oneshot(req).await.unwrap();
+                    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+                    serde_json::from_slice::<Value>(&bytes).unwrap()
+                })
+                .await
+            };
+            let res = resp.unwrap_or_else(|_| panic!("{path} waited for a hashing slot"));
+            assert_eq!(res["error"]["data"]["errorCode"], code, "{path}: {res}");
+        }
+
+        let hash =
+            tokio::task::spawn_blocking(|| security::hash_password_blocking("CashierPass1!"));
+        tokio::time::sleep(one_hash * 3).await;
+        assert!(!hash.is_finished(), "a hash must wait for a free slot");
+        drop(slots);
+        assert!(hash.await.unwrap().is_ok());
+    }
+
+    #[test]
+    fn bind_host_accepts_what_node_does() {
+        for (host, addr) in [
+            ("127.0.0.1", "127.0.0.1:80"),
+            ("::1", "[::1]:80"),
+            ("[::1]", "[::1]:80"),
+        ] {
+            assert_eq!(resolve_bind_addr(host, 80), Some(addr.parse().unwrap()));
+        }
+        assert!(
+            resolve_bind_addr("localhost", 80)
+                .unwrap()
+                .ip()
+                .is_loopback()
+        );
+    }
+
+    #[test]
+    fn a_padded_placeholder_is_still_a_placeholder() {
+        for secret in [
+            "Test-Secret-Must-Be-Non-Empty-Test-Secret",
+            "changeme-changeme-changeme-changeme",
+            "12345678901234567890123456789012",
+            "puntovivo-dev-jwt-secret-0123456789",
+        ] {
+            assert!(is_placeholder_secret(secret), "{secret}");
+        }
+        assert!(!is_placeholder_secret("kP9x-Qz27-vLm4-Tn8w-Rb63-Yd1c-Hs5f"));
+    }
+
+    #[test]
+    fn a_busy_database_asks_for_a_retry_of_the_same_command() {
+        let busy = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+            None,
+        );
+        let err = error::TrpcError::from(DbError::from(busy));
+        assert_eq!(err.error_code.as_deref(), Some("COMMAND_DATABASE_BUSY"));
+        assert_eq!(err.code.http_status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -1307,6 +1455,7 @@ mod tests {
             internal_publish_token: None,
             audit_anchor_key: None,
             static_web_dir: None,
+            global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };
         let state = AppState::open(cfg).expect("open memory db");
         let _ = seed_test_db(&state.db);
