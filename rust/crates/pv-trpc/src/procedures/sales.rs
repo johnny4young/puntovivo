@@ -1,15 +1,26 @@
-//! Sales read procedures: `sales.list`, `sales.summary`, `sales.findByReceipt`.
+//! Sales procedures: `sales.list`, `sales.summary`, `sales.findByReceipt`,
+//! `sales.getById`, and `sales.create` (retail POS fast path).
 
+use pv_db::idempotency::update_operation_summary;
+use pv_db::now_iso_utc;
 use pv_db::sales::{ListSalesInput, find_sale_by_receipt, get_sales_summary, list_sales};
+use pv_db::sales_create::{
+    CreateSaleError, CreateSaleInput, create_retail_sale_tx, is_retail_fast_path_eligible,
+    is_retail_fast_path_input,
+};
 use pv_db::sales_read::{
     DraftAccessError, GetSaleRecordOutcome, check_can_view_sale_draft, get_sale_record,
     site_of_sale,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
+use crate::envelope::{
+    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
+    finish_critical_command_ok,
+};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
@@ -355,6 +366,402 @@ pub async fn get_by_id(
 
     match res {
         Ok(inner) => inner,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
+    match err {
+        CreateSaleError::PaymentStatusReturnManaged => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Refund payment status is managed automatically through returns",
+        )
+        .with_error_code("SALE_PAYMENT_STATUS_RETURN_MANAGED"),
+        CreateSaleError::SiteRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Select an active site before creating a sale",
+        )
+        .with_error_code("CASH_SESSION_SITE_REQUIRED"),
+        CreateSaleError::CashSessionRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "An open cash session is required before completing sales",
+        )
+        .with_error_code("CASH_SESSION_REQUIRED"),
+        CreateSaleError::CustomerInvalid => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Customer does not exist or is inactive",
+        )
+        .with_error_code("SALE_CUSTOMER_INVALID"),
+        CreateSaleError::SequentialMissing { site_id } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "No active sale sequential is configured for the selected site",
+        )
+        .with_error_code("SALE_SEQUENTIAL_MISSING")
+        .with_details(json!({ "siteId": site_id })),
+        CreateSaleError::ProductInvalid { product_id } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Product does not exist or is inactive",
+        )
+        .with_error_code("SALE_PRODUCT_INVALID")
+        .with_details(json!({ "productId": product_id })),
+        CreateSaleError::UnitInvalid {
+            product_id,
+            unit_id,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Selected unit is not assigned to this product or is inactive",
+        )
+        .with_error_code("SALE_UNIT_INVALID")
+        .with_details(json!({ "productId": product_id, "unitId": unit_id })),
+        CreateSaleError::QuantityInvalid { product, quantity } => TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Invalid quantity for product \"{product}\""),
+        )
+        .with_error_code("SALE_QUANTITY_INVALID")
+        .with_details(json!({ "product": product, "quantity": quantity })),
+        CreateSaleError::QuantityNotWhole { product, quantity } => TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Product \"{product}\" must be sold in whole units"),
+        )
+        .with_error_code("SALE_QUANTITY_NOT_WHOLE")
+        .with_details(json!({ "product": product, "quantity": quantity })),
+        CreateSaleError::FractionPolicyMissing { product } => TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Fractional product \"{product}\" is missing its fraction policy"),
+        )
+        .with_error_code("SALE_FRACTION_POLICY_MISSING")
+        .with_details(json!({ "product": product })),
+        CreateSaleError::QuantityBelowMinimum {
+            product,
+            fraction_minimum,
+            quantity,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Quantity for \"{product}\" is below the minimum of {fraction_minimum}"),
+        )
+        .with_error_code("SALE_QUANTITY_BELOW_MINIMUM")
+        .with_details(json!({
+            "product": product,
+            "fractionMinimum": fraction_minimum,
+            "quantity": quantity,
+        })),
+        CreateSaleError::QuantityNotAligned {
+            product,
+            fraction_step,
+            quantity,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Quantity for \"{product}\" must be a multiple of {fraction_step}"),
+        )
+        .with_error_code("SALE_QUANTITY_NOT_ALIGNED")
+        .with_details(json!({
+            "product": product,
+            "fractionStep": fraction_step,
+            "quantity": quantity,
+        })),
+        CreateSaleError::QuantityNonPositive => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Normalized sale quantity must be positive",
+        )
+        .with_error_code("SALE_QUANTITY_NONPOSITIVE"),
+        CreateSaleError::InsufficientStock {
+            product_name,
+            available,
+            requested,
+        } => TrpcError::new(
+            TrpcCode::Conflict,
+            format!(
+                "Insufficient stock for product \"{product_name}\" at the active site. Available: {available}, requested: {requested}"
+            ),
+        )
+        .with_error_code("SALE_INSUFFICIENT_STOCK")
+        .with_details(json!({
+            "productName": product_name,
+            "available": available,
+            "requested": requested,
+        })),
+        CreateSaleError::PaymentsSumMismatch { sum, total } => TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Payments sum ({sum}) does not match sale total ({total})"),
+        )
+        .with_error_code("SALE_PAYMENTS_SUM_MISMATCH")
+        .with_details(json!({ "sum": sum, "total": total })),
+        CreateSaleError::AmountReceivedBelowTotal => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Amount received cannot be less than the sale total for a paid sale",
+        )
+        .with_error_code("SALE_AMOUNT_RECEIVED_BELOW_TOTAL"),
+        CreateSaleError::TenderNotPayableUnit { currency_code } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Payment amounts must use the currency payable unit",
+        )
+        .with_error_code("SALE_TENDER_NOT_PAYABLE_UNIT")
+        .with_details(json!({ "currencyCode": currency_code })),
+        CreateSaleError::SequentialChanged { sequential_id } => TrpcError::new(
+            TrpcCode::Conflict,
+            "The document sequential changed while its number was being allocated",
+        )
+        .with_error_code("DOCUMENT_SEQUENTIAL_CHANGED")
+        .with_details(json!({ "sequentialId": sequential_id })),
+        CreateSaleError::SaleNumberCollision => TrpcError::new(
+            TrpcCode::Conflict,
+            "The next sale number is already used; review the sale sequential",
+        )
+        .with_error_code("SALE_NUMBER_COLLISION"),
+        CreateSaleError::InventoryValueChanged => TrpcError::new(
+            TrpcCode::Conflict,
+            "Inventory valuation changed concurrently; retry the sale",
+        )
+        .with_error_code("INVENTORY_VALUE_CHANGED"),
+        CreateSaleError::Db(err) => TrpcError::from(err),
+    }
+}
+
+struct SaleBroadcastPayload {
+    sale_id: String,
+    sale_number: String,
+    total: f64,
+    site_id: String,
+}
+
+pub async fn create(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.create", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+    let Some(site_id) = ctx.site_id.clone() else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Select an active site before creating a sale",
+        )
+        .with_error_code("CASH_SESSION_SITE_REQUIRED")));
+    };
+
+    let Some(raw_for_hash) = raw_input else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+    let parsed: CreateSaleInput = match serde_json::from_value(raw_for_hash.clone()) {
+        Ok(i) => i,
+        Err(_) => return ProcedureOutcome::FallbackToFastify,
+    };
+    if !is_retail_fast_path_input(&parsed) {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
+    let db = state.db.clone();
+    let ctx_clone = ctx.clone();
+    let tenant_for_sse = tenant_id.clone();
+
+    let res = tokio::task::spawn_blocking(
+        move || -> (ProcedureOutcome, Option<SaleBroadcastPayload>) {
+            // Decide eligibility BEFORE reserving the idempotency key so
+            // Fastify fallback never collides with a processing reservation.
+            let eligible =
+                db.with_conn(|conn| is_retail_fast_path_eligible(conn, &tenant_id, &parsed));
+            match eligible {
+                Ok(false) => return (ProcedureOutcome::FallbackToFastify, None),
+                Err(err) => return (ProcedureOutcome::Handled(Err(TrpcError::from(err))), None),
+                Ok(true) => {}
+            }
+
+            let cmd = match begin_critical_command(
+                &db,
+                &ctx_clone,
+                &user,
+                &tenant_id,
+                "sales.create",
+                &raw_for_hash,
+            ) {
+                Ok(CriticalCommandGate::Cached(cached)) => {
+                    return (
+                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached))),
+                        None,
+                    );
+                }
+                Ok(CriticalCommandGate::Proceed(c)) => c,
+                Err(err) => return (ProcedureOutcome::Handled(Err(err)), None),
+            };
+
+            let sale_res = db.with_conn(|conn| {
+                create_retail_sale_tx(
+                    conn,
+                    &tenant_id,
+                    &site_id,
+                    &user.id,
+                    Some(&cmd.device_id),
+                    Some(&cmd.envelope.operation_id),
+                    &parsed,
+                )
+            });
+
+            match sale_res {
+                Ok(outcome) => {
+                    let record = outcome.record;
+                    let mut response_val = match serde_json::to_value(&*record) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let err = TrpcError::new(TrpcCode::InternalServerError, e.to_string());
+                            finish_critical_command_err(
+                                &db,
+                                &tenant_id,
+                                "sales.create",
+                                &cmd,
+                                &err,
+                            );
+                            return (ProcedureOutcome::Handled(Err(err)), None);
+                        }
+                    };
+                    if let Some(obj) = response_val.as_object_mut() {
+                        obj.insert("change".to_string(), json!(outcome.change));
+                        obj.insert("loyaltyPointsEarned".to_string(), json!(0));
+                    }
+
+                    // Best-effort operation summary update matching finalizeFreshSale.ts.
+                    let summary_json = json!({
+                        "saleId": record.id,
+                        "saleNumber": record.sale_number,
+                        "siteId": outcome.sale_site_id,
+                        "cashSessionId": outcome.cash_session_id,
+                        "customerId": record.customer_id,
+                        "subtotal": record.subtotal,
+                        "taxAmount": record.tax_amount,
+                        "discountAmount": record.discount_amount,
+                        "total": record.total,
+                        "paymentMethod": record.payment_method,
+                        "currencyCode": outcome.currency_code,
+                    });
+                    if let Err(err) = db.with_conn(|conn| {
+                        update_operation_summary(conn, &cmd.operation_event_id, &summary_json)
+                    }) {
+                        tracing::warn!(
+                            error = %err,
+                            operation_event_id = %cmd.operation_event_id,
+                            "operation summary update failed (non-blocking)"
+                        );
+                    }
+
+                    let mut effects = Vec::with_capacity(
+                        2 + outcome.payment_effects.len() + outcome.inventory_movement_ids.len(),
+                    );
+                    effects.push(JournalEffect {
+                        kind: "sale_row",
+                        resource_type: "sales",
+                        resource_id: record.id.clone(),
+                        effect_data: Some(json!({
+                            "saleNumber": record.sale_number,
+                            "total": record.total,
+                            "paymentMethod": record.payment_method,
+                            "paymentStatus": record.payment_status,
+                            "status": record.status,
+                        })),
+                    });
+                    for p in &outcome.payment_effects {
+                        effects.push(JournalEffect {
+                            kind: "payment_row",
+                            resource_type: "sale_payments",
+                            resource_id: p.id.clone(),
+                            effect_data: Some(json!({
+                                "method": p.method,
+                                "amount": p.amount,
+                            })),
+                        });
+                    }
+                    for mv_id in &outcome.inventory_movement_ids {
+                        effects.push(JournalEffect {
+                            kind: "inventory_movement",
+                            resource_type: "inventory_movements",
+                            resource_id: mv_id.clone(),
+                            effect_data: None,
+                        });
+                    }
+                    if let Some(ref cm_id) = outcome.cash_movement_id {
+                        effects.push(JournalEffect {
+                            kind: "cash_movement",
+                            resource_type: "cash_movements",
+                            resource_id: cm_id.clone(),
+                            effect_data: Some(json!({
+                                "sessionId": outcome.cash_session_id,
+                                "amount": outcome.cash_collected_amount,
+                            })),
+                        });
+                    }
+                    effects.push(JournalEffect {
+                        kind: "outbox_enqueue:sync",
+                        resource_type: "sync_outbox",
+                        resource_id: outcome.sync_outbox_id.clone(),
+                        effect_data: None,
+                    });
+
+                    finish_critical_command_ok(
+                        &db,
+                        &tenant_id,
+                        "sales.create",
+                        &cmd,
+                        &response_val,
+                        &effects,
+                    );
+
+                    let broadcast = SaleBroadcastPayload {
+                        sale_id: record.id,
+                        sale_number: record.sale_number,
+                        total: record.total,
+                        site_id: outcome.sale_site_id,
+                    };
+                    (
+                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(response_val))),
+                        Some(broadcast),
+                    )
+                }
+                Err(err) => {
+                    let trpc_err = map_create_sale_error(err);
+                    finish_critical_command_err(&db, &tenant_id, "sales.create", &cmd, &trpc_err);
+                    (ProcedureOutcome::Handled(Err(trpc_err)), None)
+                }
+            }
+        },
+    )
+    .await;
+
+    match res {
+        Ok((outcome, broadcast)) => {
+            if let Some(ev) = broadcast {
+                let completed_at = now_iso_utc();
+                state.sse.broadcast(
+                    "sales.completed",
+                    &json!({
+                        "saleId": ev.sale_id,
+                        "saleNumber": ev.sale_number,
+                        "total": ev.total,
+                        "completedAt": completed_at,
+                    }),
+                    &tenant_for_sse,
+                    Some(&ev.site_id),
+                );
+                state.sse.broadcast(
+                    "companion.invalidated",
+                    &json!({
+                        "scope": "sales",
+                        "changedAt": completed_at,
+                    }),
+                    &tenant_for_sse,
+                    None,
+                );
+            }
+            outcome
+        }
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

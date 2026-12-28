@@ -18,6 +18,7 @@ pub mod money;
 pub mod products;
 pub mod reference;
 pub mod sales;
+pub mod sales_create;
 pub mod sales_read;
 pub mod sites;
 pub mod sync;
