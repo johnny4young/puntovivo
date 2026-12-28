@@ -659,8 +659,8 @@ mod tests {
         let mock_fastify = Router::new().route(
             "/api/trpc/{*path}",
             get(|Path(path): Path<String>| async move {
-                assert_eq!(path, "categories.list");
-                axum::Json(json!([{"result": {"data": [{"id": "c1", "name": "From Fastify"}]}}]))
+                assert_eq!(path, "vatRates.list");
+                axum::Json(json!([{"result": {"data": [{"id": "v1", "name": "From Fastify"}]}}]))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -674,7 +674,7 @@ mod tests {
 
         let resp = app
             .oneshot(
-                Request::get("/api/trpc/health.check,categories.list?batch=1&input=%7B%7D")
+                Request::get("/api/trpc/health.check,vatRates.list?batch=1&input=%7B%7D")
                     .body(Body::empty())
                     .unwrap(),
             )

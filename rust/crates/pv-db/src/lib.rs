@@ -5,9 +5,14 @@
 //! queries into domain repository modules (`health`, `auth`, `products`) so a
 //! future cloud deployment can introduce an alternative storage backend cleanly.
 
+pub mod audit;
 pub mod auth;
+pub mod cash_sessions;
+pub mod catalog;
 pub mod health;
+pub mod locale;
 pub mod modules;
+pub mod money;
 pub mod products;
 pub mod sites;
 

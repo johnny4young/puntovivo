@@ -16,7 +16,7 @@ use crate::context::{RequestContext, build_request_context, enforce_csrf_hook};
 use crate::error::{TrpcCode, TrpcError, wrap_success};
 use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
 
-/// Procedures implemented natively in Rust during Wave 1.
+/// Procedures implemented natively in Rust across Wave 1 + Wave 2A.
 pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("health.check", ProcedureKind::Query),
     ("auth.login", ProcedureKind::Mutation),
@@ -26,7 +26,18 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("auth.switchableCashiers", ProcedureKind::Query),
     ("sites.list", ProcedureKind::Query),
     ("modules.getEffective", ProcedureKind::Query),
+    ("tenantLocale.get", ProcedureKind::Query),
+    ("tenantLocale.listCountries", ProcedureKind::Query),
+    ("tenantLocale.listCurrencies", ProcedureKind::Query),
+    ("cashSessions.getActive", ProcedureKind::Query),
+    ("cashSessions.listRecent", ProcedureKind::Query),
+    ("cashSessions.report", ProcedureKind::Query),
+    ("cashSessions.movements", ProcedureKind::Query),
+    ("categories.list", ProcedureKind::Query),
+    ("categories.getById", ProcedureKind::Query),
     ("products.search", ProcedureKind::Query),
+    ("products.categoryCounts", ProcedureKind::Query),
+    ("products.topSelling", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -309,7 +320,20 @@ async fn dispatch_rust_procedure(
         "auth.switchableCashiers" => procedures::auth::switchable_cashiers(state, ctx).await,
         "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
         "modules.getEffective" => procedures::bootstrap::modules_get_effective(state, ctx).await,
+        "tenantLocale.get" => procedures::locale::get(state, ctx).await,
+        "tenantLocale.listCountries" => procedures::locale::countries(state, ctx).await,
+        "tenantLocale.listCurrencies" => procedures::locale::currencies(state, ctx).await,
+        "cashSessions.getActive" => procedures::cash_sessions::get_active(state, ctx, input).await,
+        "cashSessions.listRecent" => procedures::cash_sessions::list_recent(state, ctx).await,
+        "cashSessions.report" => procedures::cash_sessions::report(state, ctx, input).await,
+        "cashSessions.movements" => procedures::cash_sessions::movements(state, ctx, input).await,
+        "categories.list" => procedures::catalog::categories_list(state, ctx, input).await,
+        "categories.getById" => procedures::catalog::categories_get_by_id(state, ctx, input).await,
         "products.search" => procedures::products::search(state, ctx, input).await,
+        "products.categoryCounts" => {
+            procedures::catalog::products_category_counts(state, ctx).await
+        }
+        "products.topSelling" => procedures::catalog::products_top_selling(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }

@@ -895,11 +895,13 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hex",
+ "hmac",
  "rand",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "thiserror",
  "unicode-normalization",
 ]
