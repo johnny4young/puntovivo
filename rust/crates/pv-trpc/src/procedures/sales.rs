@@ -1,6 +1,10 @@
 //! Sales read procedures: `sales.list`, `sales.summary`, `sales.findByReceipt`.
 
 use pv_db::sales::{ListSalesInput, find_sale_by_receipt, get_sales_summary, list_sales};
+use pv_db::sales_read::{
+    DraftAccessError, GetSaleRecordOutcome, check_can_view_sale_draft, get_sale_record,
+    site_of_sale,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -241,6 +245,116 @@ pub async fn find_by_receipt(
 
     match res {
         Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGetSaleInput {
+    id: String,
+}
+
+pub async fn get_by_id(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawGetSaleInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid sale id input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.getById", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let sale_id = parsed.id;
+    let paired_site_id = ctx.paired_site_id.clone();
+    let active_site_id = ctx.site_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let outcome = db.with_conn(|conn| -> Result<Option<ProcedureOutput>, TrpcError> {
+            if let Some(ref paired) = paired_site_id
+                && let Some(record_site) = site_of_sale(conn, &tenant_id, &sale_id)?
+                && record_site != *paired
+            {
+                return Err(TrpcError::new(
+                    TrpcCode::Forbidden,
+                    "This paired terminal is confined to its assigned site",
+                )
+                .with_error_code("DEVICE_SITE_CONFINEMENT"));
+            }
+
+            match get_sale_record(conn, &tenant_id, &sale_id)? {
+                GetSaleRecordOutcome::NotFound => {
+                    Err(TrpcError::new(TrpcCode::NotFound, "Sale not found")
+                        .with_error_code("SALE_NOT_FOUND"))
+                }
+                GetSaleRecordOutcome::FallbackToFastify => Ok(None),
+                GetSaleRecordOutcome::Found(sale) => {
+                    if let Err(err) = check_can_view_sale_draft(
+                        conn,
+                        &tenant_id,
+                        active_site_id.as_deref(),
+                        &user.id,
+                        &user.role,
+                        &sale,
+                    ) {
+                        let msg = match err {
+                            DraftAccessError::ViewerForbidden => {
+                                "Only cashiers, managers, and administrators can view sale drafts"
+                            }
+                            DraftAccessError::CashierNotOwner => {
+                                "You do not have permission to view this sale draft"
+                            }
+                        };
+                        return Err(TrpcError::new(TrpcCode::Forbidden, msg));
+                    }
+                    let val = serde_json::to_value(*sale).map_err(|e| {
+                        TrpcError::new(TrpcCode::InternalServerError, e.to_string())
+                    })?;
+                    Ok(Some(ProcedureOutput::ok(val)))
+                }
+            }
+        });
+
+        match outcome {
+            Ok(Some(out)) => ProcedureOutcome::Handled(Ok(out)),
+            Ok(None) => ProcedureOutcome::FallbackToFastify,
+            Err(err) => ProcedureOutcome::Handled(Err(err)),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
