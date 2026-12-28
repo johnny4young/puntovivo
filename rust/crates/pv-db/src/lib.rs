@@ -16,6 +16,8 @@ pub mod locale;
 pub mod modules;
 pub mod money;
 pub mod products;
+pub mod reference;
+pub mod sales;
 pub mod sites;
 pub mod sync;
 

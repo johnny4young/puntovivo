@@ -8,6 +8,8 @@ pub mod customers;
 pub mod health;
 pub mod locale;
 pub mod products;
+pub mod reference;
+pub mod sales;
 
 use axum::http::HeaderValue;
 use serde_json::Value;

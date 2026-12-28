@@ -53,6 +53,15 @@ pub const WAVE1_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("customers.list", ProcedureKind::Query),
     ("customers.getById", ProcedureKind::Query),
     ("customers.search", ProcedureKind::Query),
+    ("sales.list", ProcedureKind::Query),
+    ("sales.summary", ProcedureKind::Query),
+    ("sales.findByReceipt", ProcedureKind::Query),
+    ("vatRates.list", ProcedureKind::Query),
+    ("vatRates.getById", ProcedureKind::Query),
+    ("units.list", ProcedureKind::Query),
+    ("units.getById", ProcedureKind::Query),
+    ("locations.list", ProcedureKind::Query),
+    ("locations.getById", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -372,6 +381,15 @@ async fn dispatch_rust_procedure(
         "customers.list" => procedures::customers::list(state, ctx, input).await,
         "customers.getById" => procedures::customers::get_by_id(state, ctx, input).await,
         "customers.search" => procedures::customers::search(state, ctx, input).await,
+        "sales.list" => procedures::sales::list(state, ctx, input).await,
+        "sales.summary" => procedures::sales::summary(state, ctx).await,
+        "sales.findByReceipt" => procedures::sales::find_by_receipt(state, ctx, input).await,
+        "vatRates.list" => procedures::reference::vat_rates_list(state, ctx, input).await,
+        "vatRates.getById" => procedures::reference::vat_rates_get_by_id(state, ctx, input).await,
+        "units.list" => procedures::reference::units_list(state, ctx, input).await,
+        "units.getById" => procedures::reference::units_get_by_id(state, ctx, input).await,
+        "locations.list" => procedures::reference::locations_list(state, ctx, input).await,
+        "locations.getById" => procedures::reference::locations_get_by_id(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }
