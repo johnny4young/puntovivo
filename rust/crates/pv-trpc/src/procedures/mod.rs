@@ -1,0 +1,80 @@
+//! Native Rust tRPC procedure implementations organized by business domain.
+
+pub mod audit_logs;
+pub mod auth;
+pub mod bootstrap;
+pub mod cash_sessions;
+pub mod catalog;
+pub mod companies;
+pub mod customer_ledger;
+pub mod customers;
+pub mod dashboard;
+pub mod health;
+pub mod inventory;
+pub mod locale;
+pub mod modules;
+pub mod products;
+pub mod promotions;
+pub mod provider_payables;
+pub mod providers;
+pub mod purchasing;
+pub mod quotations;
+pub mod reference;
+pub mod reports;
+pub mod sales;
+pub mod sequentials;
+pub mod sites;
+pub mod transfers;
+pub mod users;
+
+use axum::http::HeaderValue;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+use crate::error::TrpcError;
+
+/// `z.string().nullable()`: null clears the value, but a missing key is an error.
+/// Serde defaults a missing `Option` to `None`, which would clear it silently.
+fn required_nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcedureKind {
+    Query,
+    Mutation,
+}
+
+#[derive(Debug)]
+pub struct ProcedureOutput {
+    pub data: Value,
+    pub set_cookies: Vec<HeaderValue>,
+}
+
+impl ProcedureOutput {
+    pub fn ok(data: Value) -> Self {
+        Self {
+            data,
+            set_cookies: Vec::new(),
+        }
+    }
+
+    pub fn with_cookies(data: Value, cookies: Vec<String>) -> Self {
+        let set_cookies = cookies
+            .into_iter()
+            .filter_map(|c| HeaderValue::from_str(&c).ok())
+            .collect();
+        Self { data, set_cookies }
+    }
+}
+
+pub enum ProcedureOutcome {
+    Handled(Result<ProcedureOutput, TrpcError>),
+    HandledError {
+        error: TrpcError,
+        set_cookies: Vec<HeaderValue>,
+    },
+    /// Delegates a single call back to upstream Fastify (e.g. `auth.logout`
+    /// when active resumed drafts must be parked into Fastify's audit chain).
+    FallbackToFastify,
+}

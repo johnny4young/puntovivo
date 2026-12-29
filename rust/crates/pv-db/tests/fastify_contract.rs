@@ -1,0 +1,447 @@
+//! Rules a native write shares with its Fastify counterpart, on the real schema.
+
+mod common;
+
+use chrono::{Timelike, Utc};
+use common::{CASHIER, lookup, reserve, sale_guard, seeded_shop};
+use pv_db::DbError;
+use pv_db::customer_ledger::add_customer_ledger_adjustment_tx;
+use pv_db::customers::{CreateCustomerInput, create_customer_tx};
+use pv_db::idempotency::{canonicalize_json, complete_command_in_tx};
+use pv_db::inventory_write::round_quantity;
+use pv_db::products::{ProductSearchInput, search_products};
+use pv_db::products_write::{
+    CreateProductInput, ProductWriteError, UpdateProductInput, is_create_product_fast_path,
+    update_product_fast_path_tx,
+};
+use pv_db::sales_create::{
+    CreateSaleError, CreateSaleInput, CreateSaleOutcome, create_retail_sale_tx,
+    is_retail_fast_path_eligible, is_retail_fast_path_input,
+};
+use pv_db::sales_read::resolve_sale_result_ref;
+use pv_db::sales_void::{VoidSaleInput, is_void_fast_path_eligible};
+use rusqlite::{Connection, types::FromSql};
+use serde_json::{Value, json};
+
+fn sale_input(extra: Value) -> CreateSaleInput {
+    let mut input = json!({
+        "items": [{ "productId": "p", "unitId": "un", "quantity": 2, "unitPrice": 1000 }],
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    serde_json::from_value(input).unwrap()
+}
+
+fn sell(
+    conn: &mut Connection,
+    reservation_id: &str,
+    extra: Value,
+) -> Result<CreateSaleOutcome, CreateSaleError> {
+    create_retail_sale_tx(
+        conn,
+        "t",
+        "s",
+        "u",
+        Some("d"),
+        None,
+        Some(&sale_guard(reservation_id)),
+        &sale_input(extra),
+    )
+}
+
+fn runs_natively(conn: &Connection, extra: Value) -> bool {
+    is_retail_fast_path_eligible(conn, "t", &sale_input(extra)).unwrap()
+}
+
+fn read<T: FromSql>(conn: &Connection, sql: &str) -> T {
+    conn.query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+fn sync_payload(conn: &Connection, entity_type: &str) -> Value {
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM sync_outbox WHERE entity_type = ?1",
+            [entity_type],
+            |r| r.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&payload).unwrap()
+}
+
+#[test]
+fn cash_sale_moves_stock_and_drawer_and_keeps_its_command_key() {
+    let mut conn = seeded_shop();
+    let reservation_id = reserve(&mut conn, "sales.create");
+    let sale = sell(
+        &mut conn,
+        &reservation_id,
+        json!({ "amountReceived": 5000 }),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+
+    assert_eq!(sale.change, 3000.0);
+    let state: (f64, f64, String) = conn
+        .query_row(
+            "SELECT (SELECT on_hand FROM inventory_balances WHERE id = 'b'),
+                    (SELECT expected_balance FROM cash_sessions WHERE id = 'cs'),
+                    (SELECT idempotency_key FROM sync_outbox WHERE entity_type = 'sales')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(state, (8.0, 2500.0, "key-1".to_string()));
+}
+
+#[test]
+fn a_command_that_lost_its_lease_or_actor_leaves_no_trace() {
+    for (change, lost_lease) in [
+        ("UPDATE idempotency_keys SET id = 'other'", true),
+        ("UPDATE users SET session_version = 2", false),
+        ("UPDATE users SET role = 'viewer'", false),
+        ("UPDATE devices SET identity_version = 2", false),
+    ] {
+        let mut conn = seeded_shop();
+        let reservation_id = reserve(&mut conn, "sales.create");
+        conn.execute_batch(change).unwrap();
+        let result = sell(&mut conn, &reservation_id, json!({}));
+        assert!(
+            match result {
+                Err(CreateSaleError::Db(DbError::CommandLeaseLost)) => lost_lease,
+                Err(CreateSaleError::Db(DbError::AuthIdentityChanged)) => !lost_lease,
+                _ => false,
+            },
+            "{change}"
+        );
+        assert_eq!(read::<i64>(&conn, "SELECT COUNT(*) FROM sales"), 0);
+        assert_eq!(
+            read::<f64>(&conn, "SELECT on_hand FROM inventory_balances"),
+            10.0
+        );
+    }
+}
+
+#[test]
+fn every_command_completes_through_the_same_lease_check() {
+    let mut conn = seeded_shop();
+    let reservation_id = reserve(&mut conn, "transfers.create");
+    conn.execute_batch("UPDATE idempotency_keys SET id = 'other'")
+        .unwrap();
+    let tx = conn.transaction().unwrap();
+    let result = complete_command_in_tx(
+        &tx,
+        &lookup("transfers.create"),
+        &CASHIER,
+        &reservation_id,
+        "hash",
+        &json!({}),
+    );
+    assert!(matches!(result, Err(DbError::CommandLeaseLost)));
+}
+
+#[test]
+fn a_replayed_sale_gets_its_full_response_back() {
+    let mut conn = seeded_shop();
+    let reservation_id = reserve(&mut conn, "sales.create");
+    sell(
+        &mut conn,
+        &reservation_id,
+        json!({ "amountReceived": 5000 }),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let stored: String = read(&conn, "SELECT result_ref FROM idempotency_keys");
+    let replayed = resolve_sale_result_ref(&conn, "t", serde_json::from_str(&stored).unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(replayed["total"], json!(2000.0));
+    assert_eq!(replayed["change"], json!(3000.0));
+    assert_eq!(replayed["items"][0]["productId"], "p");
+}
+
+#[test]
+fn a_base_unit_takes_its_tier_price_from_the_product() {
+    let mut conn = seeded_shop();
+    conn.execute_batch(
+        "UPDATE products SET price2 = 900, price3 = 0;
+         UPDATE unit_x_product SET price2 = 800, price3 = 700;
+         INSERT INTO customers (id, tenant_id, name, price_tier) VALUES ('c', 't', 'C', 2);",
+    )
+    .unwrap();
+    let at = |price: i64| {
+        json!({
+            "customerId": "c",
+            "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": price }],
+        })
+    };
+    assert!(runs_natively(&conn, at(900)));
+    assert!(!runs_natively(&conn, at(800)), "an override needs approval");
+
+    let reservation_id = reserve(&mut conn, "sales.create");
+    sell(&mut conn, &reservation_id, at(900)).unwrap_or_else(|e| panic!("{e:?}"));
+    let prices: String = read(
+        &conn,
+        "SELECT CAST(catalog_unit_price1 AS INT) || '/' || CAST(catalog_unit_price2 AS INT)
+             || '/' || CAST(catalog_unit_price3 AS INT) FROM sale_items",
+    );
+    assert_eq!(prices, "1000/900/1000");
+}
+
+#[test]
+fn an_unknown_payment_status_is_left_to_fastify() {
+    let conn = seeded_shop();
+    assert!(runs_natively(&conn, json!({ "paymentStatus": "paid" })));
+    assert!(!runs_natively(
+        &conn,
+        json!({ "paymentStatus": "whatever" })
+    ));
+}
+
+#[test]
+fn a_cart_outside_the_schema_bounds_is_left_to_fastify() {
+    let items = |count| {
+        let item = json!({ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1 });
+        json!({ "items": vec![item; count] })
+    };
+    let payments =
+        |count| json!({ "payments": vec![json!({ "method": "cash", "amount": 100 }); count] });
+    for (within, outside) in [
+        (items(200), items(201)),
+        (payments(20), payments(21)),
+        (json!({ "priceTier": 3 }), json!({ "priceTier": 7 })),
+        (json!({ "priceTier": 1 }), json!({ "priceTier": 0 })),
+    ] {
+        assert!(is_retail_fast_path_input(&sale_input(within)));
+        assert!(!is_retail_fast_path_input(&sale_input(outside)));
+    }
+}
+
+#[test]
+fn a_tax_mix_the_country_cannot_represent_is_left_to_fastify() {
+    let conn = seeded_shop();
+    let country = |code: &str| {
+        conn.execute(
+            "INSERT INTO tenant_locale_settings (tenant_id, country_code) VALUES ('t', ?1)
+             ON CONFLICT (tenant_id) DO UPDATE SET country_code = excluded.country_code",
+            [code],
+        )
+        .unwrap();
+    };
+    conn.execute_batch(
+        "INSERT INTO product_tax_components
+           (id, tenant_id, product_id, component_key, tax_kind, tax_rate, position)
+         VALUES ('t1', 't', 'p', 'a', 'iva', 16, 0), ('t2', 't', 'p', 'b', 'inc', 8, 1);",
+    )
+    .unwrap();
+    country("MX");
+    assert!(!runs_natively(&conn, json!({})));
+    country("CO");
+    assert!(runs_natively(&conn, json!({})));
+    country("MX");
+    conn.execute_batch("DELETE FROM product_tax_components WHERE id = 't2'")
+        .unwrap();
+    assert!(runs_natively(&conn, json!({})));
+}
+
+#[test]
+fn only_cash_must_be_payable_in_whole_pesos() {
+    let cents = |method: &str| json!({ "paymentMethod": method, "amountReceived": 2000.5 });
+    for (method, accepted) in [("card", true), ("cash", false)] {
+        let mut conn = seeded_shop();
+        let reservation_id = reserve(&mut conn, "sales.create");
+        assert_eq!(
+            sell(&mut conn, &reservation_id, cents(method)).is_ok(),
+            accepted,
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn a_void_is_left_to_fastify_once_the_kitchen_has_orders() {
+    let conn = seeded_shop();
+    let void: VoidSaleInput = serde_json::from_value(json!({ "id": "sale" })).unwrap();
+    assert!(is_void_fast_path_eligible(&conn, "t", "admin", &void).unwrap());
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO kds_orders (id, tenant_id, site_id, sale_id, sale_number, items_json)
+           VALUES ('k', 't', 's', 'other-sale', 'V-1', '[]');",
+    )
+    .unwrap();
+    assert!(!is_void_fast_path_eligible(&conn, "t", "admin", &void).unwrap());
+}
+
+#[test]
+fn quantities_and_numbers_round_and_print_as_in_js() {
+    assert_eq!(round_quantity(0.499_999_999_999_999_94, 0), 0.0);
+    assert_eq!(round_quantity(2.5, 0), 3.0);
+    assert_eq!(round_quantity(-2.5, 0), -2.0);
+    for (value, text) in [
+        (0.000_001, "0.000001"),
+        (0.000_000_1, "1e-7"),
+        (1e20, "100000000000000000000"),
+        (1.5e21, "1.5e+21"),
+        (-0.0, "0"),
+        (12.5, "12.5"),
+    ] {
+        assert_eq!(canonicalize_json(&json!(value)), text);
+    }
+}
+
+fn update_product(conn: &mut Connection, extra: Value) -> Result<(), ProductWriteError> {
+    let mut input = json!({ "id": "p", "version": 0 });
+    for (key, value) in extra.as_object().unwrap() {
+        input[key] = value.clone();
+    }
+    let input: UpdateProductInput = serde_json::from_value(input).unwrap();
+    update_product_fast_path_tx(conn, None, "t", "u", &input).map(|_| ())
+}
+
+#[test]
+fn a_product_edit_syncs_every_column_it_changed() {
+    let mut conn = seeded_shop();
+    conn.execute_batch("INSERT INTO categories (id, tenant_id, name) VALUES ('cat', 't', 'Cat')")
+        .unwrap();
+    update_product(
+        &mut conn,
+        json!({ "name": "New", "categoryId": "cat", "minStock": 4, "imageUrl": null }),
+    )
+    .unwrap();
+
+    let payload = sync_payload(&conn, "products");
+    assert_eq!(payload["categoryId"], "cat");
+    assert_eq!(payload["minStock"], json!(4.0));
+    assert_eq!(payload["imageUrl"], Value::Null);
+    assert!(payload.get("imageUrl").is_some() && payload.get("sku").is_none());
+    assert_eq!(payload["tracksStock"], json!(true));
+    assert_eq!(payload["unitAssignments"][0]["unitId"], "un");
+    assert_eq!(payload["taxComponents"][0]["position"], json!(0));
+    let metadata: String = read(&conn, "SELECT metadata FROM audit_logs");
+    assert_eq!(metadata, r#"{"name":"New"}"#);
+}
+
+#[test]
+fn product_input_fastify_rejects_is_left_to_it() {
+    let mut conn = seeded_shop();
+    conn.execute_batch(
+        "INSERT INTO units (id, tenant_id, name, abbreviation) VALUES ('box', 't', 'Box', 'b');
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base, barcode)
+           VALUES ('uy', 'p', 'box', 12, 9000, 0, 'BOX-1');",
+    )
+    .unwrap();
+    for input in [
+        json!({ "barcode": "BOX-1" }),
+        json!({ "imageUrl": " JavaScript:alert(1)" }),
+        json!({ "marginPercent1": -1 }),
+    ] {
+        assert!(
+            matches!(
+                update_product(&mut conn, input.clone()),
+                Err(ProductWriteError::FallbackToFastify)
+            ),
+            "{input}"
+        );
+    }
+    let create: CreateProductInput = serde_json::from_value(
+        json!({ "name": "X", "sku": "X", "price": 1, "imageUrl": "javascript:alert(1)" }),
+    )
+    .unwrap();
+    assert!(!is_create_product_fast_path(&create));
+}
+
+#[test]
+fn a_new_customer_syncs_what_was_validated() {
+    let mut conn = seeded_shop();
+    let raw = json!({ "name": "Ana", "email": " Ana@Mail.com ", "extra": 1 });
+    let input = CreateCustomerInput {
+        name: "Ana".into(),
+        email: Some("ana@mail.com".into()),
+        phone: None,
+        address: None,
+        city: None,
+        state: None,
+        postal_code: None,
+        country: None,
+        tax_id: None,
+        identification_type_id: None,
+        person_type_id: None,
+        regime_type_id: None,
+        client_type_id: None,
+        commercial_activity_id: None,
+        notes: None,
+        credit_limit: None,
+        default_credit_term_days: None,
+        price_tier: None,
+        is_active: true,
+    };
+    let customer =
+        create_customer_tx(&mut conn, "t", &input, &raw).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        sync_payload(&conn, "customers"),
+        json!({ "id": customer.id, "name": "Ana", "email": "ana@mail.com", "isActive": true })
+    );
+}
+
+#[test]
+fn ledger_entries_keep_the_timestamp_format_they_are_sorted_by() {
+    let mut conn = seeded_shop();
+    conn.execute_batch("INSERT INTO customers (id, tenant_id, name) VALUES ('c', 't', 'C')")
+        .unwrap();
+    add_customer_ledger_adjustment_tx(&mut conn, "t", "u", "c", 1000.0, "note", None)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let sortable: bool = read(
+        &conn,
+        "SELECT occurred_at = datetime(occurred_at) AND created_at = occurred_at
+         FROM customer_ledger_entries",
+    );
+    assert!(sortable);
+}
+
+#[test]
+fn the_next_lot_hint_uses_the_calendar_of_the_shop() {
+    let conn = seeded_shop();
+    // Whichever zone is on a different date than UTC right now.
+    let (zone, offset) = if Utc::now().hour() >= 10 {
+        ("Pacific/Kiritimati", 14)
+    } else {
+        ("Etc/GMT+12", -12)
+    };
+    let today = (Utc::now() + chrono::Duration::hours(offset))
+        .format("%Y-%m-%d")
+        .to_string();
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', ?1)",
+        [zone],
+    )
+    .unwrap();
+    conn.execute_batch("UPDATE products SET tracks_lots = 1, barcode = 'P-1'")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO inventory_lots (id, tenant_id, site_id, product_id, lot_number, on_hand,
+                                     status, expires_at, received_at)
+         VALUES ('l', 't', 's', 'p', 'L-1', 5, 'active', ?1, '2026-01-01')",
+        [today],
+    )
+    .unwrap();
+    let found = search_products(
+        &conn,
+        "t",
+        Some("cashier"),
+        &ProductSearchInput {
+            q: "P-1".into(),
+            limit: 5,
+            category_id: None,
+            provider_id: None,
+            is_active: None,
+            tracks_stock: None,
+            pharmacy_only: None,
+            site_id: Some("s".into()),
+            include_next_lot: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&found[0]).unwrap()["nextLot"]["daysToExpiry"],
+        json!(0)
+    );
+}

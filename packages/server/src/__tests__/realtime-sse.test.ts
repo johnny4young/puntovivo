@@ -453,6 +453,77 @@ describe('SSE replay and backpressure', () => {
   });
 });
 
+describe('SSE loopback publish bridge', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it('mirrors broadcasts one at a time and in order', async () => {
+    const release: Array<() => void> = [];
+    const fetchMock = vi.fn(
+      (_url: string, _init: RequestInit) =>
+        new Promise<Response>(resolve => release.push(() => resolve(new Response())))
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('PUNTOVIVO_SSE_PUBLISH_URL', 'http://127.0.0.1:8090/publish');
+    vi.stubEnv('PUNTOVIVO_INTERNAL_PUBLISH_TOKEN', 'bridge-token');
+    const manager = new SseManager();
+
+    manager.broadcast('products', { eventName: 'first' }, 'tenant-a');
+    manager.broadcast('products', { eventName: 'second' }, 'tenant-a');
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    release[0]!();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    release[1]!();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('http://127.0.0.1:8090/publish');
+    expect(init.headers).toMatchObject({ 'x-puntovivo-internal-token': 'bridge-token' });
+    expect(fetchMock.mock.calls.map(([, call]) => JSON.parse(String(call.body)).data)).toEqual([
+      expect.objectContaining({ eventName: 'first' }),
+      expect.objectContaining({ eventName: 'second' }),
+    ]);
+  });
+
+  it('warns once per outage when the front door drops events', async () => {
+    const statuses = [403, 403, 200, 403];
+    const fetchMock = vi.fn(async () => new Response(null, { status: statuses.shift()! }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('PUNTOVIVO_SSE_PUBLISH_URL', 'http://127.0.0.1:8090/publish');
+    vi.stubEnv('PUNTOVIVO_INTERNAL_PUBLISH_TOKEN', 'bridge-token');
+    const manager = new SseManager();
+
+    await __withExpectedTestLogs(
+      [
+        {
+          level: 'warn',
+          module: 'sse',
+          message: 'realtime event not forwarded to the front door',
+          count: 2,
+        },
+      ],
+      async () => {
+        for (let sent = 0; sent < 4; sent += 1) manager.broadcast('products', {}, 'tenant-a');
+        await vi.waitFor(() => expect(statuses).toHaveLength(0));
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    );
+  });
+
+  it('never sends the token outside loopback', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('PUNTOVIVO_SSE_PUBLISH_URL', 'http://127.0.0.1.example.com/publish');
+    vi.stubEnv('PUNTOVIVO_INTERNAL_PUBLISH_TOKEN', 'bridge-token');
+
+    new SseManager().broadcast('products', {}, 'tenant-a');
+
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('SSE collection authorization', () => {
   it('keeps cashier and viewer out of the detailed legacy sales collection', () => {
     expect(authorizeRealtimeCollections('cashier', ['sales'])).toEqual([]);

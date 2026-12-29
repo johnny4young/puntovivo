@@ -12,6 +12,23 @@ import { formatSseMessage, parseEventId } from './protocol.js';
 
 const sseLog = createModuleLogger('sse');
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function resolveLoopbackPublishTarget(): { url: string; token: string } | null {
+  const rawUrl = process.env.PUNTOVIVO_SSE_PUBLISH_URL?.trim();
+  const token = process.env.PUNTOVIVO_INTERNAL_PUBLISH_TOKEN?.trim();
+  if (!rawUrl || !token) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' || !LOOPBACK_HOSTS.has(parsed.hostname)) {
+      return null;
+    }
+    return { url: parsed.toString(), token };
+  } catch {
+    return null;
+  }
+}
+
 interface BufferedSseEvent {
   id: string;
   collection: string;
@@ -34,6 +51,9 @@ export class SseManager {
   private clients: Map<string, SseClientState> = new Map();
   private eventIdsByTenant: Map<string, number> = new Map();
   private replayByTenant: Map<string, BufferedSseEvent[]> = new Map();
+  private bridgeTail: Promise<void> = Promise.resolve();
+  private bridgeQueued = 0;
+  private bridgeFailing = false;
 
   /**
    * Add a new client connection
@@ -142,6 +162,53 @@ export class SseManager {
     if (sentCount > 0) {
       sseLog.debug({ eventName, sentCount }, 'broadcast delivered');
     }
+
+    // Opt-in Strangler Fig bridge: serialize loopback mirrors so sequential
+    // Fastify broadcasts preserve replay order without blocking mutations.
+    const bridge = resolveLoopbackPublishTarget();
+    if (bridge && this.bridgeQueued >= SSE_REPLAY_LIMIT) {
+      this.reportBridgeDrop(eventName, 'queue full');
+    } else if (bridge) {
+      const payload = JSON.stringify({
+        eventName,
+        data,
+        tenantId,
+        audience: { siteId: eventSiteId },
+      });
+      this.bridgeQueued += 1;
+      this.bridgeTail = this.bridgeTail
+        .then(async () => {
+          try {
+            const response = await fetch(bridge.url, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-puntovivo-internal-token': bridge.token,
+              },
+              body: payload,
+              signal: AbortSignal.timeout(1500),
+            });
+            // Unread bodies keep their socket busy.
+            await response.body?.cancel();
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            this.bridgeFailing = false;
+          } catch (err: unknown) {
+            this.reportBridgeDrop(eventName, err instanceof Error ? err.message : String(err));
+          } finally {
+            this.bridgeQueued = Math.max(0, this.bridgeQueued - 1);
+          }
+        })
+        .catch(() => {
+          this.bridgeQueued = Math.max(0, this.bridgeQueued - 1);
+        });
+    }
+  }
+
+  /** Warns once per outage, so a stopped front door cannot flood the log. */
+  private reportBridgeDrop(eventName: string, reason: string): void {
+    const level = this.bridgeFailing ? 'debug' : 'warn';
+    this.bridgeFailing = true;
+    sseLog[level]({ eventName, reason }, 'realtime event not forwarded to the front door');
   }
 
   /**

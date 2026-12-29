@@ -1,0 +1,905 @@
+//! Product procedures: `products.search`, `products.list`,
+//! `products.getById`, `products.lookupByBarcode`, `products.create`,
+//! `products.update`, and `products.delete`.
+
+use pv_db::ensure_tenant_site;
+use pv_db::products::{
+    BarcodeLookupError, ProductListInput, ProductSearchInput, get_product_by_id, list_products,
+    lookup_product_by_barcode, search_products,
+};
+use pv_db::products_write::{
+    CreateProductInput, ProductWriteError, UpdateProductInput, create_product_fast_path_tx,
+    delete_product_tx, is_create_product_fast_path, is_update_product_fast_path_input,
+    update_product_fast_path_tx,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::AppState;
+use crate::context::{RequestContext, require_tenant};
+use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSearchInput {
+    q: String,
+    #[serde(default = "default_search_limit")]
+    limit: i64,
+    category_id: Option<String>,
+    provider_id: Option<String>,
+    is_active: Option<bool>,
+    tracks_stock: Option<bool>,
+    pharmacy_only: Option<bool>,
+    site_id: Option<String>,
+    #[serde(default)]
+    include_next_lot: bool,
+}
+
+fn default_search_limit() -> i64 {
+    20
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawListProductsInput {
+    #[serde(default = "default_page")]
+    page: i64,
+    #[serde(default = "default_per_page")]
+    per_page: i64,
+    search: Option<String>,
+    category_id: Option<String>,
+    is_active: Option<bool>,
+    #[serde(default)]
+    include_variant_parents: bool,
+    pharmacy_only: Option<bool>,
+    site_id: Option<String>,
+    low_stock: Option<bool>,
+    max_margin_percent: Option<f64>,
+}
+
+fn default_page() -> i64 {
+    1
+}
+
+fn default_per_page() -> i64 {
+    50
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawGetProductInput {
+    id: String,
+    site_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawLookupByBarcodeInput {
+    barcode: String,
+    #[serde(default = "default_parse_policy")]
+    parse_policy: String,
+    site_id: Option<String>,
+}
+
+fn default_parse_policy() -> String {
+    "strict".to_string()
+}
+
+pub async fn search(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawSearchInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid search input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Search query is required",
+            )
+            .with_zod_field_error("q", "Search query is required")));
+        }
+    };
+
+    let q = parsed.q.trim().to_string();
+    if q.is_empty() || q.chars().count() > 120 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Search query is required",
+        )
+        .with_zod_field_error("q", "Search query must be between 1 and 120 characters")));
+    }
+    if !(1..=50).contains(&parsed.limit) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "limit must be between 1 and 50",
+        )
+        .with_zod_field_error("limit", "limit must be between 1 and 50")));
+    }
+    if parsed.site_id.as_deref() == Some("") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "siteId cannot be empty",
+        )
+        .with_zod_field_error("siteId", "siteId cannot be empty")));
+    }
+
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "products.search", parsed.site_id.as_deref()) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let search_input = ProductSearchInput {
+        q,
+        limit: parsed.limit,
+        category_id: parsed.category_id,
+        provider_id: parsed.provider_id,
+        is_active: parsed.is_active,
+        tracks_stock: parsed.tracks_stock,
+        pharmacy_only: parsed.pharmacy_only,
+        site_id: parsed.site_id,
+        include_next_lot: parsed.include_next_lot,
+    };
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let items = db.with_conn(
+            |conn| -> Result<Vec<pv_db::products::SearchProductItem>, TrpcError> {
+                if let Some(ref site_id) = search_input.site_id
+                    && !ensure_tenant_site(conn, &tenant_id, site_id)?
+                {
+                    return Err(
+                        TrpcError::new(TrpcCode::Forbidden, "Site not found or inactive")
+                            .with_error_code("SITE_INVALID"),
+                    );
+                }
+                Ok(search_products(
+                    conn,
+                    &tenant_id,
+                    Some(user.role.as_str()),
+                    &search_input,
+                )?)
+            },
+        )?;
+
+        let items_json = serde_json::to_value(items)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(json!({ "items": items_json })))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn list(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawListProductsInput = match raw_input {
+        None | Some(Value::Null) => RawListProductsInput {
+            page: 1,
+            per_page: 50,
+            search: None,
+            category_id: None,
+            is_active: None,
+            include_variant_parents: false,
+            pharmacy_only: None,
+            site_id: None,
+            low_stock: None,
+            max_margin_percent: None,
+        },
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid products list input: {err}"),
+                )));
+            }
+        },
+    };
+
+    if parsed.page < 1 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "page must be at least 1",
+        )
+        .with_zod_field_error("page", "page must be at least 1")));
+    }
+    if !(1..=200).contains(&parsed.per_page) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "perPage must be between 1 and 200",
+        )
+        .with_zod_field_error("perPage", "perPage must be between 1 and 200")));
+    }
+    let search = parsed.search.map(|s| s.trim().to_string());
+    if search.as_deref().is_some_and(|s| s.chars().count() > 120) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "search must be at most 120 characters",
+        )
+        .with_zod_field_error("search", "search must be at most 120 characters")));
+    }
+    if parsed.site_id.as_deref() == Some("") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "siteId cannot be empty",
+        )
+        .with_zod_field_error("siteId", "siteId cannot be empty")));
+    }
+    if let Some(m) = parsed.max_margin_percent
+        && (!m.is_finite() || !(0.0..=100.0).contains(&m))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "maxMarginPercent must be between 0 and 100",
+        )
+        .with_zod_field_error(
+            "maxMarginPercent",
+            "maxMarginPercent must be between 0 and 100",
+        )));
+    }
+
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "products.list", parsed.site_id.as_deref()) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let list_input = ProductListInput {
+        page: parsed.page,
+        per_page: parsed.per_page,
+        search,
+        category_id: parsed.category_id,
+        is_active: parsed.is_active,
+        include_variant_parents: parsed.include_variant_parents,
+        pharmacy_only: parsed.pharmacy_only,
+        site_id: parsed.site_id,
+        low_stock: parsed.low_stock,
+        max_margin_percent: parsed.max_margin_percent,
+    };
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_conn(
+            |conn| -> Result<pv_db::products::ProductListResult, TrpcError> {
+                if let Some(ref site_id) = list_input.site_id
+                    && !ensure_tenant_site(conn, &tenant_id, site_id)?
+                {
+                    return Err(
+                        TrpcError::new(TrpcCode::Forbidden, "Site not found or inactive")
+                            .with_error_code("SITE_INVALID"),
+                    );
+                }
+                Ok(list_products(
+                    conn,
+                    &tenant_id,
+                    Some(user.role.as_str()),
+                    &list_input,
+                )?)
+            },
+        )?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn get_by_id(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawGetProductInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid product id input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+    if parsed.site_id.as_deref() == Some("") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "siteId cannot be empty",
+        )
+        .with_zod_field_error("siteId", "siteId cannot be empty")));
+    }
+
+    let (user, tenant_id) = match require_tenant(
+        &state.db,
+        ctx,
+        "products.getById",
+        parsed.site_id.as_deref(),
+    ) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let id = parsed.id;
+    let site_id = parsed.site_id;
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let product = db.with_conn(
+            |conn| -> Result<pv_db::products::ProductDetail, TrpcError> {
+                if let Some(ref sid) = site_id
+                    && !ensure_tenant_site(conn, &tenant_id, sid)?
+                {
+                    return Err(
+                        TrpcError::new(TrpcCode::Forbidden, "Site not found or inactive")
+                            .with_error_code("SITE_INVALID"),
+                    );
+                }
+                get_product_by_id(
+                    conn,
+                    &tenant_id,
+                    Some(user.role.as_str()),
+                    &id,
+                    site_id.as_deref(),
+                )?
+                .ok_or_else(|| TrpcError::new(TrpcCode::NotFound, "Product not found"))
+            },
+        )?;
+        let val = serde_json::to_value(product)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn lookup_by_barcode(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let parsed: RawLookupByBarcodeInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid barcode lookup input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "barcode is required",
+            )
+            .with_zod_field_error("barcode", "barcode is required")));
+        }
+    };
+    let len = parsed.barcode.chars().count();
+    if !(1..=64).contains(&len) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "barcode must be between 1 and 64 characters",
+        )
+        .with_zod_field_error("barcode", "barcode must be between 1 and 64 characters")));
+    }
+    if !matches!(parsed.parse_policy.as_str(), "strict" | "permissive") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "parsePolicy must be strict or permissive",
+        )
+        .with_zod_field_error("parsePolicy", "parsePolicy must be strict or permissive")));
+    }
+    if parsed.site_id.as_deref() == Some("") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "siteId cannot be empty",
+        )
+        .with_zod_field_error("siteId", "siteId cannot be empty")));
+    }
+
+    let (user, tenant_id) = match require_tenant(
+        &state.db,
+        ctx,
+        "products.lookupByBarcode",
+        parsed.site_id.as_deref(),
+    ) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let barcode = parsed.barcode;
+    let parse_policy = parsed.parse_policy;
+    let explicit_site_id = parsed.site_id;
+    let context_site_id = ctx.site_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_conn(
+            |conn| -> Result<Option<pv_db::products::BarcodeLookupResult>, TrpcError> {
+                if let Some(ref sid) = explicit_site_id
+                    && !ensure_tenant_site(conn, &tenant_id, sid)?
+                {
+                    return Err(
+                        TrpcError::new(TrpcCode::Forbidden, "Site not found or inactive")
+                            .with_error_code("SITE_INVALID"),
+                    );
+                }
+                lookup_product_by_barcode(
+                    conn,
+                    &tenant_id,
+                    Some(user.role.as_str()),
+                    &barcode,
+                    &parse_policy,
+                    explicit_site_id.as_deref(),
+                    context_site_id.as_deref(),
+                )
+                .map_err(|err| match err {
+                    BarcodeLookupError::CheckDigitInvalid => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "The scanned code failed its check digit; scan it again",
+                    )
+                    .with_error_code("GS1_CHECK_DIGIT_INVALID"),
+                    BarcodeLookupError::PriceFractionalUnsupported { product } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Price-encoded labels require a whole-package product",
+                    )
+                    .with_error_code("GS1_PRICE_FRACTIONAL_PRODUCT_UNSUPPORTED")
+                    .with_details(json!({ "product": product })),
+                    BarcodeLookupError::WeightUnitUnsupported { product } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Weight-encoded labels require a base mass unit",
+                    )
+                    .with_error_code("GS1_WEIGHT_UNIT_UNSUPPORTED")
+                    .with_details(json!({ "product": product })),
+                    BarcodeLookupError::QuantityInvalid { product, quantity } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Quantity must be greater than zero",
+                    )
+                    .with_error_code("SALE_QUANTITY_INVALID")
+                    .with_details(json!({ "product": product, "quantity": quantity })),
+                    BarcodeLookupError::QuantityNotWhole { product, quantity } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!("Product \"{product}\" must be sold in whole units"),
+                    )
+                    .with_error_code("SALE_QUANTITY_NOT_WHOLE")
+                    .with_details(json!({ "product": product, "quantity": quantity })),
+                    BarcodeLookupError::FractionPolicyMissing { product } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!("Product \"{product}\" is missing its fraction policy configuration"),
+                    )
+                    .with_error_code("SALE_FRACTION_POLICY_MISSING")
+                    .with_details(json!({ "product": product })),
+                    BarcodeLookupError::QuantityBelowMinimum {
+                        product,
+                        fraction_minimum,
+                        quantity,
+                    } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!(
+                            "Product \"{product}\" must be sold with a minimum quantity of {fraction_minimum}"
+                        ),
+                    )
+                    .with_error_code("SALE_QUANTITY_BELOW_MINIMUM")
+                    .with_details(json!({
+                        "product": product,
+                        "fractionMinimum": fraction_minimum,
+                        "quantity": quantity,
+                    })),
+                    BarcodeLookupError::QuantityNotAligned {
+                        product,
+                        fraction_step,
+                        quantity,
+                    } => TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!("Product \"{product}\" must use increments of {fraction_step}"),
+                    )
+                    .with_error_code("SALE_QUANTITY_NOT_ALIGNED")
+                    .with_details(json!({
+                        "product": product,
+                        "fractionStep": fraction_step,
+                        "quantity": quantity,
+                    })),
+                    BarcodeLookupError::Db(db_err) => TrpcError::from(db_err),
+                })
+            },
+        )?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+fn map_product_write_error(err: ProductWriteError) -> ProcedureOutcome {
+    let trpc = match err {
+        ProductWriteError::FallbackToFastify => return ProcedureOutcome::FallbackToFastify,
+        ProductWriteError::NotFound => TrpcError::new(TrpcCode::NotFound, "Product not found"),
+        ProductWriteError::StaleVersion { expected } => TrpcError::new(
+            TrpcCode::Conflict,
+            "This product was modified by another user. Reload and try again.",
+        )
+        .with_error_code("STALE_VERSION")
+        .with_details(json!({ "entity": "product", "expectedVersion": expected })),
+        ProductWriteError::SkuConflict => {
+            TrpcError::new(TrpcCode::Conflict, "A product with this SKU already exists")
+        }
+        ProductWriteError::BarcodeCheckDigitInvalid => {
+            TrpcError::new(TrpcCode::BadRequest, "The barcode check digit is invalid")
+                .with_error_code("PRODUCT_BARCODE_CHECK_DIGIT_INVALID")
+        }
+        ProductWriteError::BarcodeConflict { barcode } => TrpcError::new(
+            TrpcCode::Conflict,
+            "Another active product already uses this barcode",
+        )
+        .with_error_code("PRODUCT_BARCODE_CONFLICT")
+        .with_details(json!({ "barcode": barcode })),
+        ProductWriteError::ServiceRequiresZeroStock => {
+            TrpcError::new(TrpcCode::BadRequest, "A service item cannot carry stock")
+                .with_error_code("PRODUCT_SERVICE_REQUIRES_ZERO_STOCK")
+        }
+        ProductWriteError::VatRateNotFound => {
+            TrpcError::new(TrpcCode::BadRequest, "Selected VAT rate was not found")
+        }
+        ProductWriteError::CategoryNotFound => {
+            TrpcError::new(TrpcCode::BadRequest, "Selected category was not found")
+        }
+        ProductWriteError::LocationNotFound => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Selected location was not found or is inactive",
+        ),
+        ProductWriteError::SiteNotFound => TrpcError::new(TrpcCode::NotFound, "Site not found"),
+        ProductWriteError::SiteInactive => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Selected opening stock site is inactive",
+        ),
+        ProductWriteError::OpeningStockSiteRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "An active site is required to record opening stock",
+        ),
+        ProductWriteError::FractionStepRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Fraction step must be greater than zero when fractional sales are enabled",
+        )
+        .with_error_code("PRODUCT_FRACTION_STEP_REQUIRED"),
+        ProductWriteError::FractionMinimumRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Fraction minimum must be greater than zero when fractional sales are enabled",
+        )
+        .with_error_code("PRODUCT_FRACTION_MINIMUM_REQUIRED"),
+        ProductWriteError::FractionMinimumBelowStep {
+            fraction_step,
+            fraction_minimum,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Fraction minimum must be greater than or equal to the fraction step",
+        )
+        .with_error_code("PRODUCT_FRACTION_MINIMUM_BELOW_STEP")
+        .with_details(json!({
+            "fractionStep": fraction_step,
+            "fractionMinimum": fraction_minimum,
+        })),
+        ProductWriteError::FractionMinimumNotAligned {
+            fraction_step,
+            fraction_minimum,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Fraction minimum must align with the configured fraction step",
+        )
+        .with_error_code("PRODUCT_FRACTION_MINIMUM_NOT_ALIGNED")
+        .with_details(json!({
+            "fractionStep": fraction_step,
+            "fractionMinimum": fraction_minimum,
+        })),
+        ProductWriteError::InventoryValueChanged => TrpcError::new(
+            TrpcCode::Conflict,
+            "The catalog cost basis changed while this edit was being prepared",
+        )
+        .with_error_code("INVENTORY_VALUE_CHANGED"),
+        ProductWriteError::Db(e) => TrpcError::from(e),
+    };
+    ProcedureOutcome::Handled(Err(trpc))
+}
+
+pub async fn create(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "products.create", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let Some(raw_val) = raw_input else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+    let parsed: CreateProductInput = match serde_json::from_value(raw_val.clone()) {
+        Ok(i) => i,
+        Err(_) => return ProcedureOutcome::FallbackToFastify,
+    };
+    if !is_create_product_fast_path(&parsed) {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+    if parsed.name.trim().is_empty()
+        || parsed.name.chars().count() > 255
+        || parsed.sku.trim().is_empty()
+        || parsed.sku.chars().count() > 100
+        || !parsed.price.is_finite()
+        || parsed.price < 0.0
+        || !parsed.price2.is_finite()
+        || parsed.price2 < 0.0
+        || !parsed.price3.is_finite()
+        || parsed.price3 < 0.0
+        || !parsed.cost.is_finite()
+        || parsed.cost < 0.0
+        || !parsed.initial_cost.is_finite()
+        || parsed.initial_cost < 0.0
+        || !parsed.margin_percent1.is_finite()
+        || parsed.margin_percent1 < 0.0
+        || !parsed.margin_percent2.is_finite()
+        || parsed.margin_percent2 < 0.0
+        || !parsed.margin_percent3.is_finite()
+        || parsed.margin_percent3 < 0.0
+        || !parsed.margin_amount1.is_finite()
+        || parsed.margin_amount1 < 0.0
+        || !parsed.margin_amount2.is_finite()
+        || parsed.margin_amount2 < 0.0
+        || !parsed.margin_amount3.is_finite()
+        || parsed.margin_amount3 < 0.0
+        || !parsed.returnable_deposit_amount.is_finite()
+        || parsed.returnable_deposit_amount < 0.0
+        || !parsed.stock.is_finite()
+        || parsed.stock < 0.0
+        || !parsed.min_stock.is_finite()
+        || parsed.min_stock < 0.0
+        || !parsed.tax_rate.is_finite()
+        || !(0.0..=100.0).contains(&parsed.tax_rate)
+    {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let ctx_site_id = ctx.site_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let out = db.with_conn(|conn| {
+            create_product_fast_path_tx(
+                conn,
+                anchor.as_ref(),
+                &tenant_id,
+                &user.id,
+                ctx_site_id.as_deref(),
+                &parsed,
+                &raw_val,
+            )
+        });
+        match out {
+            Ok(created) => match serde_json::to_value(created) {
+                Ok(v) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v))),
+                Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    e.to_string(),
+                ))),
+            },
+            Err(err) => map_product_write_error(err),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn update(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "products.update", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let Some(raw_val) = raw_input else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+    let parsed: UpdateProductInput = match serde_json::from_value(raw_val) {
+        Ok(i) => i,
+        Err(_) => return ProcedureOutcome::FallbackToFastify,
+    };
+    if !is_update_product_fast_path_input(&parsed) {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+    if parsed.id.is_empty()
+        || parsed.version < 0
+        || parsed
+            .name
+            .as_ref()
+            .is_some_and(|n| n.trim().is_empty() || n.chars().count() > 255)
+        || parsed
+            .sku
+            .as_ref()
+            .is_some_and(|s| s.trim().is_empty() || s.chars().count() > 100)
+        || parsed.price.is_some_and(|p| !p.is_finite() || p < 0.0)
+        || parsed.price2.is_some_and(|p| !p.is_finite() || p < 0.0)
+        || parsed.price3.is_some_and(|p| !p.is_finite() || p < 0.0)
+        || parsed.min_stock.is_some_and(|m| !m.is_finite() || m < 0.0)
+        || parsed
+            .tax_rate
+            .is_some_and(|r| !r.is_finite() || !(0.0..=100.0).contains(&r))
+    {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let out = db.with_conn(|conn| {
+            update_product_fast_path_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &parsed)
+        });
+        match out {
+            Ok(updated) => match serde_json::to_value(updated) {
+                Ok(v) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v))),
+                Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    e.to_string(),
+                ))),
+            },
+            Err(err) => map_product_write_error(err),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDeleteProductInput {
+    id: String,
+}
+
+pub async fn delete(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "products.delete", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Admin permissions required",
+        )));
+    }
+    let parsed: RawDeleteProductInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid product delete input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let id = parsed.id;
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let out = db
+            .with_conn(|conn| delete_product_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &id));
+        match out {
+            Ok(()) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
+                "success": true,
+                "id": id,
+            })))),
+            Err(err) => map_product_write_error(err),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => inner,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}

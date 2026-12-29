@@ -53,7 +53,7 @@ estimaciones y colas privadas no pertenecen a los ADR.
 | [ADR-0030](0030-colombia-pre-payroll-evidence.md)                      | Evidencia de prenómina colombiana                | Aceptada  |
 | [ADR-0031](0031-human-review-of-ai-payment-proposals.md)               | Revisión humana de propuestas de pago de IA      | Aceptada  |
 | [ADR-0032](0032-embedded-server-worker-thread.md)                      | Servidor embebido en un worker thread            | Aceptada  |
-| [ADR-0033](0033-desktop-stack-stays-on-electron.md)                    | El stack de escritorio sigue en Electron         | Aceptada  |
+| [ADR-0033](0033-desktop-stack-stays-on-electron.md)                    | El stack de escritorio sigue en Electron         | Sustituida |
 | [ADR-0034](0034-server-worker-restart.md)                              | Reinicio del worker del servidor                 | Propuesta |
 | [ADR-0035](0035-backups-off-the-main-thread.md)                        | Respaldos fuera del hilo principal               | Propuesta |
 | [ADR-0036](0036-mid-day-register-handoff.md)                           | Relevo de caja durante el día                    | Aceptada  |
@@ -62,6 +62,7 @@ estimaciones y colas privadas no pertenecen a los ADR.
 | [ADR-0039](0039-serial-scale-reader.md)                                | Lector de báscula serial en el proceso main      | Aceptada  |
 | [ADR-0040](0040-owner-web-push.md)                                     | Avisos push al dueño desde el servidor local     | Aceptada  |
 | [ADR-0041](0041-single-canonical-drizzle-snapshot.md)                  | Snapshot canónico único de Drizzle               | Aceptada  |
+| [ADR-0042](0042-rust-backend-strangler-and-webview-path.md)            | Strangler del backend en Rust y ruta WebView     | Aceptada  |
 
 ## Patrones reutilizables de implementación
 

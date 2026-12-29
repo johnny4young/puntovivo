@@ -1,0 +1,960 @@
+//! tRPC v11 plain-JSON HTTP router with Strangler Fig routing table and
+//! transparent mixed-batch splitting between Rust and upstream Fastify.
+
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Path, State};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
+use axum::response::IntoResponse;
+use http_body_util::{BodyExt, LengthLimitError};
+use serde_json::{Map, Value};
+
+use crate::AppState;
+use crate::context::{
+    RequestContext, build_request_context_and_csrf, confine_to_paired_site, require_tenant,
+};
+use crate::error::{TrpcCode, TrpcError, wrap_success};
+use crate::procedures::{self, ProcedureKind, ProcedureOutcome};
+
+const MAX_TRPC_RAW_PATH_LEN: usize = 1024;
+const MAX_TRPC_BATCH_SIZE: usize = 64;
+
+fn is_valid_procedure_path(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && !segment.starts_with('.')
+        && !segment.ends_with('.')
+        && !segment.contains("..")
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+}
+
+/// Procedures implemented natively in Rust.
+pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
+    ("health.check", ProcedureKind::Query),
+    ("auth.login", ProcedureKind::Mutation),
+    ("auth.me", ProcedureKind::Query),
+    ("auth.refresh", ProcedureKind::Mutation),
+    ("auth.logout", ProcedureKind::Mutation),
+    ("auth.switchableCashiers", ProcedureKind::Query),
+    ("sites.list", ProcedureKind::Query),
+    ("sites.create", ProcedureKind::Mutation),
+    ("sites.update", ProcedureKind::Mutation),
+    ("sites.listLocationAssignments", ProcedureKind::Query),
+    ("sites.replaceLocationAssignments", ProcedureKind::Mutation),
+    ("sites.delete", ProcedureKind::Mutation),
+    ("sequentials.list", ProcedureKind::Query),
+    ("sequentials.upsert", ProcedureKind::Mutation),
+    ("sequentials.delete", ProcedureKind::Mutation),
+    ("modules.getEffective", ProcedureKind::Query),
+    ("modules.list", ProcedureKind::Query),
+    ("modules.setActive", ProcedureKind::Mutation),
+    ("modules.applyPreset", ProcedureKind::Mutation),
+    ("tenantLocale.get", ProcedureKind::Query),
+    ("tenantLocale.listCountries", ProcedureKind::Query),
+    ("tenantLocale.listCurrencies", ProcedureKind::Query),
+    ("tenantLocale.update", ProcedureKind::Mutation),
+    ("users.list", ProcedureKind::Query),
+    ("users.create", ProcedureKind::Mutation),
+    ("users.update", ProcedureKind::Mutation),
+    ("users.resetPassword", ProcedureKind::Mutation),
+    ("users.setStaffPin", ProcedureKind::Mutation),
+    ("cashSessions.getActive", ProcedureKind::Query),
+    ("cashSessions.listRecent", ProcedureKind::Query),
+    ("cashSessions.report", ProcedureKind::Query),
+    ("cashSessions.movements", ProcedureKind::Query),
+    ("cashSessions.pendingChecks", ProcedureKind::Query),
+    ("cashSessions.registerAssignments", ProcedureKind::Query),
+    ("cashSessions.open", ProcedureKind::Mutation),
+    ("cashSessions.close", ProcedureKind::Mutation),
+    ("cashSessions.recordMovement", ProcedureKind::Mutation),
+    ("categories.list", ProcedureKind::Query),
+    ("categories.getById", ProcedureKind::Query),
+    ("categories.tree", ProcedureKind::Query),
+    ("categories.create", ProcedureKind::Mutation),
+    ("categories.update", ProcedureKind::Mutation),
+    ("categories.delete", ProcedureKind::Mutation),
+    ("products.list", ProcedureKind::Query),
+    ("products.getById", ProcedureKind::Query),
+    ("products.search", ProcedureKind::Query),
+    ("products.lookupByBarcode", ProcedureKind::Query),
+    ("products.create", ProcedureKind::Mutation),
+    ("products.update", ProcedureKind::Mutation),
+    ("products.delete", ProcedureKind::Mutation),
+    ("products.categoryCounts", ProcedureKind::Query),
+    ("products.topSelling", ProcedureKind::Query),
+    ("customers.list", ProcedureKind::Query),
+    ("customers.getById", ProcedureKind::Query),
+    ("customers.search", ProcedureKind::Query),
+    ("customers.create", ProcedureKind::Mutation),
+    ("customers.update", ProcedureKind::Mutation),
+    ("customerLedger.list", ProcedureKind::Query),
+    ("customerLedger.getBalance", ProcedureKind::Query),
+    ("customerLedger.addPayment", ProcedureKind::Mutation),
+    ("customerLedger.addTillPayment", ProcedureKind::Mutation),
+    ("customerLedger.addAdjustment", ProcedureKind::Mutation),
+    ("quotations.create", ProcedureKind::Mutation),
+    ("quotations.list", ProcedureKind::Query),
+    ("quotations.getById", ProcedureKind::Query),
+    ("quotations.updateStatus", ProcedureKind::Mutation),
+    ("quotations.delete", ProcedureKind::Mutation),
+    ("quickKeys.list", ProcedureKind::Query),
+    ("quickKeys.set", ProcedureKind::Mutation),
+    ("quickKeys.reorder", ProcedureKind::Mutation),
+    ("quickKeys.remove", ProcedureKind::Mutation),
+    ("quickKeys.importLocal", ProcedureKind::Mutation),
+    ("cashCloseSettings.get", ProcedureKind::Query),
+    ("cashCloseSettings.update", ProcedureKind::Mutation),
+    ("sales.list", ProcedureKind::Query),
+    ("sales.getById", ProcedureKind::Query),
+    ("sales.create", ProcedureKind::Mutation),
+    ("sales.update", ProcedureKind::Mutation),
+    ("sales.void", ProcedureKind::Mutation),
+    ("sales.summary", ProcedureKind::Query),
+    ("sales.findByReceipt", ProcedureKind::Query),
+    ("sales.listDrafts", ProcedureKind::Query),
+    ("sales.electronicInvoiceAvailability", ProcedureKind::Query),
+    ("companies.getCurrent", ProcedureKind::Query),
+    ("companies.getPricingSettings", ProcedureKind::Query),
+    ("companies.acknowledgeSetup", ProcedureKind::Mutation),
+    ("companies.upsert", ProcedureKind::Mutation),
+    ("companies.setLogo", ProcedureKind::Mutation),
+    ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
+    ("discountSettings.get", ProcedureKind::Query),
+    ("discountSettings.update", ProcedureKind::Mutation),
+    ("providers.list", ProcedureKind::Query),
+    ("providers.getById", ProcedureKind::Query),
+    ("providers.search", ProcedureKind::Query),
+    ("providers.create", ProcedureKind::Mutation),
+    ("providers.update", ProcedureKind::Mutation),
+    ("providers.delete", ProcedureKind::Mutation),
+    ("purchases.list", ProcedureKind::Query),
+    ("purchases.getById", ProcedureKind::Query),
+    ("purchases.create", ProcedureKind::Mutation),
+    ("purchases.createFromOrder", ProcedureKind::Mutation),
+    ("purchases.returnPurchase", ProcedureKind::Mutation),
+    ("purchases.void", ProcedureKind::Mutation),
+    ("orders.list", ProcedureKind::Query),
+    ("orders.getById", ProcedureKind::Query),
+    ("orders.create", ProcedureKind::Mutation),
+    ("orders.submitDraft", ProcedureKind::Mutation),
+    ("orders.void", ProcedureKind::Mutation),
+    ("providerPayables.overview", ProcedureKind::Query),
+    ("providerPayables.availablePurchases", ProcedureKind::Query),
+    ("providerPayables.createInvoice", ProcedureKind::Mutation),
+    (
+        "providerPayables.createOpeningBalance",
+        ProcedureKind::Mutation,
+    ),
+    ("providerPayables.recordPayment", ProcedureKind::Mutation),
+    ("providerPayables.recordCredit", ProcedureKind::Mutation),
+    ("vatRates.list", ProcedureKind::Query),
+    ("vatRates.getById", ProcedureKind::Query),
+    ("vatRates.create", ProcedureKind::Mutation),
+    ("vatRates.update", ProcedureKind::Mutation),
+    ("vatRates.delete", ProcedureKind::Mutation),
+    ("vatRates.search", ProcedureKind::Query),
+    ("units.list", ProcedureKind::Query),
+    ("units.getById", ProcedureKind::Query),
+    ("units.create", ProcedureKind::Mutation),
+    ("units.update", ProcedureKind::Mutation),
+    ("units.delete", ProcedureKind::Mutation),
+    ("units.search", ProcedureKind::Query),
+    ("locations.list", ProcedureKind::Query),
+    ("locations.getById", ProcedureKind::Query),
+    ("locations.create", ProcedureKind::Mutation),
+    ("locations.update", ProcedureKind::Mutation),
+    ("locations.delete", ProcedureKind::Mutation),
+    ("locations.search", ProcedureKind::Query),
+    ("dashboard.summary", ProcedureKind::Query),
+    ("inventory.listStock", ProcedureKind::Query),
+    ("inventory.listMovements", ProcedureKind::Query),
+    ("inventory.getMovement", ProcedureKind::Query),
+    ("inventory.productStock", ProcedureKind::Query),
+    ("inventory.listBalancesBySite", ProcedureKind::Query),
+    ("inventory.listEntries", ProcedureKind::Query),
+    ("inventory.adjustStock", ProcedureKind::Mutation),
+    ("inventory.createMovement", ProcedureKind::Mutation),
+    ("inventory.recordEntry", ProcedureKind::Mutation),
+    ("transfers.destinations", ProcedureKind::Query),
+    ("transfers.list", ProcedureKind::Query),
+    ("transfers.getById", ProcedureKind::Query),
+    ("transfers.create", ProcedureKind::Mutation),
+    ("transfers.receive", ProcedureKind::Mutation),
+    ("transfers.void", ProcedureKind::Mutation),
+    ("reports.cash.reconciliation", ProcedureKind::Query),
+    ("reports.receivables.negativeBalances", ProcedureKind::Query),
+    ("reports.dayClose.checklist", ProcedureKind::Query),
+    ("reports.dayClose.signoff", ProcedureKind::Query),
+    ("reports.dayClose.signoffMetadata", ProcedureKind::Query),
+    ("reports.fiscal.listIntents", ProcedureKind::Query),
+    ("reports.fiscal.list", ProcedureKind::Query),
+    ("auditLogs.verifyChain", ProcedureKind::Query),
+    ("auditLogs.list", ProcedureKind::Query),
+    ("auditLogs.sensitiveSummary", ProcedureKind::Query),
+    ("promotions.expiryForLots", ProcedureKind::Query),
+    ("promotions.list", ProcedureKind::Query),
+    ("promotions.create", ProcedureKind::Mutation),
+    ("promotions.update", ProcedureKind::Mutation),
+    ("promotions.transition", ProcedureKind::Mutation),
+    (
+        "promotions.activateExpirySuggestion",
+        ProcedureKind::Mutation,
+    ),
+];
+
+#[derive(Debug, Clone)]
+pub struct RouteTable {
+    owned: HashMap<String, ProcedureKind>,
+}
+
+impl RouteTable {
+    pub fn wave1(disabled: &HashSet<String>) -> Self {
+        let mut owned = HashMap::new();
+        for &(path, kind) in NATIVE_PROCEDURES {
+            if !disabled.contains(path) {
+                owned.insert(path.to_string(), kind);
+            }
+        }
+        Self { owned }
+    }
+
+    pub fn kind_of(&self, path: &str) -> Option<ProcedureKind> {
+        self.owned.get(path).copied()
+    }
+}
+
+pub async fn handle_trpc(
+    State(state): State<AppState>,
+    Path(raw_paths): Path<String>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let peer_addr = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0);
+    if raw_paths.len() > MAX_TRPC_RAW_PATH_LEN {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            TrpcError::new(
+                TrpcCode::BadRequest,
+                "Procedure path exceeds maximum length",
+            )
+            .to_wire_json(None),
+            Vec::new(),
+            None,
+        );
+    }
+
+    let paths: Vec<String> = raw_paths
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    if paths.is_empty() {
+        return json_response(
+            StatusCode::NOT_FOUND,
+            TrpcError::new(TrpcCode::NotFound, "No procedure specified").to_wire_json(None),
+            Vec::new(),
+            None,
+        );
+    }
+
+    if paths.len() > MAX_TRPC_BATCH_SIZE || !paths.iter().all(|p| is_valid_procedure_path(p)) {
+        return json_response(
+            StatusCode::BAD_REQUEST,
+            TrpcError::new(
+                TrpcCode::BadRequest,
+                "Invalid tRPC procedure path or batch size",
+            )
+            .to_wire_json(None),
+            Vec::new(),
+            None,
+        );
+    }
+
+    let rust_count = paths
+        .iter()
+        .filter(|p| state.routes.kind_of(p).is_some())
+        .count();
+
+    // Fast path: 100% Fastify-owned request -> zero-copy streaming reverse proxy.
+    if rust_count == 0 {
+        return match state.proxy {
+            Some(ref proxy) => proxy.forward_raw(req).await,
+            None => json_response(
+                StatusCode::NOT_FOUND,
+                TrpcError::new(
+                    TrpcCode::NotFound,
+                    format!("No procedure found on path \"{}\"", paths.join(",")),
+                )
+                .to_wire_json(paths.first().map(String::as_str)),
+                Vec::new(),
+                None,
+            ),
+        };
+    }
+
+    let (parts, body) = req.into_parts();
+    let method = parts.method;
+    let headers = parts.headers;
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/api/trpc");
+    let query_str = parts.uri.query().unwrap_or("");
+    let query_params: HashMap<String, String> = url::form_urlencoded::parse(query_str.as_bytes())
+        .into_owned()
+        .collect();
+    let is_batch = query_params.get("batch").is_some_and(|v| v == "1") || paths.len() > 1;
+
+    if method != Method::GET && method != Method::POST {
+        let err = TrpcError::new(
+            TrpcCode::MethodNotSupported,
+            format!("Unsupported HTTP method {method}"),
+        );
+        let wire = err.to_wire_json(paths.first().map(String::as_str));
+        let body_json = if is_batch {
+            Value::Array(vec![wire; paths.len()])
+        } else {
+            wire
+        };
+        return json_response(err.code.http_status(), body_json, Vec::new(), None);
+    }
+
+    // Parse inputs from query string (GET) or JSON body (POST).
+    let inputs = match extract_inputs(&method, &query_params, body, is_batch, paths.len()).await {
+        Ok(v) => v,
+        Err(err) => {
+            let wire = err.to_wire_json(paths.first().map(String::as_str));
+            let body_json = if is_batch {
+                Value::Array(vec![wire])
+            } else {
+                wire
+            };
+            return json_response(err.code.http_status(), body_json, Vec::new(), None);
+        }
+    };
+
+    // Build authenticated request context and enforce CSRF boundary.
+    let db = state.db.clone();
+    let jwt_secret = state.config.jwt_secret.clone();
+    let authority_mode = state.config.authority_mode.clone();
+    let force_secure = state.config.force_secure_cookies;
+    let headers_for_ctx = headers.clone();
+    let method_for_csrf = method.clone();
+    let pq_for_csrf = path_and_query.to_string();
+
+    let ctx_and_csrf = tokio::task::spawn_blocking(move || {
+        build_request_context_and_csrf(
+            &db,
+            &jwt_secret,
+            &authority_mode,
+            force_secure,
+            &headers_for_ctx,
+            peer_addr,
+            &method_for_csrf,
+            &pq_for_csrf,
+        )
+    })
+    .await;
+
+    let (ctx, initial_csrf_cookie) = match ctx_and_csrf {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => {
+            let wire = err.to_wire_json(paths.first().map(String::as_str));
+            return json_response(err.code.http_status(), wire, Vec::new(), None);
+        }
+        Err(e) => {
+            let err = TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}"));
+            return json_response(
+                err.code.http_status(),
+                err.to_wire_json(None),
+                Vec::new(),
+                None,
+            );
+        }
+    };
+
+    let mut response_cookies: Vec<HeaderValue> = Vec::new();
+    let mut response_retry_after: Option<HeaderValue> = None;
+    if let Some(c) = initial_csrf_cookie
+        && let Ok(hv) = HeaderValue::from_str(&c)
+    {
+        response_cookies.push(hv);
+    }
+
+    let mut results: Vec<Option<(Value, StatusCode)>> = vec![None; paths.len()];
+    let mut fastify_indices: Vec<usize> = Vec::new();
+
+    for (idx, proc_path) in paths.iter().enumerate() {
+        let Some(kind) = state.routes.kind_of(proc_path) else {
+            fastify_indices.push(idx);
+            continue;
+        };
+
+        // allowMethodOverride: POST may invoke both queries and mutations;
+        // GET may only invoke queries (never mutations).
+        if method == Method::GET && kind == ProcedureKind::Mutation {
+            let err = TrpcError::new(
+                TrpcCode::MethodNotSupported,
+                format!("Unsupported GET-request to mutation procedure at path \"{proc_path}\""),
+            );
+            results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
+            continue;
+        }
+
+        let input = inputs.get(idx).cloned().flatten();
+        let is_command = ctx.command_envelope_header.is_some();
+        match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
+            ProcedureOutcome::Handled(Ok(out)) => {
+                response_cookies.extend(out.set_cookies);
+                results[idx] = Some((wrap_success(out.data), StatusCode::OK));
+            }
+            ProcedureOutcome::Handled(Err(err)) => {
+                let err = if is_command { err.for_command() } else { err };
+                results[idx] = Some((err.to_wire_json(Some(proc_path)), err.code.http_status()));
+            }
+            ProcedureOutcome::HandledError { error, set_cookies } => {
+                response_cookies.extend(set_cookies);
+                results[idx] = Some((
+                    error.to_wire_json(Some(proc_path)),
+                    error.code.http_status(),
+                ));
+            }
+            ProcedureOutcome::FallbackToFastify => {
+                fastify_indices.push(idx);
+            }
+        }
+    }
+
+    // Forward any Fastify-owned (or dynamically delegated) slice of the batch.
+    if !fastify_indices.is_empty() {
+        let sub_paths: Vec<String> = fastify_indices.iter().map(|&i| paths[i].clone()).collect();
+        let sub_inputs: Vec<Option<Value>> = fastify_indices
+            .iter()
+            .map(|&i| inputs.get(i).cloned().flatten())
+            .collect();
+
+        match state.proxy {
+            Some(ref proxy) => {
+                match proxy
+                    .forward_trpc_subbatch(
+                        &method,
+                        &sub_paths,
+                        &sub_inputs,
+                        &headers,
+                        &ctx.client_ip,
+                        is_batch,
+                    )
+                    .await
+                {
+                    Ok((sub_items, sub_cookies, retry_after, sub_status)) => {
+                        if response_retry_after.is_none() {
+                            response_retry_after = retry_after;
+                        }
+                        // Prepend Fastify sub-batch cookies so Rust-owned auth
+                        // session/CSRF cookies (e.g. auth.login/refresh) stay authoritative.
+                        let mut merged_cookies = sub_cookies;
+                        merged_cookies.extend(response_cookies);
+                        response_cookies = merged_cookies;
+                        for (pos, &orig_idx) in fastify_indices.iter().enumerate() {
+                            let val = sub_items.get(pos).cloned().unwrap_or_else(|| {
+                                TrpcError::new(
+                                    TrpcCode::InternalServerError,
+                                    "Missing upstream batch item",
+                                )
+                                .to_wire_json(Some(&paths[orig_idx]))
+                            });
+                            let item_status = extract_item_status(&val, sub_status);
+                            results[orig_idx] = Some((val, item_status));
+                        }
+                    }
+                    Err(err) => {
+                        for &orig_idx in &fastify_indices {
+                            results[orig_idx] = Some((
+                                err.to_wire_json(Some(&paths[orig_idx])),
+                                err.code.http_status(),
+                            ));
+                        }
+                    }
+                }
+            }
+            None => {
+                for &orig_idx in &fastify_indices {
+                    let err = TrpcError::new(
+                        TrpcCode::NotFound,
+                        format!("No procedure found on path \"{}\"", paths[orig_idx]),
+                    );
+                    results[orig_idx] = Some((
+                        err.to_wire_json(Some(&paths[orig_idx])),
+                        err.code.http_status(),
+                    ));
+                }
+            }
+        }
+    }
+
+    let finalized: Vec<(Value, StatusCode)> = results
+        .into_iter()
+        .enumerate()
+        .map(|(i, opt)| {
+            opt.unwrap_or_else(|| {
+                let err = TrpcError::new(TrpcCode::InternalServerError, "Unresolved procedure");
+                (err.to_wire_json(Some(&paths[i])), err.code.http_status())
+            })
+        })
+        .collect();
+
+    let status = resolve_batch_http_status(&finalized);
+    let body_value = if is_batch {
+        Value::Array(finalized.into_iter().map(|(v, _)| v).collect())
+    } else {
+        finalized
+            .into_iter()
+            .next()
+            .map(|(v, _)| v)
+            .unwrap_or(Value::Null)
+    };
+
+    json_response(status, body_value, response_cookies, response_retry_after)
+}
+
+async fn dispatch_rust_procedure(
+    state: &AppState,
+    ctx: &RequestContext,
+    path: &str,
+    input: Option<Value>,
+) -> ProcedureOutcome {
+    // Same order as `tenantProcedure`: settle identity before reading the input.
+    if path != "health.check"
+        && !path.starts_with("auth.")
+        && let Err(err) = require_tenant(&state.db, ctx, path, None)
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+    let input = if ctx.paired_site_id.is_some() && ctx.tenant_id.is_some() {
+        let db = state.db.clone();
+        let ctx_clone = ctx.clone();
+        let path_owned = path.to_string();
+        match tokio::task::spawn_blocking(move || {
+            confine_to_paired_site(&db, &ctx_clone, &path_owned, input)
+        })
+        .await
+        {
+            Ok(Ok(filtered)) => filtered,
+            Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                )));
+            }
+        }
+    } else {
+        input
+    };
+    match path {
+        "health.check" => procedures::health::trpc_health_check(),
+        "auth.login" => procedures::auth::login(state, ctx, input).await,
+        "auth.me" => procedures::auth::me(state, ctx).await,
+        "auth.refresh" => procedures::auth::refresh(state, ctx).await,
+        "auth.logout" => procedures::auth::logout(state, ctx).await,
+        "auth.switchableCashiers" => procedures::auth::switchable_cashiers(state, ctx).await,
+        "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
+        "sites.create" => procedures::sites::create(state, ctx, input).await,
+        "sites.update" => procedures::sites::update(state, ctx, input).await,
+        "sites.listLocationAssignments" => {
+            procedures::sites::list_location_assignments(state, ctx, input).await
+        }
+        "sites.replaceLocationAssignments" => {
+            procedures::sites::replace_location_assignments(state, ctx, input).await
+        }
+        "sites.delete" => procedures::sites::delete(state, ctx, input).await,
+        "sequentials.list" => procedures::sequentials::list(state, ctx, input).await,
+        "sequentials.upsert" => procedures::sequentials::upsert(state, ctx, input).await,
+        "sequentials.delete" => procedures::sequentials::delete(state, ctx, input).await,
+        "modules.getEffective" => procedures::bootstrap::modules_get_effective(state, ctx).await,
+        "modules.list" => procedures::modules::list(state, ctx).await,
+        "modules.setActive" => procedures::modules::set_active(state, ctx, input).await,
+        "modules.applyPreset" => procedures::modules::apply_preset(state, ctx, input).await,
+        "tenantLocale.get" => procedures::locale::get(state, ctx).await,
+        "tenantLocale.listCountries" => procedures::locale::countries(state, ctx).await,
+        "tenantLocale.listCurrencies" => procedures::locale::currencies(state, ctx).await,
+        "tenantLocale.update" => procedures::locale::update(state, ctx, input).await,
+        "users.list" => procedures::users::list(state, ctx, input).await,
+        "users.create" => procedures::users::create(state, ctx, input).await,
+        "users.update" => procedures::users::update(state, ctx, input).await,
+        "users.resetPassword" => procedures::users::reset_password(state, ctx, input).await,
+        "users.setStaffPin" => procedures::users::set_staff_pin(state, ctx, input).await,
+        "cashSessions.getActive" => procedures::cash_sessions::get_active(state, ctx, input).await,
+        "cashSessions.listRecent" => procedures::cash_sessions::list_recent(state, ctx).await,
+        "cashSessions.report" => procedures::cash_sessions::report(state, ctx, input).await,
+        "cashSessions.movements" => procedures::cash_sessions::movements(state, ctx, input).await,
+        "cashSessions.pendingChecks" => {
+            procedures::cash_sessions::pending_checks(state, ctx, input).await
+        }
+        "cashSessions.registerAssignments" => {
+            procedures::cash_sessions::register_assignments(state, ctx).await
+        }
+        "cashSessions.open" => procedures::cash_sessions::open(state, ctx, input).await,
+        "cashSessions.close" => procedures::cash_sessions::close(state, ctx, input).await,
+        "cashSessions.recordMovement" => {
+            procedures::cash_sessions::record_movement(state, ctx, input).await
+        }
+        "categories.list" => procedures::catalog::categories_list(state, ctx, input).await,
+        "categories.getById" => procedures::catalog::categories_get_by_id(state, ctx, input).await,
+        "categories.tree" => procedures::catalog::categories_tree(state, ctx).await,
+        "categories.create" => procedures::catalog::categories_create(state, ctx, input).await,
+        "categories.update" => procedures::catalog::categories_update(state, ctx, input).await,
+        "categories.delete" => procedures::catalog::categories_delete(state, ctx, input).await,
+        "products.list" => procedures::products::list(state, ctx, input).await,
+        "products.getById" => procedures::products::get_by_id(state, ctx, input).await,
+        "products.search" => procedures::products::search(state, ctx, input).await,
+        "products.lookupByBarcode" => {
+            procedures::products::lookup_by_barcode(state, ctx, input).await
+        }
+        "products.create" => procedures::products::create(state, ctx, input).await,
+        "products.update" => procedures::products::update(state, ctx, input).await,
+        "products.delete" => procedures::products::delete(state, ctx, input).await,
+        "products.categoryCounts" => {
+            procedures::catalog::products_category_counts(state, ctx).await
+        }
+        "products.topSelling" => procedures::catalog::products_top_selling(state, ctx, input).await,
+        "customers.list" => procedures::customers::list(state, ctx, input).await,
+        "customers.getById" => procedures::customers::get_by_id(state, ctx, input).await,
+        "customers.search" => procedures::customers::search(state, ctx, input).await,
+        "customers.create" => procedures::customers::create(state, ctx, input).await,
+        "customers.update" => procedures::customers::update(state, ctx, input).await,
+        "customerLedger.list" => procedures::customer_ledger::list(state, ctx, input).await,
+        "customerLedger.getBalance" => {
+            procedures::customer_ledger::get_balance(state, ctx, input).await
+        }
+        "customerLedger.addPayment" => {
+            procedures::customer_ledger::add_payment(state, ctx, input).await
+        }
+        "customerLedger.addTillPayment" => {
+            procedures::customer_ledger::add_till_payment(state, ctx, input).await
+        }
+        "customerLedger.addAdjustment" => {
+            procedures::customer_ledger::add_adjustment(state, ctx, input).await
+        }
+        "quotations.create" => procedures::quotations::create(state, ctx, input).await,
+        "quotations.list" => procedures::quotations::list(state, ctx, input).await,
+        "quotations.getById" => procedures::quotations::get_by_id(state, ctx, input).await,
+        "quotations.updateStatus" => procedures::quotations::update_status(state, ctx, input).await,
+        "quotations.delete" => procedures::quotations::delete(state, ctx, input).await,
+        "quickKeys.list" => procedures::catalog::quick_keys_list(state, ctx, input).await,
+        "quickKeys.set" => procedures::catalog::quick_keys_set(state, ctx, input).await,
+        "quickKeys.reorder" => procedures::catalog::quick_keys_reorder(state, ctx, input).await,
+        "quickKeys.remove" => procedures::catalog::quick_keys_remove(state, ctx, input).await,
+        "quickKeys.importLocal" => {
+            procedures::catalog::quick_keys_import_local(state, ctx, input).await
+        }
+        "cashCloseSettings.get" => procedures::catalog::cash_close_settings_get(state, ctx).await,
+        "cashCloseSettings.update" => {
+            procedures::catalog::cash_close_settings_update(state, ctx, input).await
+        }
+        "sales.list" => procedures::sales::list(state, ctx, input).await,
+        "sales.getById" => procedures::sales::get_by_id(state, ctx, input).await,
+        "sales.create" => procedures::sales::create(state, ctx, input).await,
+        "sales.update" => procedures::sales::sales_update(state, ctx, input).await,
+        "sales.void" => procedures::sales::void_sale(state, ctx, input).await,
+        "sales.summary" => procedures::sales::summary(state, ctx).await,
+        "sales.findByReceipt" => procedures::sales::find_by_receipt(state, ctx, input).await,
+        "sales.listDrafts" => procedures::sales::sales_list_drafts(state, ctx, input).await,
+        "sales.electronicInvoiceAvailability" => {
+            procedures::sales::sales_electronic_invoice_availability(state, ctx).await
+        }
+        "companies.getCurrent" => procedures::companies::companies_get_current(state, ctx).await,
+        "companies.getPricingSettings" => {
+            procedures::companies::companies_get_pricing_settings(state, ctx).await
+        }
+        "companies.acknowledgeSetup" => {
+            procedures::companies::companies_acknowledge_setup(state, ctx).await
+        }
+        "companies.upsert" => procedures::companies::companies_upsert(state, ctx, input).await,
+        "companies.setLogo" => procedures::companies::companies_set_logo(state, ctx, input).await,
+        "companies.updatePriceIncludesTax" => {
+            procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
+        }
+        "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
+        "discountSettings.update" => {
+            procedures::companies::discount_settings_update(state, ctx, input).await
+        }
+        "providers.list" => procedures::providers::providers_list(state, ctx, input).await,
+        "providers.getById" => procedures::providers::providers_get_by_id(state, ctx, input).await,
+        "providers.search" => procedures::providers::providers_search(state, ctx, input).await,
+        "providers.create" => procedures::providers::providers_create(state, ctx, input).await,
+        "providers.update" => procedures::providers::providers_update(state, ctx, input).await,
+        "providers.delete" => procedures::providers::providers_delete(state, ctx, input).await,
+        "purchases.list" => procedures::purchasing::purchases_list(state, ctx, input).await,
+        "purchases.getById" => procedures::purchasing::purchases_get_by_id(state, ctx, input).await,
+        "purchases.create" => procedures::purchasing::purchases_create(state, ctx, input).await,
+        "purchases.createFromOrder" => {
+            procedures::purchasing::purchases_create_from_order(state, ctx, input).await
+        }
+        "purchases.returnPurchase" => {
+            procedures::purchasing::purchases_return_purchase(state, ctx, input).await
+        }
+        "purchases.void" => procedures::purchasing::purchases_void(state, ctx, input).await,
+        "orders.list" => procedures::purchasing::orders_list(state, ctx, input).await,
+        "orders.getById" => procedures::purchasing::orders_get_by_id(state, ctx, input).await,
+        "orders.create" => procedures::purchasing::orders_create(state, ctx, input).await,
+        "orders.submitDraft" => {
+            procedures::purchasing::orders_submit_draft(state, ctx, input).await
+        }
+        "orders.void" => procedures::purchasing::orders_void(state, ctx, input).await,
+        "providerPayables.overview" => {
+            procedures::provider_payables::overview(state, ctx, input).await
+        }
+        "providerPayables.availablePurchases" => {
+            procedures::provider_payables::available_purchases(state, ctx, input).await
+        }
+        "providerPayables.createInvoice" => {
+            procedures::provider_payables::create_invoice(state, ctx, input).await
+        }
+        "providerPayables.createOpeningBalance" => {
+            procedures::provider_payables::create_opening_balance(state, ctx, input).await
+        }
+        "providerPayables.recordPayment" => {
+            procedures::provider_payables::record_payment(state, ctx, input).await
+        }
+        "providerPayables.recordCredit" => {
+            procedures::provider_payables::record_credit(state, ctx, input).await
+        }
+        "vatRates.list" => procedures::reference::vat_rates_list(state, ctx, input).await,
+        "vatRates.getById" => procedures::reference::vat_rates_get_by_id(state, ctx, input).await,
+        "vatRates.create" => procedures::reference::vat_rates_create(state, ctx, input).await,
+        "vatRates.update" => procedures::reference::vat_rates_update(state, ctx, input).await,
+        "vatRates.delete" => procedures::reference::vat_rates_delete(state, ctx, input).await,
+        "vatRates.search" => procedures::reference::vat_rates_search(state, ctx, input).await,
+        "units.list" => procedures::reference::units_list(state, ctx, input).await,
+        "units.getById" => procedures::reference::units_get_by_id(state, ctx, input).await,
+        "units.create" => procedures::reference::units_create(state, ctx, input).await,
+        "units.update" => procedures::reference::units_update(state, ctx, input).await,
+        "units.delete" => procedures::reference::units_delete(state, ctx, input).await,
+        "units.search" => procedures::reference::units_search(state, ctx, input).await,
+        "locations.list" => procedures::reference::locations_list(state, ctx, input).await,
+        "locations.getById" => procedures::reference::locations_get_by_id(state, ctx, input).await,
+        "locations.create" => procedures::reference::locations_create(state, ctx, input).await,
+        "locations.update" => procedures::reference::locations_update(state, ctx, input).await,
+        "locations.delete" => procedures::reference::locations_delete(state, ctx, input).await,
+        "locations.search" => procedures::reference::locations_search(state, ctx, input).await,
+        "dashboard.summary" => procedures::dashboard::dashboard_summary(state, ctx).await,
+        "inventory.listStock" => {
+            procedures::inventory::inventory_list_stock(state, ctx, input).await
+        }
+        "inventory.listMovements" => {
+            procedures::inventory::inventory_list_movements(state, ctx, input).await
+        }
+        "inventory.getMovement" => {
+            procedures::inventory::inventory_get_movement(state, ctx, input).await
+        }
+        "inventory.productStock" => {
+            procedures::inventory::inventory_product_stock(state, ctx, input).await
+        }
+        "inventory.listBalancesBySite" => {
+            procedures::inventory::inventory_list_balances_by_site(state, ctx, input).await
+        }
+        "inventory.listEntries" => {
+            procedures::inventory::inventory_list_entries(state, ctx, input).await
+        }
+        "inventory.adjustStock" => {
+            procedures::inventory::inventory_adjust_stock(state, ctx, input).await
+        }
+        "inventory.createMovement" => {
+            procedures::inventory::inventory_create_movement(state, ctx, input).await
+        }
+        "inventory.recordEntry" => {
+            procedures::inventory::inventory_record_entry(state, ctx, input).await
+        }
+        "transfers.destinations" => procedures::transfers::destinations(state, ctx).await,
+        "transfers.list" => procedures::transfers::list(state, ctx, input).await,
+        "transfers.getById" => procedures::transfers::get_by_id(state, ctx, input).await,
+        "transfers.create" => procedures::transfers::create(state, ctx, input).await,
+        "transfers.receive" => procedures::transfers::receive(state, ctx, input).await,
+        "transfers.void" => procedures::transfers::void_transfer(state, ctx, input).await,
+        "reports.cash.reconciliation" => {
+            procedures::reports::cash_reconciliation(state, ctx, input).await
+        }
+        "reports.receivables.negativeBalances" => {
+            procedures::reports::receivables_negative_balances(state, ctx, input).await
+        }
+        "reports.dayClose.checklist" => {
+            procedures::reports::day_close_checklist(state, ctx, input).await
+        }
+        "reports.dayClose.signoff" => {
+            procedures::reports::day_close_signoff(state, ctx, input).await
+        }
+        "reports.dayClose.signoffMetadata" => {
+            procedures::reports::day_close_signoff_metadata(state, ctx, input).await
+        }
+        "reports.fiscal.listIntents" => {
+            procedures::reports::fiscal_list_intents(state, ctx, input).await
+        }
+        "reports.fiscal.list" => procedures::reports::fiscal_list(state, ctx, input).await,
+        "auditLogs.verifyChain" => procedures::audit_logs::verify_chain(state, ctx).await,
+        "auditLogs.list" => procedures::audit_logs::list(state, ctx, input).await,
+        "auditLogs.sensitiveSummary" => {
+            procedures::audit_logs::sensitive_summary(state, ctx, input).await
+        }
+        "promotions.expiryForLots" => {
+            procedures::promotions::expiry_for_lots(state, ctx, input).await
+        }
+        "promotions.list" => procedures::promotions::list(state, ctx, input).await,
+        "promotions.create" => procedures::promotions::create(state, ctx, input).await,
+        "promotions.update" => procedures::promotions::update(state, ctx, input).await,
+        "promotions.transition" => procedures::promotions::transition(state, ctx, input).await,
+        "promotions.activateExpirySuggestion" => {
+            procedures::promotions::activate_expiry_suggestion(state, ctx, input).await
+        }
+        _ => ProcedureOutcome::FallbackToFastify,
+    }
+}
+
+async fn extract_inputs(
+    method: &Method,
+    query_params: &HashMap<String, String>,
+    body: Body,
+    is_batch: bool,
+    count: usize,
+) -> Result<Vec<Option<Value>>, TrpcError> {
+    let raw_value: Option<Value> = if *method == Method::GET {
+        match query_params.get("input") {
+            Some(raw) if !raw.is_empty() => Some(serde_json::from_str(raw).map_err(|_| {
+                TrpcError::new(
+                    TrpcCode::ParseError,
+                    "Unable to parse input query parameter",
+                )
+            })?),
+            _ => None,
+        }
+    } else {
+        let collected = body
+            .collect()
+            .await
+            .map_err(|err| {
+                if err.into_inner().is::<LengthLimitError>() {
+                    crate::edge::body_too_large()
+                } else {
+                    TrpcError::new(TrpcCode::BadRequest, "Failed reading request body")
+                }
+            })?
+            .to_bytes();
+        if collected.is_empty() {
+            None
+        } else {
+            Some(serde_json::from_slice(&collected).map_err(|_| {
+                TrpcError::new(TrpcCode::ParseError, "Unable to parse JSON request body")
+            })?)
+        }
+    };
+
+    if is_batch {
+        let map: Map<String, Value> = match raw_value {
+            None => Map::new(),
+            Some(Value::Object(m)) => m,
+            Some(_) => {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Batch input must be a JSON object keyed by procedure index",
+                ));
+            }
+        };
+        Ok((0..count)
+            .map(|i| map.get(&i.to_string()).cloned())
+            .collect())
+    } else {
+        Ok(vec![raw_value])
+    }
+}
+
+fn extract_item_status(val: &Value, fallback: StatusCode) -> StatusCode {
+    if val.get("result").is_some() {
+        return StatusCode::OK;
+    }
+    if let Some(code) = val
+        .get("error")
+        .and_then(|e| e.get("data"))
+        .and_then(|d| d.get("httpStatus"))
+        .and_then(Value::as_u64)
+        && let Ok(sc) = StatusCode::from_u16(code as u16)
+    {
+        return sc;
+    }
+    fallback
+}
+
+fn resolve_batch_http_status(items: &[(Value, StatusCode)]) -> StatusCode {
+    if items.len() == 1 {
+        return items[0].1;
+    }
+    let first = items[0].1;
+    if items.iter().all(|(_, s)| *s == first) {
+        first
+    } else {
+        StatusCode::MULTI_STATUS
+    }
+}
+
+fn json_response(
+    status: StatusCode,
+    value: Value,
+    set_cookies: Vec<HeaderValue>,
+    retry_after: Option<HeaderValue>,
+) -> Response<Body> {
+    let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json; charset=utf-8");
+    if let Some(headers) = builder.headers_mut() {
+        if let Some(ra) = retry_after {
+            headers.insert(header::RETRY_AFTER, ra);
+        }
+        // Keep the last Set-Cookie per cookie name so session cookies minted
+        // by auth.login/refresh supersede any pre-auth cookie from the hook.
+        let mut deduped: Vec<(Option<String>, HeaderValue)> = Vec::new();
+        for cookie in set_cookies {
+            let name = cookie
+                .to_str()
+                .ok()
+                .and_then(|s| s.split(';').next())
+                .and_then(|pair| pair.split_once('='))
+                .map(|(k, _)| k.trim().to_string());
+            if let Some(ref k) = name
+                && let Some(pos) = deduped
+                    .iter()
+                    .position(|(existing, _)| existing.as_deref() == Some(k.as_str()))
+            {
+                deduped[pos] = (name, cookie);
+                continue;
+            }
+            deduped.push((name, cookie));
+        }
+        for (_, cookie) in deduped {
+            headers.append(header::SET_COOKIE, cookie);
+        }
+    }
+    builder
+        .body(Body::from(body))
+        .expect("json response builds")
+}
+
+/// Fallback handler for all non-tRPC routes (`/api/realtime/*`,
+/// `/api/reports/day-close/artifacts/*`, etc.) forwarded transparently to Fastify.
+pub async fn proxy_fallback(State(state): State<AppState>, req: Request<Body>) -> Response<Body> {
+    match state.proxy {
+        Some(ref proxy) => proxy.forward_raw(req).await,
+        None => (StatusCode::NOT_FOUND, "Not Found").into_response(),
+    }
+}
+
+#[allow(dead_code)]
+fn _assert_headers_send(_: &HeaderMap) {}
