@@ -259,6 +259,28 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("cities.update", ProcedureKind::Mutation),
     ("cities.delete", ProcedureKind::Mutation),
     ("cities.search", ProcedureKind::Query),
+    ("registerIncidents.report", ProcedureKind::Mutation),
+    ("registerIncidents.productStock", ProcedureKind::Query),
+    ("registerIncidents.latestToday", ProcedureKind::Query),
+    ("registerIncidents.listOpen", ProcedureKind::Query),
+    ("registerIncidents.resolve", ProcedureKind::Mutation),
+    ("lossPrevention.getSettings", ProcedureKind::Query),
+    ("lossPrevention.evaluateCheckout", ProcedureKind::Query),
+    ("lossPrevention.evaluateShiftAction", ProcedureKind::Query),
+    ("lossPrevention.listAlerts", ProcedureKind::Query),
+    ("lossPrevention.acknowledgeAlert", ProcedureKind::Mutation),
+    ("lossPrevention.updateSettings", ProcedureKind::Mutation),
+    ("receiptTemplates.list", ProcedureKind::Query),
+    ("receiptTemplates.getById", ProcedureKind::Query),
+    ("receiptTemplates.create", ProcedureKind::Mutation),
+    ("receiptTemplates.update", ProcedureKind::Mutation),
+    ("receiptTemplates.delete", ProcedureKind::Mutation),
+    ("receiptTemplates.setDefault", ProcedureKind::Mutation),
+    ("receiptTemplates.duplicate", ProcedureKind::Mutation),
+    (
+        "receiptTemplates.variableAvailability",
+        ProcedureKind::Query,
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -1197,6 +1219,53 @@ async fn dispatch_rust_procedure(
         "cities.update" => procedures::geography::cities_update(state, ctx, input).await,
         "cities.delete" => procedures::geography::cities_delete(state, ctx, input).await,
         "cities.search" => procedures::geography::cities_search(state, ctx, input).await,
+        "registerIncidents.report" => {
+            procedures::register_incidents::report(state, ctx, input).await
+        }
+        "registerIncidents.productStock" => {
+            procedures::register_incidents::product_stock(state, ctx, input).await
+        }
+        "registerIncidents.latestToday" => {
+            procedures::register_incidents::latest_today(state, ctx).await
+        }
+        "registerIncidents.listOpen" => {
+            procedures::register_incidents::list_open(state, ctx, input).await
+        }
+        "registerIncidents.resolve" => {
+            procedures::register_incidents::resolve(state, ctx, input).await
+        }
+        "lossPrevention.getSettings" => procedures::loss_prevention::get_settings(state, ctx).await,
+        "lossPrevention.evaluateCheckout" => {
+            procedures::loss_prevention::evaluate_checkout(state, ctx, input).await
+        }
+        "lossPrevention.evaluateShiftAction" => {
+            procedures::loss_prevention::evaluate_shift_action(state, ctx, input).await
+        }
+        "lossPrevention.listAlerts" => {
+            procedures::loss_prevention::list_alerts(state, ctx, input).await
+        }
+        "lossPrevention.acknowledgeAlert" => {
+            procedures::loss_prevention::acknowledge_alert(state, ctx, input).await
+        }
+        "lossPrevention.updateSettings" => {
+            procedures::loss_prevention::update_settings(state, ctx, input).await
+        }
+        "receiptTemplates.list" => procedures::receipt_templates::list(state, ctx, input).await,
+        "receiptTemplates.getById" => {
+            procedures::receipt_templates::get_by_id(state, ctx, input).await
+        }
+        "receiptTemplates.create" => procedures::receipt_templates::create(state, ctx, input).await,
+        "receiptTemplates.update" => procedures::receipt_templates::update(state, ctx, input).await,
+        "receiptTemplates.delete" => procedures::receipt_templates::delete(state, ctx, input).await,
+        "receiptTemplates.setDefault" => {
+            procedures::receipt_templates::set_default(state, ctx, input).await
+        }
+        "receiptTemplates.duplicate" => {
+            procedures::receipt_templates::duplicate(state, ctx, input).await
+        }
+        "receiptTemplates.variableAvailability" => {
+            procedures::receipt_templates::variable_availability(state, ctx).await
+        }
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }
