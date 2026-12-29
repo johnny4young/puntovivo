@@ -161,6 +161,12 @@ fn main() {
                         return;
                     }
                 };
+                if server_cfg.forwards_to(local_addr) {
+                    let _ = ready_tx.send(Err(format!(
+                        "PUNTOVIVO_FASTIFY_UPSTREAM points at {local_addr}, the address of this app; start Fastify on another port or set PUNTOVIVO_RS_PORT"
+                    )));
+                    return;
+                }
                 let mut runtime_cfg = server_cfg;
                 for origin in [
                     format!("http://{local_addr}"),

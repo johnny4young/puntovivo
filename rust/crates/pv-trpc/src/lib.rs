@@ -11,7 +11,7 @@ pub mod sse;
 pub mod trpc;
 
 use std::collections::HashSet;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use axum::Router;
@@ -175,12 +175,35 @@ fn resolve_bind_addr(host: &str, port: u16) -> Option<SocketAddr> {
     (host, port).to_socket_addrs().ok()?.next()
 }
 
+fn reaches(bound: IpAddr, target: IpAddr) -> bool {
+    bound == target || (bound.is_unspecified() && target.is_loopback())
+}
+
 impl ServerConfig {
     /// The built web app, when this process serves it instead of forwarding to Fastify.
     pub fn web_app_dir(&self) -> Option<&std::path::Path> {
         self.static_web_dir
             .as_deref()
             .filter(|dir| dir.join("index.html").is_file())
+    }
+
+    /// Whether the Fastify upstream is `addr` itself, which would forward requests in a loop.
+    pub fn forwards_to(&self, addr: SocketAddr) -> bool {
+        let Some(url) = self
+            .upstream_fastify_url
+            .as_deref()
+            .and_then(|raw| url::Url::parse(raw).ok())
+        else {
+            return false;
+        };
+        let is_local = addr.ip().is_loopback() || addr.ip().is_unspecified();
+        let same_host = match url.host() {
+            Some(url::Host::Domain(name)) => is_local && name.eq_ignore_ascii_case("localhost"),
+            Some(url::Host::Ipv4(ip)) => reaches(addr.ip(), ip.into()),
+            Some(url::Host::Ipv6(ip)) => reaches(addr.ip(), ip.into()),
+            None => false,
+        };
+        same_host && url.port_or_known_default() == Some(addr.port())
     }
 
     pub fn from_env() -> Self {
@@ -880,6 +903,27 @@ mod tests {
                 .ip()
                 .is_loopback()
         );
+    }
+
+    #[test]
+    fn an_upstream_on_the_listening_address_is_a_loop() {
+        let mut config = test_state(None).config;
+        for (upstream, bound, loops) in [
+            ("http://127.0.0.1:8090", "127.0.0.1:8090", true),
+            ("http://localhost:8090/", "127.0.0.1:8090", true),
+            ("http://127.0.0.1:8090", "0.0.0.0:8090", true),
+            ("http://[::1]:8090", "[::1]:8090", true),
+            ("http://127.0.0.1", "127.0.0.1:80", true),
+            ("http://127.0.0.1:8090", "127.0.0.1:52000", false),
+            ("http://192.168.1.20:8090", "127.0.0.1:8090", false),
+            ("http://hub.local:8090", "127.0.0.1:8090", false),
+        ] {
+            config.upstream_fastify_url = Some(upstream.to_string());
+            let bound = bound.parse().unwrap();
+            assert_eq!(config.forwards_to(bound), loops, "{upstream} on {bound}");
+        }
+        config.upstream_fastify_url = None;
+        assert!(!config.forwards_to("127.0.0.1:8090".parse().unwrap()));
     }
 
     #[test]
