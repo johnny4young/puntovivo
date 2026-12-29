@@ -281,6 +281,16 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
         "receiptTemplates.variableAvailability",
         ProcedureKind::Query,
     ),
+    ("setupReadiness.get", ProcedureKind::Query),
+    ("setupReadiness.vertical", ProcedureKind::Query),
+    ("setupReadiness.checkout", ProcedureKind::Query),
+    ("setupReadiness.firstSale", ProcedureKind::Query),
+    ("managerApprovals.availableApprovers", ProcedureKind::Query),
+    ("managerApprovals.mine", ProcedureKind::Query),
+    ("managerApprovals.queue", ProcedureKind::Query),
+    ("managerApprovals.request", ProcedureKind::Mutation),
+    ("managerApprovals.decideWithPin", ProcedureKind::Mutation),
+    ("managerApprovals.cancel", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1266,6 +1276,24 @@ async fn dispatch_rust_procedure(
         "receiptTemplates.variableAvailability" => {
             procedures::receipt_templates::variable_availability(state, ctx).await
         }
+        "setupReadiness.get" => procedures::setup_readiness::get(state, ctx).await,
+        "setupReadiness.vertical" => procedures::setup_readiness::vertical(state, ctx).await,
+        "setupReadiness.checkout" => procedures::setup_readiness::checkout(state, ctx, input).await,
+        "setupReadiness.firstSale" => {
+            procedures::setup_readiness::first_sale(state, ctx, input).await
+        }
+        "managerApprovals.availableApprovers" => {
+            procedures::manager_approvals::available_approvers(state, ctx, input).await
+        }
+        "managerApprovals.mine" => procedures::manager_approvals::mine(state, ctx, input).await,
+        "managerApprovals.queue" => procedures::manager_approvals::queue(state, ctx, input).await,
+        "managerApprovals.request" => {
+            procedures::manager_approvals::request(state, ctx, input).await
+        }
+        "managerApprovals.decideWithPin" => {
+            procedures::manager_approvals::decide_with_pin(state, ctx, input).await
+        }
+        "managerApprovals.cancel" => procedures::manager_approvals::cancel(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }

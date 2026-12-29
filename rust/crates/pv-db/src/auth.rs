@@ -15,6 +15,9 @@ pub const LOGIN_RATE_LIMIT_IP_MAX: i64 = 10;
 pub const LOGIN_RATE_LIMIT_IP_WINDOW_MS: i64 = 60_000;
 pub const LOGIN_RATE_LIMIT_USERNAME_MAX: i64 = 5;
 pub const LOGIN_RATE_LIMIT_USERNAME_WINDOW_MS: i64 = 15 * 60_000;
+pub const STAFF_PIN_RATE_LIMIT_ACTOR_MAX: i64 = 10;
+pub const STAFF_PIN_RATE_LIMIT_TARGET_MAX: i64 = 5;
+pub const STAFF_PIN_RATE_LIMIT_WINDOW_MS: i64 = 15 * 60_000;
 
 const MS_PER_DAY: i64 = 86_400_000;
 
@@ -942,6 +945,92 @@ pub fn register_login_success(conn: &Connection, email: &str) -> Result<(), DbEr
     Ok(())
 }
 
+fn staff_pin_bucket_key(tenant_id: &str, user_id: &str) -> String {
+    format!("{tenant_id}:{user_id}")
+}
+
+/// Checks actor-aggregate and target-specific PIN rate limits, matching `checkStaffPin`.
+pub fn check_staff_pin(
+    conn: &Connection,
+    tenant_id: &str,
+    actor_user_id: &str,
+    target_user_id: &str,
+    now_ms: i64,
+) -> Result<Option<RateLimitExceeded>, DbError> {
+    let actor_key = staff_pin_bucket_key(tenant_id, actor_user_id);
+    if let Some((count, _, expires_at)) = read_bucket(conn, "staff_pin_actor", &actor_key, now_ms)?
+        && count >= STAFF_PIN_RATE_LIMIT_ACTOR_MAX
+    {
+        let secs = ((expires_at - now_ms + 999) / 1000).max(1);
+        return Ok(Some(RateLimitExceeded {
+            kind: "staff_pin_actor",
+            key: actor_key,
+            max: STAFF_PIN_RATE_LIMIT_ACTOR_MAX,
+            seconds_until_reset: secs,
+        }));
+    }
+    let target_key = staff_pin_bucket_key(tenant_id, target_user_id);
+    if let Some((count, _, expires_at)) =
+        read_bucket(conn, "staff_pin_target", &target_key, now_ms)?
+        && count >= STAFF_PIN_RATE_LIMIT_TARGET_MAX
+    {
+        let secs = ((expires_at - now_ms + 999) / 1000).max(1);
+        return Ok(Some(RateLimitExceeded {
+            kind: "staff_pin_target",
+            key: target_key,
+            max: STAFF_PIN_RATE_LIMIT_TARGET_MAX,
+            seconds_until_reset: secs,
+        }));
+    }
+    Ok(None)
+}
+
+pub fn register_staff_pin_failure(
+    conn: &Connection,
+    tenant_id: &str,
+    actor_user_id: &str,
+    target_user_id: &str,
+    now_ms: i64,
+) -> Result<(), DbError> {
+    let actor_key = staff_pin_bucket_key(tenant_id, actor_user_id);
+    let target_key = staff_pin_bucket_key(tenant_id, target_user_id);
+    increment_login_bucket(
+        conn,
+        "staff_pin_actor",
+        &actor_key,
+        STAFF_PIN_RATE_LIMIT_WINDOW_MS,
+        now_ms,
+    )?;
+    increment_login_bucket(
+        conn,
+        "staff_pin_target",
+        &target_key,
+        STAFF_PIN_RATE_LIMIT_WINDOW_MS,
+        now_ms,
+    )?;
+    Ok(())
+}
+
+pub fn register_staff_pin_success(
+    conn: &Connection,
+    tenant_id: &str,
+    target_user_id: &str,
+) -> Result<(), DbError> {
+    let target_key = staff_pin_bucket_key(tenant_id, target_user_id);
+    if !login_attempts_table_exists(conn)? {
+        let mut map = fallback_login_buckets()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.remove(&format!("staff_pin_target:{target_key}"));
+        return Ok(());
+    }
+    conn.execute(
+        "DELETE FROM login_attempts WHERE kind = 'staff_pin_target' AND key = ?1",
+        params![target_key],
+    )?;
+    Ok(())
+}
+
 /// Resolves the owning `site_id` of a record for paired-terminal confinement,
 /// mirroring `RECORD_SITE_GUARDS` in `trpc/middleware/pairedRecordSite.ts`.
 pub fn resolve_record_site_for_paired_guard(
@@ -984,6 +1073,12 @@ pub fn resolve_record_site_for_paired_guard(
             "SELECT site_id FROM restaurant_tables WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
         "quotations" => "SELECT site_id FROM quotations WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+        "manager_approval_requests" => {
+            "SELECT site_id FROM manager_approval_requests WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "register_incidents" => {
+            "SELECT site_id FROM register_incidents WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn

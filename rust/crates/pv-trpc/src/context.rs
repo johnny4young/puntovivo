@@ -689,6 +689,10 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "promotions.activateExpirySuggestion" => Some(("price_suggestions", "suggestionId")),
         "promotions.update" | "promotions.transition" => Some(("promotions", "id")),
         "sequentials.delete" => Some(("sequentials", "id")),
+        "registerIncidents.resolve" => Some(("register_incidents", "id")),
+        "managerApprovals.decideWithPin" | "managerApprovals.cancel" => {
+            Some(("manager_approval_requests", "requestId"))
+        }
         _ => None,
     }
 }
@@ -696,7 +700,11 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
 fn is_optional_site_filter_path(path: &str) -> bool {
     matches!(
         path,
-        "inventory.listMovements" | "sales.listDrafts" | "sequentials.list"
+        "inventory.listMovements"
+            | "managerApprovals.queue"
+            | "registerIncidents.listOpen"
+            | "sales.listDrafts"
+            | "sequentials.list"
     )
 }
 
