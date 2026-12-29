@@ -33,6 +33,7 @@ pub mod register_zones;
 pub mod reports;
 pub mod sales;
 pub mod sales_drafts;
+pub mod sales_returns;
 pub mod sequentials;
 pub mod setup_readiness;
 pub mod sites;

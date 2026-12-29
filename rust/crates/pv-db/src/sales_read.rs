@@ -356,6 +356,17 @@ pub fn create_sale_resource_command_result_ref(sale_id: &str) -> Value {
     })
 }
 
+/// Compact deferred replay reference for `sales.returnSale`.
+pub fn create_sale_return_command_result_ref(sale_id: &str) -> Value {
+    json!({
+        COMMAND_RESULT_REF_KEY: {
+            "schemaVersion": 1,
+            "kind": "sale_return",
+            "saleId": sale_id,
+        }
+    })
+}
+
 /// Returns true when reading this sale requires Fastify-only enrichment
 /// (fiscal documents or transfer-confirmation lifecycle deposits).
 pub fn sale_record_needs_fastify_fallback(
@@ -407,7 +418,7 @@ pub fn resolve_sale_result_ref(
         return Ok(Some(result_ref));
     };
     let kind = payload["kind"].as_str();
-    let (Some(1), Some("sale_completion" | "sale_resource"), Some(sale_id)) = (
+    let (Some(1), Some("sale_completion" | "sale_resource" | "sale_return"), Some(sale_id)) = (
         payload["schemaVersion"].as_i64(),
         kind,
         payload["saleId"].as_str(),

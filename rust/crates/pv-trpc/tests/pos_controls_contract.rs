@@ -869,3 +869,123 @@ async fn sales_discard_and_complete_draft_handle_stock_cash_and_replay() {
         "{completed_replay}"
     );
 }
+
+#[tokio::test]
+async fn sales_preview_and_partial_then_full_return_reconcile_totals_and_replay() {
+    let shop = Shop::new(
+        "INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'm', 'R1', 50000, 52000, '[]');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');
+         UPDATE inventory_balances SET on_hand = 8
+         WHERE tenant_id = 't' AND site_id = 's' AND product_id = 'p';
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-ret', 't', 'cs1', 'V-RET-1', 'completed', 'm', 2000, 0, 0, 2000, 'COP', 'cash', 'paid');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-ret', 'sale-ret', 'p', 'un', 1, 2, 1000, 0, 'iva', 0, 400, 2000, 1);
+         INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount)
+         VALUES ('sp-ret', 't', 'sale-ret', 'cash', 2000);",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Preview partial return of 1 unit -> 1000 COP cash, partially_refunded, no approval needed for admin.
+    let mut prev_req = signed(
+        &admin_token,
+        get_query(
+            "sales.previewReturn",
+            Some(&json!({
+                "id": "sale-ret",
+                "items": [{ "saleItemId": "si-ret", "quantity": 1 }]
+            })),
+        ),
+    );
+    prev_req
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let preview = send(&app, prev_req).await;
+    assert_eq!(
+        preview["result"]["data"]["refundAmount"], 1000.0,
+        "{preview}"
+    );
+    assert_eq!(
+        preview["result"]["data"]["nextReturnState"], "partially_refunded",
+        "{preview}"
+    );
+    assert_eq!(
+        preview["result"]["data"]["approval"]["required"], false,
+        "{preview}"
+    );
+
+    // Execute partial return (1 unit) and verify idempotent replay.
+    let partial_input = json!({
+        "id": "sale-ret",
+        "items": [{ "saleItemId": "si-ret", "quantity": 1 }],
+        "reason": "Producto defectuoso"
+    });
+    let part_res = send(&app, admin_cmd("sales.returnSale", &partial_input, 30)).await;
+    assert_eq!(
+        part_res["result"]["data"]["returnState"], "partially_refunded",
+        "{part_res}"
+    );
+    assert_eq!(
+        part_res["result"]["data"]["returnedAmount"], 1000.0,
+        "{part_res}"
+    );
+    assert_eq!(
+        part_res["result"]["data"]["returnableAmount"], 1000.0,
+        "{part_res}"
+    );
+
+    let part_replay = send(&app, admin_cmd("sales.returnSale", &partial_input, 30)).await;
+    assert_eq!(
+        part_replay["result"]["data"]["returnedAmount"], 1000.0,
+        "idempotent replay must not refund twice: {part_replay}"
+    );
+
+    // Execute remaining return (items omitted -> full remaining balance) -> refunded, returnableAmount = 0.
+    let full_res = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({ "id": "sale-ret", "reason": "Resto devuelto" }),
+            31,
+        ),
+    )
+    .await;
+    assert_eq!(
+        full_res["result"]["data"]["returnState"], "refunded",
+        "{full_res}"
+    );
+    assert_eq!(
+        full_res["result"]["data"]["returnedAmount"], 2000.0,
+        "{full_res}"
+    );
+    assert_eq!(
+        full_res["result"]["data"]["returnableAmount"], 0.0,
+        "{full_res}"
+    );
+}
