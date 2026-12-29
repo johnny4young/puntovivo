@@ -1094,6 +1094,15 @@ pub fn complete_retail_draft_tx(
     let rounding_adjustment = payable.rounding_adjustment;
 
     // Resolve payment plan (split or legacy).
+    let amt_received = input.amount_received.map(round_money);
+    if let Some(ar) = amt_received
+        && input.payment_method == "cash"
+        && round_payable(ar, Some(&sale_currency_code), None) != ar
+    {
+        return Err(DraftLifecycleError::TenderNotPayableUnit {
+            currency_code: sale_currency_code,
+        });
+    }
     let (
         payment_rows,
         dominant_method,
@@ -1131,7 +1140,7 @@ pub fn complete_retail_draft_tx(
             .iter()
             .filter(|(m, _, _)| m == "cash")
             .fold(0.0, |acc, (_, a, _)| round_money(acc + *a));
-        let split_change = match input.amount_received.map(round_money) {
+        let split_change = match amt_received {
             Some(ar) if ar > total => round_money(ar - total),
             _ => 0.0,
         };
@@ -1145,15 +1154,6 @@ pub fn complete_retail_draft_tx(
             None,
         )
     } else {
-        let amt_received = input.amount_received.map(round_money);
-        if let Some(ar) = amt_received
-            && input.payment_method == "cash"
-            && round_payable(ar, Some(&sale_currency_code), None) != ar
-        {
-            return Err(DraftLifecycleError::TenderNotPayableUnit {
-                currency_code: sale_currency_code,
-            });
-        }
         let legacy_amount = round_money(amt_received.unwrap_or(total).min(total));
         let change = if let Some(ar) = amt_received
             && ar > total

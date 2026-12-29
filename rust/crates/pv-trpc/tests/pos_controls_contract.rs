@@ -2993,3 +2993,45 @@ async fn pos_ops_and_aux_parity_regressions() {
         "{bad_tz}"
     );
 }
+
+#[tokio::test]
+async fn split_cash_sales_hold_the_received_amount_to_the_payable_unit() {
+    let shop = Shop::new(
+        "INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status)
+         VALUES ('draft', 't', 'cs', 'D-1', 'draft', 'u', 'u', 'd', 1000, 0, 0, 1000, 'COP', 'cash', 'pending');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, catalog_unit_price1, catalog_unit_price2,
+                                 catalog_unit_price3, tax_rate, tax_kind, tax_amount,
+                                 cost_at_sale, total, tracks_stock_snapshot)
+         VALUES ('si', 'draft', 'p', 'un', 1, 1, 1000, 1000, 1000, 1000, 0, 'iva', 0, 500, 1000, 1);",
+    );
+    let app = shop.router();
+    let token = login_on_seeded_device(&app).await;
+    let paid = |received: f64| {
+        json!({
+            "paymentMethod": "cash",
+            "amountReceived": received,
+            "payments": [{ "method": "cash", "amount": 1000 }]
+        })
+    };
+    let item = json!({ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 });
+    for (idx, path, field, value) in [
+        (10, "sales.completeDraft", "saleId", json!("draft")),
+        (20, "sales.create", "items", json!([item])),
+    ] {
+        let mut input = paid(1000.5);
+        input[field] = value.clone();
+        let refused = send(&app, command(&token, path, &input, idx)).await;
+        assert_eq!(
+            refused["error"]["data"]["errorCode"], "SALE_TENDER_NOT_PAYABLE_UNIT",
+            "{path}: {refused}"
+        );
+
+        let mut input = paid(1200.0);
+        input[field] = value;
+        let sold = send(&app, command(&token, path, &input, idx + 1)).await;
+        assert_eq!(sold["result"]["data"]["change"], 200.0, "{path}: {sold}");
+    }
+}
