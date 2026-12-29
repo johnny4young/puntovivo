@@ -105,7 +105,11 @@ fn request(path: &str, peer: &str, input: &Value) -> Request<Body> {
 
 /// A request as it arrives from a reverse proxy, with one header per forwarded line.
 fn proxied(path: &str, input: &Value, forwarded: &[&str]) -> Request<Body> {
-    let mut req = request(path, REMOTE, input);
+    proxied_by(REMOTE, path, input, forwarded)
+}
+
+fn proxied_by(proxy: &str, path: &str, input: &Value, forwarded: &[&str]) -> Request<Body> {
+    let mut req = request(path, proxy, input);
     for line in forwarded {
         req.headers_mut()
             .append("x-forwarded-for", line.parse().unwrap());
@@ -172,6 +176,60 @@ async fn only_this_computer_can_create_the_installation_owner() {
     }
     let local = send(&app, request("auth.completeSetup", LOCAL, &json!({}))).await;
     assert_eq!(local["result"]["data"]["fastify"], true);
+}
+
+#[tokio::test]
+async fn a_proxy_on_the_hub_does_not_make_a_remote_caller_local() {
+    for (mode, forwarded, allowed) in [
+        ("site_hub", &[][..], true),
+        ("site_hub", &["192.168.1.50", "127.0.0.1"], true),
+        ("site_hub", &["[::1]:51234"], true),
+        ("site_hub", &["::ffff:127.0.0.1"], true),
+        ("site_hub", &["192.168.1.50"], false),
+        ("site_hub", &["127.0.0.1", "192.168.1.50:51234"], false),
+        ("site_hub", &["127.0.0.1, fe80::9%eth0"], false),
+        // The proxy hid who called, so the caller may be remote.
+        ("site_hub", &["unknown"], false),
+        ("site_hub", &["127.0.0.1", ""], false),
+        // No proxy is trusted here, so only the connection counts.
+        ("device_local", &["192.168.1.50"], true),
+    ] {
+        let mut shop = Shop::new("").with_fastify().await;
+        shop.config.authority_mode = mode.to_string();
+        let app = shop.router();
+        for path in ["auth.completeSetup", "auth%252EcompleteSetup"] {
+            let res = send(&app, proxied_by(LOCAL, path, &json!({}), forwarded)).await;
+            let refused = res["error"]["data"]["errorCode"] == "SETUP_LOCAL_ACCESS_REQUIRED";
+            assert_eq!(refused, !allowed, "{mode} {forwarded:?} {path}: {res}");
+        }
+        // A forwarded loopback address does not rescue a remote connection.
+        let req = proxied_by(REMOTE, "auth.completeSetup", &json!({}), &["127.0.0.1"]);
+        let res = send(&app, req).await;
+        assert_eq!(
+            res["error"]["data"]["errorCode"], "SETUP_LOCAL_ACCESS_REQUIRED",
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn link_local_tills_do_not_share_a_credential_limit() {
+    let mut shop = Shop::new("");
+    shop.config.authority_mode = "site_hub".to_string();
+    // They do share the global budget, as in Fastify.
+    shop.config.global_rate_limit_max = 1_000;
+    let app = shop.router();
+    for (path, max) in [("auth.login", 10), ("auth.refresh", 30)] {
+        for till in ["[fe80::7%eth0]:4001", "fe80::8%eth0", "[fe80::9]%eth0:4001"] {
+            for i in 0..=max {
+                let email = format!("{}-{i}@t.co", till.len());
+                let input = json!({ "email": email, "password": "wrong" });
+                let res = send(&app, proxied(path, &input, &[till])).await;
+                let limited = res["error"]["data"]["errorCode"] == "AUTH_RATE_LIMIT_EXCEEDED";
+                assert_eq!(limited, i == max, "{path}, {till}, attempt {i}: {res}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

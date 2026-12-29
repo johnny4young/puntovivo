@@ -93,39 +93,56 @@ pub fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
     }
 }
 
-/// Reads `ip`, `ip:port`, `[ipv6]` or `[ipv6]:port`.
-fn parse_forwarded_ip(raw: &[u8]) -> Option<IpAddr> {
-    let value = std::str::from_utf8(raw).ok()?.trim();
-    let unbracketed = value.strip_prefix('[').and_then(|v| v.strip_suffix(']'));
-    if let Some(v6) = unbracketed {
-        return v6.parse().ok().map(IpAddr::V6);
+/// What the trusted proxy wrote: the last entry of the last line. Earlier ones may be forged.
+fn last_forwarded_entry<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    let line = headers.get_all(name).iter().next_back()?.as_bytes();
+    let entry = line.rsplit(|&byte| byte == b',').next()?;
+    std::str::from_utf8(entry).ok().map(str::trim)
+}
+
+/// Reads an address with an optional port. An IPv6 zone is dropped: it names a link of the
+/// proxy, and `IpAddr` cannot hold it.
+fn parse_forwarded_ip(value: &str) -> Option<IpAddr> {
+    let Some(bracketed) = value.strip_prefix('[') else {
+        return match value.split_once('%') {
+            Some((v6, _zone)) => v6.parse().ok().map(IpAddr::V6),
+            None => value
+                .parse()
+                .or_else(|_| value.parse().map(|addr: SocketAddr| addr.ip()))
+                .ok(),
+        };
+    };
+    // Some proxies write the zone after the bracket.
+    let (inside, mut port) = bracketed.split_once(']')?;
+    if let Some(zone) = port.strip_prefix('%') {
+        port = zone.find(':').map_or("", |colon| &zone[colon..]);
     }
-    value
-        .parse()
-        .or_else(|_| value.parse().map(|addr: SocketAddr| addr.ip()))
-        .ok()
+    if !port.is_empty() {
+        port.strip_prefix(':')?.parse::<u16>().ok()?;
+    }
+    let v6 = inside.split_once('%').map_or(inside, |(v6, _zone)| v6);
+    v6.parse().ok().map(IpAddr::V6)
+}
+
+/// The client address the proxy reports, or `None` if it does not name one.
+pub fn forwarded_client_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    last_forwarded_entry(headers, "x-forwarded-for")
+        .and_then(parse_forwarded_ip)
+        .map(|ip| ip.to_canonical())
 }
 
 /// The client address that every limit, stored record and forwarded header must use.
 ///
-/// Only `site_hub` trusts a proxy, and only one (as `resolveTrustProxy` does), so the client
-/// is the last entry of the last line. Earlier ones may be forged: a last entry that is not an
-/// address counts against the proxy.
+/// Only `site_hub` trusts a proxy, and only one, as `resolveTrustProxy` does. A last entry that
+/// is not an address counts against the proxy.
 pub fn resolve_client_ip(
     headers: &HeaderMap,
     peer_addr: Option<SocketAddr>,
     authority_mode: &str,
 ) -> IpAddr {
-    let forwarded = if authority_mode == "site_hub" {
-        headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .next_back()
-            .and_then(|line| line.as_bytes().rsplit(|&byte| byte == b',').next())
-            .and_then(parse_forwarded_ip)
-    } else {
-        None
-    };
+    let forwarded = (authority_mode == "site_hub")
+        .then(|| forwarded_client_ip(headers))
+        .flatten();
     forwarded
         .or(peer_addr.map(|addr| addr.ip()))
         .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
@@ -143,10 +160,8 @@ pub fn should_use_secure_cookies(
     if authority_mode != "site_hub" {
         return false;
     }
-    headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|p| p.eq_ignore_ascii_case("https"))
+    last_forwarded_entry(headers, "x-forwarded-proto")
+        .is_some_and(|proto| proto.eq_ignore_ascii_case("https"))
 }
 
 fn parse_cookie_from_headers(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -795,6 +810,12 @@ mod tests {
             (&[b"[2001:db8::9]:51234"], "2001:db8::9"),
             (&[b"[2001:db8::9]"], "2001:db8::9"),
             (&[b"2001:DB8:0::9"], "2001:db8::9"),
+            (&[b"fe80::9%eth0"], "fe80::9"),
+            (&[b"fe80::9%eth0:51234"], "fe80::9"),
+            (&[b"[fe80::9%eth0]"], "fe80::9"),
+            (&[b"[fe80::9%25eth0]:51234"], "fe80::9"),
+            (&[b"[fe80::9]%eth0"], "fe80::9"),
+            (&[b"[fe80::9]%eth0:51234"], "fe80::9"),
             (&[b"::ffff:10.0.0.9"], "10.0.0.9"),
             (&[b"[::ffff:10.0.0.9]:51234"], "10.0.0.9"),
             (&[b"\xff\xfe, 10.0.0.9"], "10.0.0.9"),
@@ -805,6 +826,11 @@ mod tests {
             (&[b"6.6.6.6, \xff"], "10.0.0.5"),
             (&[b"10.0.0.9:99999"], "10.0.0.5"),
             (&[b"[2001:db8::9"], "10.0.0.5"),
+            (&[b"[2001:db8::9]:99999"], "10.0.0.5"),
+            (&[b"[2001:db8::9]51234"], "10.0.0.5"),
+            (&[b"[10.0.0.9]:51234"], "10.0.0.5"),
+            (&[b"10.0.0.9%eth0"], "10.0.0.5"),
+            (&[b"%eth0"], "10.0.0.5"),
             (&[&oversized], "10.0.0.5"),
         ];
         for &(lines, expected) in cases {
@@ -819,5 +845,29 @@ mod tests {
             resolve("[::ffff:10.0.0.5]:5", &[], "device_local"),
             "10.0.0.5"
         );
+    }
+
+    #[test]
+    fn cookies_are_secure_when_the_trusted_proxy_received_https() {
+        let cases: &[(&[&[u8]], bool)] = &[
+            (&[], false),
+            (&[b"https"], true),
+            (&[b"http"], false),
+            (&[b"http", b"https"], true),
+            (&[b"https", b"http"], false),
+            (&[b"http, https"], true),
+            (&[b"https", b"https,http"], false),
+            (&[b"\xff, https"], true),
+            (&[b"https", b""], false),
+        ];
+        for &(lines, expected) in cases {
+            let mut headers = HeaderMap::new();
+            for line in lines {
+                headers.append("x-forwarded-proto", HeaderValue::from_bytes(line).unwrap());
+            }
+            let secure = |mode| should_use_secure_cookies(&headers, mode, false);
+            assert_eq!(secure("site_hub"), expected, "{headers:?}");
+            assert!(!secure("device_local"), "{headers:?}");
+        }
     }
 }

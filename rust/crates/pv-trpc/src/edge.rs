@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::IntoResponse;
 use percent_encoding::percent_decode_str;
 
-use crate::context::resolve_client_ip;
+use crate::context::{forwarded_client_ip, resolve_client_ip};
 use crate::error::{TrpcCode, TrpcError};
 use crate::{AppState, SERVER_BODY_LIMIT_BYTES};
 
@@ -105,6 +105,14 @@ fn creates_installation_owner(raw_path: &str) -> bool {
     }
 }
 
+/// A proxy on this machine makes every caller look local, so its report must say so too. One
+/// that hides the address may be hiding a remote caller.
+fn is_proxied_from_elsewhere(headers: &HeaderMap, authority_mode: &str) -> bool {
+    authority_mode == "site_hub"
+        && headers.contains_key("x-forwarded-for")
+        && !forwarded_client_ip(headers).is_some_and(|ip| ip.is_loopback())
+}
+
 fn reject(path: &str, err: &TrpcError) -> Response<Body> {
     let body = if path.starts_with("/api/trpc/") {
         err.to_wire_json(None)
@@ -147,7 +155,9 @@ pub async fn guard_edge(
         }
     }
 
-    if !is_local && creates_installation_owner(req.uri().path()) {
+    if (!is_local || is_proxied_from_elsewhere(req.headers(), &config.authority_mode))
+        && creates_installation_owner(req.uri().path())
+    {
         let err = TrpcError::new(
             TrpcCode::Forbidden,
             "Create the installation owner from this computer, not a remote HTTP connection",
@@ -206,6 +216,8 @@ mod tests {
                 "site_hub",
                 "2001:db8::",
             ),
+            // Fastify groups link-local clients by /64 too.
+            ("10.0.0.5:5", "[fe80::9%eth0]:51234", "site_hub", "fe80::"),
             ("10.0.0.5:5", "not-an-address", "site_hub", "10.0.0.5"),
         ] {
             assert_eq!(key(peer, forwarded, mode), expected, "{peer} {forwarded}");
