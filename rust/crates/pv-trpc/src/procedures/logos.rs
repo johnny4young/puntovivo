@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn default_true() -> bool {
     true
@@ -67,8 +67,11 @@ struct CreateLogoInput {
 #[serde(rename_all = "camelCase")]
 struct UpdateLogoInput {
     id: String,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     image_url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     is_active: Option<bool>,
 }
 

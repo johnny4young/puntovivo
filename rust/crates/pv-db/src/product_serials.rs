@@ -17,7 +17,7 @@ use crate::inventory_write::{
 };
 use crate::money::round_money;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
-use crate::{DbError, ensure_tenant_site, nanoid_21, now_iso_utc};
+use crate::{DbError, is_active_tenant_site, nanoid_21, now_iso_utc};
 
 pub fn normalize_serial_number(raw: &str) -> String {
     raw.trim().nfkc().collect::<String>().to_uppercase()
@@ -28,6 +28,7 @@ pub enum ProductSerialError {
     NotFound {
         error_code: Option<&'static str>,
         message: String,
+        details: Option<Value>,
     },
     BadRequest {
         error_code: Option<&'static str>,
@@ -60,6 +61,7 @@ impl From<InventoryWriteError> for ProductSerialError {
             InventoryWriteError::NotFound(msg) => Self::NotFound {
                 error_code: None,
                 message: msg,
+                details: None,
             },
             InventoryWriteError::BadRequest {
                 error_code,
@@ -199,10 +201,11 @@ pub fn receive_product_serials_tx(
     anchor_key: Option<&AuditAnchorKey>,
     args: &ReceiveProductSerialsArgs<'_>,
 ) -> Result<Vec<ReceivedProductSerialDto>, ProductSerialError> {
-    if !ensure_tenant_site(tx, args.tenant_id, args.site_id)? {
+    if !is_active_tenant_site(tx, args.tenant_id, args.site_id)? {
         return Err(ProductSerialError::NotFound {
-            error_code: None,
-            message: "Site not found for this tenant".to_string(),
+            error_code: Some("AUTHORITY_SITE_NOT_FOUND"),
+            message: "Pairing site was not found for this tenant".to_string(),
+            details: Some(json!({ "siteId": args.site_id })),
         });
     }
 
@@ -226,6 +229,7 @@ pub fn receive_product_serials_tx(
         return Err(ProductSerialError::NotFound {
             error_code: Some("PRODUCT_SERIAL_PRODUCT_NOT_FOUND"),
             message: "Product not found for this tenant".to_string(),
+            details: None,
         });
     };
 
@@ -467,10 +471,11 @@ pub fn list_product_serials(
     sellable_only: bool,
     include_cost: bool,
 ) -> Result<Vec<ProductSerialUnitDto>, ProductSerialError> {
-    if !ensure_tenant_site(conn, tenant_id, site_id)? {
+    if !is_active_tenant_site(conn, tenant_id, site_id)? {
         return Err(ProductSerialError::NotFound {
-            error_code: None,
-            message: "Site not found for this tenant".to_string(),
+            error_code: Some("AUTHORITY_SITE_NOT_FOUND"),
+            message: "Pairing site was not found for this tenant".to_string(),
+            details: Some(json!({ "siteId": site_id })),
         });
     }
 

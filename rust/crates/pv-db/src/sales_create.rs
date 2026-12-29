@@ -1135,7 +1135,7 @@ pub fn create_retail_sale_tx(
         .get("cashClose")
         .and_then(|c| c.get("cashRoundingStep"))
         .and_then(Value::as_i64)
-        .filter(|&s| s > 0);
+        .filter(|&s| crate::money::is_valid_cash_rounding_step(s));
     let payment_fee_rates: HashMap<String, f64> = settings
         .get("cashClose")
         .and_then(|c| c.get("paymentFeeRates"))

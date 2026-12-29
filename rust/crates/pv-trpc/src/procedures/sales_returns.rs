@@ -20,10 +20,11 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok,
+    CriticalCommandGate, JournalEffect, abort_critical_command_for_fallback,
+    begin_critical_command, finish_critical_command_err, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::sales_drafts::require_site_for_complete_draft;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
 fn map_sale_return_err(err: SaleReturnError) -> TrpcError {
@@ -154,6 +155,11 @@ fn map_sale_return_err(err: SaleReturnError) -> TrpcError {
         )
         .with_error_code("SALE_REVERSAL_PRODUCT_MISSING")
         .with_details(json!({ "productId": product_id, "operation": "refund" })),
+        SaleReturnError::VariantParentNotSellable => TrpcError::new(
+            TrpcCode::BadRequest,
+            "A variant matrix parent cannot hold stock",
+        )
+        .with_error_code("PRODUCT_VARIANT_PARENT_NOT_SELLABLE"),
         SaleReturnError::InventoryValueChanged => TrpcError::new(
             TrpcCode::Conflict,
             "Inventory valuation changed concurrently; retry the return",
@@ -401,12 +407,9 @@ pub async fn return_sale(
             "Only cashiers, managers, and administrators can perform this action",
         )));
     }
-    let Some(site_id) = ctx.site_id.clone() else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Select an active site before refunding a sale",
-        )
-        .with_error_code("CASH_SESSION_SITE_REQUIRED")));
+    let site_id = match require_site_for_complete_draft(ctx) {
+        Ok(id) => id,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
     let Some(raw_for_hash) = raw_input else {
@@ -672,11 +675,7 @@ pub async fn return_sale(
                     )
                 }
                 Err(SaleReturnError::FallbackRequired) => {
-                    let fb_err = TrpcError::new(
-                        TrpcCode::Conflict,
-                        "Delegating to Fastify after concurrent state change",
-                    );
-                    finish_critical_command_err(&db, &tenant_id, "sales.returnSale", &cmd, &fb_err);
+                    abort_critical_command_for_fallback(&db, &tenant_id, "sales.returnSale", &cmd);
                     (ProcedureOutcome::FallbackToFastify, None)
                 }
                 Err(err) => {

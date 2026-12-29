@@ -198,6 +198,8 @@ pub enum SaleReturnError {
     ReturnChanged { message: &'static str },
     #[error("Product {product_id} was not found while refunding the sale")]
     ReversalProductMissing { product_id: String },
+    #[error("A variant matrix parent cannot hold stock")]
+    VariantParentNotSellable,
     #[error("Inventory valuation changed concurrently; retry the return")]
     InventoryValueChanged,
     #[error("Fastify fallback required")]
@@ -495,6 +497,26 @@ pub fn is_return_sale_fast_path_eligible(
         if hit.is_some() {
             return Ok(false);
         }
+    }
+
+    // Legacy partial-payment sales with an untendered receivable portion belong on Fastify.
+    let untendered_check: Option<(f64, i64, f64)> = conn
+        .query_row(
+            "SELECT s.total,
+                    (SELECT COUNT(*) FROM sale_payments sp WHERE sp.tenant_id = ?1 AND sp.sale_id = s.id),
+                    (SELECT COALESCE(SUM(sp.amount), 0.0) FROM sale_payments sp WHERE sp.tenant_id = ?1 AND sp.sale_id = s.id)
+             FROM sales s
+             WHERE s.id = ?2 AND s.tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id, req.plan.sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((sale_total, payment_count, payment_sum)) = untendered_check
+        && payment_count > 0
+        && round_money(sale_total - round_money(payment_sum)) > 0.0
+    {
+        return Ok(false);
     }
 
     Ok(true)
@@ -1239,7 +1261,7 @@ fn build_retail_return_plan(
                     .and_then(|c| c.get("cashRoundingStep"))
                     .and_then(Value::as_i64)
             })
-            .filter(|&step| step > 0)
+            .filter(|&step| crate::money::is_valid_cash_rounding_step(step))
     } else {
         None
     };
@@ -1656,10 +1678,10 @@ pub fn return_retail_sale_tx(
 
     if committed_plan.cash_amount > 0.0 {
         let Some(ref target_session_id) = refund_cash_session_id else {
-            return Err(SaleReturnError::CashSessionRequired { conflict: true });
+            return Err(SaleReturnError::CashSessionRequired { conflict: false });
         };
         if !assert_cash_session_still_open(&tx, tenant_id, target_session_id)? {
-            return Err(SaleReturnError::CashSessionRequired { conflict: true });
+            return Err(SaleReturnError::CashSessionRequired { conflict: false });
         }
     }
 
@@ -1918,6 +1940,9 @@ pub fn return_retail_sale_tx(
                 &now,
             )
             .map_err(|err| match err {
+                VoidSaleError::VariantParentNotSellable => {
+                    SaleReturnError::VariantParentNotSellable
+                }
                 VoidSaleError::InventoryValueChanged => SaleReturnError::InventoryValueChanged,
                 VoidSaleError::Db(e) => SaleReturnError::Db(e),
                 _ => SaleReturnError::FallbackRequired,
@@ -2011,7 +2036,7 @@ pub fn return_retail_sale_tx(
             sync_cash_movement = json!({
                 "id": cm_id,
                 "tenantId": tenant_id,
-                "cashSessionId": target_session_id,
+                "sessionId": target_session_id,
                 "type": "refund",
                 "amount": committed_plan.cash_amount,
                 "referenceId": req.plan.sale_id,

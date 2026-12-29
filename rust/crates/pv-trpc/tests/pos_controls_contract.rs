@@ -1,5 +1,5 @@
-//! HTTP contract tests for POS configuration, controls, and supervisor approvals
-//! (`passwordPolicy`, `lossPrevention`, `registerIncidents`, `setupReadiness`, `managerApprovals`).
+//! HTTP contract tests for POS controls, cash handoffs, sales drafts/returns,
+//! restaurant/delivery/reservations, fiscal numbering, serials, retention, and shell namespaces.
 
 #[path = "../../pv-db/tests/common/mod.rs"]
 mod common;
@@ -2173,4 +2173,823 @@ async fn fiscal_numbering_delivery_orders_and_reservations_contract() {
     )
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn sales_drafts_returns_valuation_and_handoff_invariants_regression() {
+    let shop = Shop::new(
+        "UPDATE tenants SET settings = '{\"cashClose\":{\"cashRoundingStep\":25}}' WHERE id = 't';
+         INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-u2', 't', 'web', 'Cashier 2 Till', 'u', 'u', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs-admin', 't', 's', 'm', 'R-ADMIN', 50000, 50000, '[]');
+         INSERT INTO products (id, tenant_id, name, sku, price, initial_cost, cost,
+                               inventory_value_cents, cogs_value_cents, valuation_quantity, valuation_version)
+         VALUES ('p-neg', 't', 'Backorder', 'P-NEG', 1000, 10, 10, -1000, -1000, -1, 1);
+         INSERT INTO products (id, tenant_id, name, sku, price, catalog_type)
+         VALUES ('p-vp', 't', 'Matrix Parent', 'P-VP', 1000, 'variant_parent');
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+         VALUES ('b-neg', 't', 's', 'p-neg', -1);
+
+         -- 1. Draft with header discount (must fall back to Fastify for sale_discount approval)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-hdr-disc', 't', 'cs', 'V-D1', 'draft', 'u', 'u', 'd',
+                 1000, 0, 100, 900, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d1', 'd-hdr-disc', 'p', 'un', 1, 1, 1000, 0, 0, 'iva', 0, 500, 1000, 1, 1000, 1000, 1000);
+
+         -- 2. Draft with line-item discount (must fall back to Fastify)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-line-disc', 't', 'cs', 'V-D2', 'draft', 'u', 'u', 'd',
+                 900, 0, 0, 900, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d2', 'd-line-disc', 'p', 'un', 1, 1, 1000, 100, 0, 'iva', 0, 500, 900, 1, 1000, 1000, 1000);
+
+         -- 3. Draft for invalid cashRoundingStep=25 test (subtotal 1013 must stay 1013, not 1025)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-round', 't', 'cs', 'V-D3', 'draft', 'u', 'u', 'd',
+                 1013, 0, 0, 1013, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d3', 'd-round', 'p', 'un', 1, 1, 1013, 0, 0, 'iva', 0, 500, 1013, 1, 1013, 1013, 1013);
+
+         -- 4. Draft for split payment with amountReceived > total (must compute change=200)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-split', 't', 'cs', 'V-D4', 'draft', 'u', 'u', 'd',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d4', 'd-split', 'p', 'un', 1, 1, 1000, 0, 0, 'iva', 0, 500, 1000, 1, 1000, 1000, 1000);
+
+         -- 5. Draft whose product was converted to variant_parent (discardDraft must reject)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-vp', 't', 'cs', 'V-D5', 'draft', 'u', 'u', 'd',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-d5', 'd-vp', 'p-vp', 'un', 1, 1, 1000, 0, 0, 'iva', 0, 500, 1000, 1);
+
+         -- 6. Completed sale with backordered product whose frozen cost causes non-zero value at qty=0
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, sync_version, updated_at)
+         VALUES ('sale-neg', 't', 'cs', 'V-NEG', 'completed', 'u',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'paid', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 inventory_cost_cents, cogs_cost_cents, total, tracks_stock_snapshot)
+         VALUES ('si-neg', 'sale-neg', 'p-neg', 'un', 1, 1, 1000, 0, 'iva', 0, 12, 1200, 1200, 1000, 1);
+
+         -- 7. Completed cash sale for returnSale sync_outbox sessionId assertion
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, sync_version, updated_at)
+         VALUES ('sale-ret', 't', 'cs', 'V-RET', 'completed', 'u',
+                 2000, 0, 0, 2000, 'COP', 'cash', 'paid', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-ret', 'sale-ret', 'p', 'un', 1, 2, 1000, 0, 'iva', 0, 500, 2000, 1);
+
+         -- 8. Completed legacy partial-payment sale (total 1000, tender 400 -> must fallback before reserve)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, sync_version, updated_at)
+         VALUES ('sale-partial', 't', 'cs', 'V-PART', 'completed', 'u',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'partial', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-part', 'sale-partial', 'p', 'un', 1, 1, 1000, 0, 'iva', 0, 500, 1000, 1);
+         INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, created_at)
+         VALUES ('sp-part', 't', 'sale-partial', 'cash', 400, '2026-01-01T00:00:00.000Z');
+
+         -- 9. Pending-payment sale on cash session 'cs' so startHandoff emits pending_warning
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-pend', 't', 'cs', 'V-PEND', 'completed', 'u',
+                 500, 0, 0, 500, 'COP', 'cash', 'pending');
+
+         -- 10. Restaurant table for suspend_retail_sale_tx in-tx fallback test
+         INSERT INTO restaurant_tables (id, tenant_id, site_id, name, is_active, created_at, updated_at)
+         VALUES ('tbl-1', 't', 's', 'T1', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO sales (id, tenant_id, cash_session_id, table_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-table', 't', 'cs', 'tbl-1', 'V-TBL', 'draft', 'u', 'u', 'd',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier_token = login_on_seeded_device(&app).await;
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // 1 & 2. Discounted drafts MUST delegate to Fastify (not complete in Rust).
+    for (idx, sale_id) in [(80u8, "d-hdr-disc"), (81u8, "d-line-disc")] {
+        let res = send(
+            &app,
+            command(
+                &cashier_token,
+                "sales.completeDraft",
+                &json!({ "saleId": sale_id, "paymentMethod": "cash", "amountReceived": 900 }),
+                idx,
+            ),
+        )
+        .await;
+        assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{res}");
+        assert!(
+            res["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("No procedure found"),
+            "expected Fastify delegation for discounted draft {sale_id}, got: {res}"
+        );
+    }
+
+    // 3. Invalid cashRoundingStep (25) must be ignored -> total remains 1013 with 0 rounding_adjustment.
+    let rounded = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.completeDraft",
+            &json!({ "saleId": "d-round", "paymentMethod": "cash", "amountReceived": 1013 }),
+            82,
+        ),
+    )
+    .await;
+    assert_eq!(rounded["result"]["data"]["total"], 1013.0, "{rounded}");
+    assert_eq!(
+        rounded["result"]["data"]["roundingAdjustment"], 0.0,
+        "{rounded}"
+    );
+
+    // 4. Split payments with amountReceived > total must return computed change.
+    let split = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.completeDraft",
+            &json!({
+                "saleId": "d-split",
+                "paymentMethod": "cash",
+                "amountReceived": 1200,
+                "payments": [
+                    { "method": "cash", "amount": 500 },
+                    { "method": "card", "amount": 500 }
+                ]
+            }),
+            83,
+        ),
+    )
+    .await;
+    assert_eq!(split["result"]["data"]["change"], 200.0, "{split}");
+
+    // 5. Discarding a draft whose product became variant_parent must return PRODUCT_VARIANT_PARENT_NOT_SELLABLE.
+    let vp_discard = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.discardDraft",
+            &json!({ "saleId": "d-vp", "reason": "test" }),
+            84,
+        ),
+    )
+    .await;
+    assert_eq!(
+        vp_discard["error"]["data"]["errorCode"], "PRODUCT_VARIANT_PARENT_NOT_SELLABLE",
+        "{vp_discard}"
+    );
+
+    // 6. Returning a sale that brings valuation_quantity to 0 with non-zero carrying value must fail with INVENTORY_VALUE_CHANGED.
+    let neg_ret = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({
+                "id": "sale-neg",
+                "reason": "backorder mismatch",
+                "items": [{ "saleItemId": "si-neg", "quantity": 1 }]
+            }),
+            85,
+        ),
+    )
+    .await;
+    assert_eq!(neg_ret["error"]["data"]["code"], "CONFLICT", "{neg_ret}");
+    assert_eq!(
+        neg_ret["error"]["data"]["errorCode"], "INVENTORY_VALUE_CHANGED",
+        "{neg_ret}"
+    );
+
+    // 7. Native cash return writes sync_outbox cashMovement with "sessionId" (not "cashSessionId").
+    let ok_ret = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({
+                "id": "sale-ret",
+                "reason": "customer returned 1",
+                "items": [{ "saleItemId": "si-ret", "quantity": 1 }]
+            }),
+            86,
+        ),
+    )
+    .await;
+    assert!(ok_ret["result"]["data"]["returnId"].is_string(), "{ok_ret}");
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let outbox_json: String = conn
+            .query_row(
+                "SELECT payload FROM sync_outbox WHERE entity_type = 'sale_returns' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let payload: Value = serde_json::from_str(&outbox_json).unwrap();
+        assert_eq!(payload["cashMovement"]["sessionId"], "cs", "{payload}");
+        assert!(payload["cashMovement"].get("cashSessionId").is_none());
+    }
+
+    // 8. Legacy partial-payment return delegates BEFORE reserving idempotency -> 0 operation_errors rows.
+    let partial_ret = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({
+                "id": "sale-partial",
+                "reason": "partial",
+                "items": [{ "saleItemId": "si-part", "quantity": 1 }]
+            }),
+            87,
+        ),
+    )
+    .await;
+    assert_eq!(
+        partial_ret["error"]["data"]["code"], "NOT_FOUND",
+        "{partial_ret}"
+    );
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let err_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM operation_errors WHERE operation_event_id IN (SELECT id FROM operation_events WHERE operation_id = '00000000-0000-4000-8000-000000000087')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(err_count, 0, "fallback must not pollute operation_errors");
+    }
+
+    // 9. Multi-site returnSale preserves SITE_HEADER_REQUIRED and SITE_INVALID instead of CASH_SESSION_SITE_REQUIRED.
+    let mut no_site_req = signed(
+        &admin_token,
+        post_mutation(
+            "sales.returnSale",
+            &json!({ "id": "sale-ret", "reason": "r" }),
+        ),
+    );
+    no_site_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let no_site_res = send(&app, no_site_req).await;
+    assert_eq!(
+        no_site_res["error"]["data"]["errorCode"], "SITE_HEADER_REQUIRED",
+        "{no_site_res}"
+    );
+    let mut bad_site_req = signed(
+        &admin_token,
+        post_mutation(
+            "sales.returnSale",
+            &json!({ "id": "sale-ret", "reason": "r" }),
+        ),
+    );
+    bad_site_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    bad_site_req
+        .headers_mut()
+        .insert("x-site-id", "nonexistent-site".parse().unwrap());
+    let bad_site_res = send(&app, bad_site_req).await;
+    assert_eq!(
+        bad_site_res["error"]["data"]["errorCode"], "SITE_INVALID",
+        "{bad_site_res}"
+    );
+
+    // 10. suspend_retail_sale_tx re-checks eligibility inside BEGIN IMMEDIATE (table_id set -> FallbackRequired).
+    {
+        let mut conn = Connection::open(&shop.config.db_path).unwrap();
+        let guard = pv_db::idempotency::TxIdempotencyGuard {
+            device_id: "d",
+            identity: pv_db::idempotency::CommandIdentity {
+                user_id: "u",
+                role: "cashier",
+                session_version: 1,
+                device_identity_version: 1,
+            },
+            idempotency_key: "susp-guard-key",
+            operation_kind: "sales.suspend",
+            reservation_id: "susp-res-id",
+            request_hash: "susp-hash",
+        };
+        let err = pv_db::sales_drafts::suspend_retail_sale_tx(
+            &mut conn,
+            None,
+            "t",
+            Some("s"),
+            "u",
+            "cashier",
+            "d-table",
+            None,
+            "op-susp-table",
+            &guard,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, pv_db::sales_drafts::SalesDraftError::FallbackRequired),
+            "expected FallbackRequired for table draft, got: {err:?}"
+        );
+    }
+
+    // 11. startHandoff & receiveHandoff write operation_events.summary + operation_effects (incl. pending_warning).
+    // Close admin's auxiliary session first so admin can receive the handoff cleanly.
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        conn.execute(
+            "UPDATE cash_sessions SET status = 'closed', closed_at = '2026-01-01T01:00:00.000Z' WHERE id = 'cs-admin'",
+            [],
+        )
+        .unwrap();
+    }
+    let start_h = send(
+        &app,
+        command(
+            &cashier_token,
+            "cashSessions.startHandoff",
+            &json!({ "actualCount": 0, "denominations": [] }),
+            88,
+        ),
+    )
+    .await;
+    let handoff_id = start_h["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{start_h}"))
+        .to_string();
+
+    let mut recv_req = command(
+        &admin_token,
+        "cashSessions.receiveHandoff",
+        &json!({ "handoffId": handoff_id, "mode": "counted_drawer", "count": 0, "denominations": [] }),
+        89,
+    );
+    recv_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let recv_h = send(&app, recv_req).await;
+    assert_eq!(
+        recv_h["result"]["data"]["handoff"]["status"], "received",
+        "{recv_h}"
+    );
+
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let start_summary: Option<String> = conn
+            .query_row(
+                "SELECT summary FROM operation_events WHERE operation_kind = 'cashSessions.startHandoff' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let summary_val: Value =
+            serde_json::from_str(&start_summary.expect("startHandoff summary must be set"))
+                .unwrap();
+        assert_eq!(summary_val["cashSessionId"], "cs");
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT oe.kind
+                 FROM operation_effects oe
+                 INNER JOIN operation_events ev ON ev.id = oe.operation_event_id
+                 WHERE ev.operation_kind = ?1",
+            )
+            .unwrap();
+        let start_kinds: Vec<String> = stmt
+            .query_map(["cashSessions.startHandoff"], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            start_kinds.contains(&"session_close".to_string()),
+            "{start_kinds:?}"
+        );
+        assert!(
+            start_kinds.contains(&"audit_log".to_string()),
+            "{start_kinds:?}"
+        );
+        assert!(
+            start_kinds.contains(&"pending_warning".to_string()),
+            "{start_kinds:?}"
+        );
+
+        let recv_kinds: Vec<String> = stmt
+            .query_map(["cashSessions.receiveHandoff"], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            recv_kinds.contains(&"session_open".to_string()),
+            "{recv_kinds:?}"
+        );
+        assert!(
+            recv_kinds.contains(&"audit_log".to_string()),
+            "{recv_kinds:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pos_ops_and_aux_parity_regressions() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+         VALUES ('s-inactive', 't', 'co', 'Closed Site', 0);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-u2', 't', 'web', 'Cashier 2 Till', 'u', 'u', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs-admin', 't', 's', 'm', 'R-ADMIN', 50000, 50000, '[]');
+         INSERT INTO products (id, tenant_id, name, sku, price, tracks_serials)
+         VALUES ('p-ser', 't', 'Phone', 'SER-1', 1000, 1);
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-ext', 't', 'cs', 'V-EXT', 'completed', 'm', 2000, 0, 0, 2000, 'COP', 'cash', 'paid');
+         INSERT INTO external_order_connectors (id, tenant_id, site_id, name, adapter, sealed_secret)
+         VALUES ('conn-1', 't', 's', 'Sandbox', 'sandbox_v1', 'secret');
+         INSERT INTO external_orders (id, tenant_id, site_id, connector_id, external_id, sale_id, status)
+         VALUES ('ext-1', 't', 's', 'conn-1', 'R-1', 'sale-ext', 'cancel_requested');
+         INSERT INTO whats_new_entries (id, tenant_id, version, title, body, published_at, created_at)
+         VALUES ('wn-old', 't', '1.0.0', 'Older', 'old body', datetime('now', '-1 hour'), datetime('now', '-1 hour')),
+                ('wn-new', 't', '3.0.0', 'Future', 'new body', datetime('now', '+1 hour'), datetime('now', '+1 hour'));
+         INSERT INTO audit_logs (id, tenant_id, actor_id, action, resource_type, resource_id,
+                                 content_hash, prev_hash, chain_hash, created_at)
+         VALUES ('al-chained-old', 't', 'm', 'sale.create', 'sale', 'sale-ext',
+                 'cafebabe', 'genesis', 'deadbeef', '2020-01-01T00:00:00.000Z');
+         INSERT INTO sync_outbox (id, tenant_id, entity_type, entity_id, operation, conflict_policy,
+                                  payload, payload_version, status, attempts, priority,
+                                  created_at, updated_at)
+         VALUES ('so-old', 't', 'products', 'p', 'update', 'last_write_wins', '{}', 1, 'synced',
+                 0, 0, '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier_token = login(&app, "u@t.co").await;
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Enable dine-in & delivery modules.
+    for (idx, module_id) in [(90u8, "dine-in"), (91u8, "delivery")] {
+        let res = send(
+            &app,
+            admin_cmd(
+                "modules.setActive",
+                &json!({ "moduleId": module_id, "enabled": true }),
+                idx,
+            ),
+        )
+        .await;
+        assert_eq!(res["result"]["data"]["enabled"], true, "{res}");
+    }
+
+    // 1. productSerials.{receive,list} must reject deactivated sites with AUTHORITY_SITE_NOT_FOUND + siteId detail.
+    let ser_recv = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "productSerials.receive",
+                &json!({
+                    "siteId": "s-inactive",
+                    "productId": "p-ser",
+                    "serialNumbers": ["SN-INACT-1"],
+                    "unitCost": 500
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ser_recv["error"]["data"]["code"], "NOT_FOUND", "{ser_recv}");
+    assert_eq!(
+        ser_recv["error"]["data"]["errorCode"], "AUTHORITY_SITE_NOT_FOUND",
+        "{ser_recv}"
+    );
+    assert_eq!(
+        ser_recv["error"]["data"]["errorDetails"]["siteId"], "s-inactive",
+        "{ser_recv}"
+    );
+
+    let ser_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "productSerials.list",
+                Some(&json!({ "siteId": "s-inactive", "productId": "p-ser" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        ser_list["error"]["data"]["errorCode"], "AUTHORITY_SITE_NOT_FOUND",
+        "{ser_list}"
+    );
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let cnt: i64 = conn
+            .query_row("SELECT count(*) FROM product_serials", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cnt, 0);
+    }
+
+    // 2. deliveryOrders.createFromSale against non-accepted external_order returns EXTERNAL_ORDER_STATE_INVALID.
+    let ext_del = send(
+        &app,
+        admin_cmd(
+            "deliveryOrders.createFromSale",
+            &json!({
+                "siteId": "s",
+                "saleId": "sale-ext",
+                "customerName": "Ana",
+                "address": "Calle 10"
+            }),
+            92,
+        ),
+    )
+    .await;
+    assert_eq!(ext_del["error"]["data"]["code"], "CONFLICT", "{ext_del}");
+    assert_eq!(
+        ext_del["error"]["data"]["errorCode"], "EXTERNAL_ORDER_STATE_INVALID",
+        "{ext_del}"
+    );
+
+    // 3. Missing siteId on deliveryOrders.list and reservations.list returns NOT_FOUND with errorCode null/absent.
+    let del_missing = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "deliveryOrders.list",
+                Some(&json!({ "siteId": "no-such-site" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        del_missing["error"]["data"]["code"], "NOT_FOUND",
+        "{del_missing}"
+    );
+    assert!(
+        del_missing["error"]["data"]["errorCode"].is_null(),
+        "{del_missing}"
+    );
+
+    let res_missing = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "reservations.list",
+                Some(&json!({
+                    "siteId": "no-such-site",
+                    "from": "2026-01-01T00:00:00.000Z",
+                    "to": "2026-01-02T00:00:00.000Z"
+                })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        res_missing["error"]["data"]["code"], "NOT_FOUND",
+        "{res_missing}"
+    );
+    assert!(
+        res_missing["error"]["data"]["errorCode"].is_null(),
+        "{res_missing}"
+    );
+
+    // 4. providers.{create,update,delete}: role guard runs BEFORE input validation + strict email + UTF-16 len + non-null optionals.
+    for (path, body) in [
+        ("providers.create", json!({ "name": "" })),
+        ("providers.update", json!({ "id": "", "version": -1 })),
+        ("providers.delete", json!({ "id": "" })),
+    ] {
+        let res = send(&app, signed(&cashier_token, post_mutation(path, &body))).await;
+        assert_eq!(
+            res["error"]["data"]["code"], "FORBIDDEN",
+            "{path} must check admin role before input validation: {res}"
+        );
+    }
+    for bad_email in [
+        "a@b..c",
+        "user@domain.c",
+        "bad..local@example.com",
+        "<script>@x.y",
+    ] {
+        let res = send(
+            &app,
+            signed(
+                &admin_token,
+                post_mutation(
+                    "providers.create",
+                    &json!({ "name": "Valid", "email": bad_email }),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(
+            res["error"]["data"]["code"], "BAD_REQUEST",
+            "expected malformed email {bad_email} to fail: {res}"
+        );
+    }
+    let emoji_200 = "😀".repeat(200);
+    let emoji_res = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("providers.create", &json!({ "name": emoji_200 })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        emoji_res["error"]["data"]["code"], "BAD_REQUEST",
+        "{emoji_res}"
+    );
+
+    // 5. Explicit JSON null on non-nullable .optional() fields rejected with BAD_REQUEST.
+    for (path, body) in [
+        (
+            "providers.create",
+            json!({ "name": "NullField", "taxId": null }),
+        ),
+        (
+            "transferDestinations.set",
+            json!({ "siteId": "s", "id": null, "kind": "nequi", "account": "3001234567" }),
+        ),
+        ("logos.update", json!({ "id": "l1", "name": null })),
+        (
+            "restaurantSettings.update",
+            json!({ "serviceChargeRate": null }),
+        ),
+        (
+            "restaurantTables.update",
+            json!({ "id": "t1", "name": null }),
+        ),
+    ] {
+        let res = send(&app, signed(&admin_token, post_mutation(path, &body))).await;
+        assert_eq!(
+            res["error"]["data"]["code"], "BAD_REQUEST",
+            "{path} must reject explicit null on non-nullable optional field: {res}"
+        );
+    }
+
+    // 6. whatsNew.publish writes SQLite datetime('now') format so same-day ordering aligns with TS rows.
+    let wn_pub = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "whatsNew.publish",
+                &json!({ "version": "2.0.0", "title": "Middle", "body": "mid body" }),
+            ),
+        ),
+    )
+    .await;
+    assert!(wn_pub["result"]["data"]["id"].is_string(), "{wn_pub}");
+    let wn_list = send(
+        &app,
+        signed(&admin_token, get_query("whatsNew.listUnseen", None)),
+    )
+    .await;
+    let items = wn_list["result"]["data"].as_array().unwrap();
+    let titles: Vec<&str> = items.iter().map(|v| v["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, vec!["Future", "Middle", "Older"], "{wn_list}");
+    assert!(
+        !items[1]["publishedAt"].as_str().unwrap().contains('T'),
+        "publishedAt must match SQLite datetime('now') format: {}",
+        items[1]["publishedAt"]
+    );
+
+    // 7. dataRetention.runNow delegates to Fastify when chained audit rows are expired and deletes zero rows.
+    let ret_run = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("dataRetention.runNow", &json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(ret_run["error"]["data"]["code"], "NOT_FOUND", "{ret_run}");
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let audit_cnt: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM audit_logs WHERE id = 'al-chained-old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let outbox_cnt: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sync_outbox WHERE id = 'so-old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audit_cnt, 1);
+        assert_eq!(outbox_cnt, 1);
+    }
+
+    // 8. restaurantTables.listSummary fails closed with TENANT_TIMEZONE_INVALID on invalid timezone.
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        conn.execute(
+            "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+             VALUES ('t', 'CO', 'Invalid/Zone')
+             ON CONFLICT(tenant_id) DO UPDATE SET timezone_override = 'Invalid/Zone'",
+            [],
+        )
+        .unwrap();
+    }
+    let bad_tz = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "restaurantTables.listSummary",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        bad_tz["error"]["data"]["code"], "PRECONDITION_FAILED",
+        "{bad_tz}"
+    );
+    assert_eq!(
+        bad_tz["error"]["data"]["errorCode"], "TENANT_TIMEZONE_INVALID",
+        "{bad_tz}"
+    );
 }

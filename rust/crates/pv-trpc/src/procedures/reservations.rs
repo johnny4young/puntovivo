@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok,
+    CriticalCommandGate, JournalEffect, begin_critical_command_async, finish_critical_command_err,
+    finish_critical_command_err_async, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -34,7 +34,13 @@ fn map_err(err: ReservationError) -> TrpcError {
         ReservationError::NotFound {
             error_code,
             message,
-        } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            e
+        }
         ReservationError::Forbidden {
             error_code,
             message,
@@ -412,14 +418,16 @@ pub async fn create(
             Ok(pair) => pair,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
-    let cmd = match begin_critical_command(
+    let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
         &user,
         &tenant_id,
         "reservations.create",
         &raw_for_hash,
-    ) {
+    )
+    .await
+    {
         Ok(CriticalCommandGate::Cached(v)) => {
             return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
         }
@@ -435,19 +443,27 @@ pub async fn create(
                     TrpcCode::BadRequest,
                     format!("Invalid reservations.create input: {e}"),
                 );
-                finish_critical_command_err(
+                finish_critical_command_err_async(
                     &state.db,
                     &tenant_id,
                     "reservations.create",
-                    &cmd,
+                    cmd,
                     &err,
-                );
+                )
+                .await;
                 return ProcedureOutcome::Handled(Err(err));
             }
         },
         None => {
             let err = TrpcError::new(TrpcCode::BadRequest, "Input is required");
-            finish_critical_command_err(&state.db, &tenant_id, "reservations.create", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "reservations.create",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -468,7 +484,14 @@ pub async fn create(
     let (site_id, (table_id, guest_name, phone, starts_at, ends_at, notes)) = match validated {
         Ok(v) => v,
         Err(err) => {
-            finish_critical_command_err(&state.db, &tenant_id, "reservations.create", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "reservations.create",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -551,14 +574,16 @@ pub async fn update(
             Ok(pair) => pair,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
-    let cmd = match begin_critical_command(
+    let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
         &user,
         &tenant_id,
         "reservations.update",
         &raw_for_hash,
-    ) {
+    )
+    .await
+    {
         Ok(CriticalCommandGate::Cached(v)) => {
             return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
         }
@@ -574,19 +599,27 @@ pub async fn update(
                     TrpcCode::BadRequest,
                     format!("Invalid reservations.update input: {e}"),
                 );
-                finish_critical_command_err(
+                finish_critical_command_err_async(
                     &state.db,
                     &tenant_id,
                     "reservations.update",
-                    &cmd,
+                    cmd,
                     &err,
-                );
+                )
+                .await;
                 return ProcedureOutcome::Handled(Err(err));
             }
         },
         None => {
             let err = TrpcError::new(TrpcCode::BadRequest, "Input is required");
-            finish_critical_command_err(&state.db, &tenant_id, "reservations.update", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "reservations.update",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -614,7 +647,14 @@ pub async fn update(
     let (site_id, id, (table_id, guest_name, phone, starts_at, ends_at, notes)) = match validated {
         Ok(v) => v,
         Err(err) => {
-            finish_critical_command_err(&state.db, &tenant_id, "reservations.update", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "reservations.update",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -700,14 +740,16 @@ pub async fn advance(
             Ok(pair) => pair,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
-    let cmd = match begin_critical_command(
+    let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
         &user,
         &tenant_id,
         "reservations.advance",
         &raw_for_hash,
-    ) {
+    )
+    .await
+    {
         Ok(CriticalCommandGate::Cached(v)) => {
             return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
         }
@@ -723,19 +765,27 @@ pub async fn advance(
                     TrpcCode::BadRequest,
                     format!("Invalid reservations.advance input: {e}"),
                 );
-                finish_critical_command_err(
+                finish_critical_command_err_async(
                     &state.db,
                     &tenant_id,
                     "reservations.advance",
-                    &cmd,
+                    cmd,
                     &err,
-                );
+                )
+                .await;
                 return ProcedureOutcome::Handled(Err(err));
             }
         },
         None => {
             let err = TrpcError::new(TrpcCode::BadRequest, "Input is required");
-            finish_critical_command_err(&state.db, &tenant_id, "reservations.advance", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "reservations.advance",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -771,7 +821,14 @@ pub async fn advance(
     let (site_id, id, reason) = match validated {
         Ok(v) => v,
         Err(err) => {
-            finish_critical_command_err(&state.db, &tenant_id, "reservations.advance", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "reservations.advance",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };

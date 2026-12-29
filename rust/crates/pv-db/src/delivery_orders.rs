@@ -14,7 +14,7 @@ use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in
 use crate::loyalty::resolve_tenant_currency;
 use crate::modules::is_module_active_for_tenant;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
-use crate::{DbError, is_active_tenant_site, nanoid_21, now_iso_utc};
+use crate::{DbError, ensure_tenant_site, is_active_tenant_site, nanoid_21, now_iso_utc};
 
 pub const DELIVERY_STATUSES: &[&str] = &[
     "accepted",
@@ -38,7 +38,7 @@ pub fn delivery_transitions(status: &str) -> &'static [&'static str] {
 #[derive(Debug)]
 pub enum DeliveryOrderError {
     NotFound {
-        error_code: &'static str,
+        error_code: Option<&'static str>,
         message: String,
     },
     Forbidden {
@@ -71,7 +71,7 @@ impl From<rusqlite::Error> for DeliveryOrderError {
 
 fn not_found() -> DeliveryOrderError {
     DeliveryOrderError::NotFound {
-        error_code: "DELIVERY_ORDER_NOT_FOUND",
+        error_code: Some("DELIVERY_ORDER_NOT_FOUND"),
         message: "Delivery order is not available in this site".to_string(),
     }
 }
@@ -200,6 +200,12 @@ fn ensure_active_site(
     tenant_id: &str,
     site_id: &str,
 ) -> Result<(), DeliveryOrderError> {
+    if !ensure_tenant_site(conn, tenant_id, site_id)? {
+        return Err(DeliveryOrderError::NotFound {
+            error_code: None,
+            message: "Site not found".to_string(),
+        });
+    }
     if !is_active_tenant_site(conn, tenant_id, site_id)? {
         return Err(not_found());
     }
@@ -409,8 +415,8 @@ fn assert_external_sale_can_proceed(
         && st != "accepted"
     {
         return Err(DeliveryOrderError::Conflict {
-            error_code: "EXTERNAL_ORDER_CONFLICT",
-            message: "External order cannot proceed in its current state".to_string(),
+            error_code: "EXTERNAL_ORDER_STATE_INVALID",
+            message: "External order changed or conflicts with recorded evidence".to_string(),
         });
     }
     Ok(())
@@ -894,18 +900,21 @@ pub fn advance_delivery_tx(
         });
     }
 
-    let scrub_recipient = delivery_transitions(args.to_status).is_empty()
-        && before.customer_id.as_deref().is_some_and(|cid| {
-            tx.query_row(
-                "SELECT privacy_status FROM customers WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
-                params![cid, args.tenant_id],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .ok()
-            .flatten()
-            .as_deref()
-                == Some("anonymized")
-        });
+    let scrub_recipient = if delivery_transitions(args.to_status).is_empty()
+        && let Some(cid) = before.customer_id.as_deref()
+    {
+        tx.query_row(
+            "SELECT privacy_status FROM customers WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![cid, args.tenant_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .as_deref()
+            == Some("anonymized")
+    } else {
+        false
+    };
 
     let now = now_iso_utc();
     let prep_at = if args.to_status == "preparing" {

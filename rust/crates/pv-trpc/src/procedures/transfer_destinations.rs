@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 const KINDS: &[&str] = &["bre_b", "nequi", "daviplata", "bank_account"];
 const ACCOUNT_TYPES: &[&str] = &["savings", "checking"];
@@ -96,6 +96,7 @@ struct SiteIdInput {
 #[serde(rename_all = "camelCase")]
 struct SetDestinationInput {
     site_id: String,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     id: Option<String>,
     kind: String,
     label: Option<String>,

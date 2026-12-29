@@ -4,7 +4,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use crate::{DbError, nanoid_21, now_iso_utc};
+use crate::{DbError, nanoid_21};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,11 +87,10 @@ pub fn mark_whats_new_seen(
     }
 
     let id = nanoid_21();
-    let now = now_iso_utc();
     conn.execute(
         "INSERT OR IGNORE INTO whats_new_acks (id, entry_id, user_id, acknowledged_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![id, entry_id, user_id, now],
+         VALUES (?1, ?2, ?3, datetime('now'))",
+        params![id, entry_id, user_id],
     )?;
     Ok(())
 }
@@ -104,11 +103,10 @@ pub fn publish_whats_new(
     body: &str,
 ) -> Result<String, DbError> {
     let id = nanoid_21();
-    let now = now_iso_utc();
     conn.execute(
         "INSERT INTO whats_new_entries (id, tenant_id, version, title, body, published_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-        params![id, tenant_id, version, title, body, now],
+         VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'), datetime('now'))",
+        params![id, tenant_id, version, title, body],
     )?;
     Ok(id)
 }

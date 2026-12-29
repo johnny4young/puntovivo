@@ -89,6 +89,8 @@ pub enum SalesDraftError {
     DiscardSiteMismatch,
     #[error("{message}")]
     KdsSnapshotInvalid { message: &'static str },
+    #[error("Fastify fallback required")]
+    FallbackRequired,
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -1849,6 +1851,9 @@ pub fn suspend_retail_sale_tx(
 ) -> Result<(), SalesDraftError> {
     let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !is_suspend_fast_path_eligible(&tx, tenant_id, sale_id, None)? {
+        return Err(SalesDraftError::FallbackRequired);
+    }
 
     let existing = tx
         .prepare_cached(

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn default_limit() -> i64 {
     MAX_ACTIVE_RESTAURANT_TABLES_PER_SITE
@@ -53,6 +53,10 @@ fn map_table_err(err: RestaurantTableError) -> TrpcError {
             }
             e
         }
+        RestaurantTableError::PreconditionFailed {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::PreconditionFailed, message).with_error_code(error_code),
         RestaurantTableError::Db(e) => TrpcError::from(e),
     }
 }
@@ -142,6 +146,7 @@ struct CreateTableInput {
 #[serde(rename_all = "camelCase")]
 struct UpdateTableInput {
     id: String,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     seat_count: Option<Option<i64>>,
@@ -149,6 +154,7 @@ struct UpdateTableInput {
     area: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     notes: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     is_active: Option<bool>,
 }
 

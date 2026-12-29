@@ -31,8 +31,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok,
+    CriticalCommandGate, JournalEffect, abort_critical_command_for_fallback,
+    begin_critical_command, finish_critical_command_err, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -113,6 +113,9 @@ fn map_sales_draft_err(err: SalesDraftError) -> TrpcError {
         .with_error_code("SALE_DISCARD_SITE_MISMATCH"),
         SalesDraftError::KdsSnapshotInvalid { message } => {
             TrpcError::new(TrpcCode::Conflict, message).with_error_code("KDS_SNAPSHOT_INVALID")
+        }
+        SalesDraftError::FallbackRequired => {
+            TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
         }
         SalesDraftError::Db(e) => TrpcError::from(e),
     }
@@ -824,6 +827,10 @@ pub async fn suspend(
             )
         });
         if let Err(err) = tx_res {
+            if matches!(err, SalesDraftError::FallbackRequired) {
+                abort_critical_command_for_fallback(&db, &tenant_id, "sales.suspend", &cmd);
+                return ProcedureOutcome::FallbackToFastify;
+            }
             let trpc_err = map_sales_draft_err(err);
             finish_critical_command_err(&db, &tenant_id, "sales.suspend", &cmd, &trpc_err);
             return ProcedureOutcome::Handled(Err(trpc_err));
@@ -861,11 +868,26 @@ fn map_draft_lifecycle_err(err: DraftLifecycleError) -> TrpcError {
         )
         .with_error_code("SALE_REVERSAL_PRODUCT_MISSING")
         .with_details(json!({ "productId": product_id, "operation": "discard" })),
+        DraftLifecycleError::VariantParentNotSellable => TrpcError::new(
+            TrpcCode::BadRequest,
+            "A variant matrix parent cannot hold stock",
+        )
+        .with_error_code("PRODUCT_VARIANT_PARENT_NOT_SELLABLE"),
         DraftLifecycleError::InventoryValueChanged => TrpcError::new(
             TrpcCode::Conflict,
             "Inventory valuation changed concurrently; retry the discard",
         )
         .with_error_code("INVENTORY_VALUE_CHANGED"),
+        DraftLifecycleError::DraftConflict {
+            operation,
+            actual_status,
+            message,
+        } => TrpcError::new(TrpcCode::Conflict, message)
+            .with_error_code("SALE_DRAFT_REQUIRED")
+            .with_details(json!({
+                "operation": operation,
+                "actualStatus": actual_status,
+            })),
         DraftLifecycleError::CompleteDraftSuspended { sale_id } => TrpcError::new(
             TrpcCode::BadRequest,
             "Resume the draft with sales.resume before completing it",
@@ -1156,11 +1178,7 @@ pub async fn discard_draft(
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(response_val)))
             }
             Err(DraftLifecycleError::FallbackRequired) => {
-                let fb_err = TrpcError::new(
-                    TrpcCode::Conflict,
-                    "Delegating to Fastify after concurrent state change",
-                );
-                finish_critical_command_err(&db, &tenant_id, "sales.discardDraft", &cmd, &fb_err);
+                abort_critical_command_for_fallback(&db, &tenant_id, "sales.discardDraft", &cmd);
                 ProcedureOutcome::FallbackToFastify
             }
             Err(err) => {
@@ -1251,7 +1269,7 @@ struct DraftCompleteBroadcast {
     site_id: String,
 }
 
-fn require_site_for_complete_draft(ctx: &RequestContext) -> Result<String, TrpcError> {
+pub(crate) fn require_site_for_complete_draft(ctx: &RequestContext) -> Result<String, TrpcError> {
     if ctx.site_selection_error == Some(SiteSelectionError::DevicePairedSiteMismatch) {
         return Err(TrpcError::new(
             TrpcCode::Forbidden,
@@ -1585,16 +1603,11 @@ pub async fn complete_draft(
                     )
                 }
                 Err(DraftLifecycleError::FallbackRequired) => {
-                    let fb_err = TrpcError::new(
-                        TrpcCode::Conflict,
-                        "Delegating to Fastify after concurrent setting change",
-                    );
-                    finish_critical_command_err(
+                    abort_critical_command_for_fallback(
                         &db,
                         &tenant_id,
                         "sales.completeDraft",
                         &cmd,
-                        &fb_err,
                     );
                     (ProcedureOutcome::FallbackToFastify, None)
                 }

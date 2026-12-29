@@ -58,8 +58,16 @@ pub enum DraftLifecycleError {
     Draft(#[from] SalesDraftError),
     #[error("Product {product_id} was not found while discarding the sale")]
     ReversalProductMissing { product_id: String },
+    #[error("A variant matrix parent cannot hold stock")]
+    VariantParentNotSellable,
     #[error("Inventory valuation changed concurrently; retry the discard")]
     InventoryValueChanged,
+    #[error("{message}")]
+    DraftConflict {
+        operation: &'static str,
+        actual_status: String,
+        message: &'static str,
+    },
     #[error("Resume the draft with sales.resume before completing it")]
     CompleteDraftSuspended { sale_id: String },
     #[error("Resume and claim this draft before completing it")]
@@ -392,6 +400,9 @@ pub fn discard_retail_draft_tx(
                 &now,
             )
             .map_err(|err| match err {
+                VoidSaleError::VariantParentNotSellable => {
+                    DraftLifecycleError::VariantParentNotSellable
+                }
                 VoidSaleError::InventoryValueChanged => DraftLifecycleError::InventoryValueChanged,
                 VoidSaleError::Db(e) => DraftLifecycleError::Db(e),
                 _ => DraftLifecycleError::FallbackRequired,
@@ -427,11 +438,11 @@ pub fn discard_retail_draft_tx(
         params![next_sync_version, now, input.sale_id, tenant_id],
     )?;
     if changed != 1 {
-        return Err(DraftLifecycleError::Draft(SalesDraftError::DraftRequired {
+        return Err(DraftLifecycleError::DraftConflict {
             operation: "discard",
             actual_status: "stale_snapshot".to_string(),
             message: "The draft changed while it was being discarded",
-        }));
+        });
     }
 
     let clean_reason: Option<&str> = input
@@ -671,18 +682,18 @@ pub fn is_complete_draft_fast_path_eligible(
         return Ok(false);
     }
 
-    let draft_header: Option<(Option<String>, Option<i64>)> = conn
+    let draft_header: Option<(Option<String>, Option<i64>, Option<f64>)> = conn
         .query_row(
-            "SELECT table_id, price_tier FROM sales WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            "SELECT table_id, price_tier, discount_amount FROM sales WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
             params![input.sale_id, tenant_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let Some((table_id, stored_tier)) = draft_header else {
+    let Some((table_id, stored_tier, discount_amount)) = draft_header else {
         // Missing sale -> stay on Rust path so SALE_NOT_FOUND returns natively.
         return Ok(true);
     };
-    if table_id.is_some() {
+    if table_id.is_some() || discount_amount.unwrap_or(0.0) != 0.0 {
         return Ok(false);
     }
 
@@ -709,7 +720,7 @@ pub fn is_complete_draft_fast_path_eligible(
         _ => 1,
     };
     let mut stmt = conn.prepare_cached(
-        "SELECT si.unit_price, si.restaurant_modifier_amount,
+        "SELECT si.unit_price, si.discount, si.restaurant_modifier_amount,
                 si.catalog_unit_price1, si.catalog_unit_price2, si.catalog_unit_price3,
                 uxp.price, uxp.price2, uxp.price3, uxp.is_base,
                 p.price, p.price2, p.price3
@@ -720,6 +731,7 @@ pub fn is_complete_draft_fast_path_eligible(
     )?;
     type PriceRow = (
         f64,
+        Option<f64>,
         Option<f64>,
         Option<f64>,
         Option<f64>,
@@ -747,12 +759,14 @@ pub fn is_complete_draft_fast_path_eligible(
                 r.get(9)?,
                 r.get(10)?,
                 r.get(11)?,
+                r.get(12)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
     for (
         unit_price,
+        line_discount,
         mod_amt,
         cat1,
         cat2,
@@ -766,7 +780,8 @@ pub fn is_complete_draft_fast_path_eligible(
         prod3,
     ) in rows
     {
-        if cat1.is_none() || cat2.is_none() || cat3.is_none() {
+        if line_discount.unwrap_or(0.0) != 0.0 || cat1.is_none() || cat2.is_none() || cat3.is_none()
+        {
             return Ok(false);
         }
         let modifier = round_money(mod_amt.unwrap_or(0.0));
@@ -1043,7 +1058,7 @@ pub fn complete_retail_draft_tx(
         .get("cashClose")
         .and_then(|c| c.get("cashRoundingStep"))
         .and_then(Value::as_i64)
-        .filter(|&s| s > 0);
+        .filter(|&s| crate::money::is_valid_cash_rounding_step(s));
     let payment_fee_rates: HashMap<String, f64> = settings
         .get("cashClose")
         .and_then(|c| c.get("paymentFeeRates"))
@@ -1116,11 +1131,15 @@ pub fn complete_retail_draft_tx(
             .iter()
             .filter(|(m, _, _)| m == "cash")
             .fold(0.0, |acc, (_, a, _)| round_money(acc + *a));
+        let split_change = match input.amount_received.map(round_money) {
+            Some(ar) if ar > total => round_money(ar - total),
+            _ => 0.0,
+        };
         (
             rows,
             dominant,
             "paid".to_string(),
-            0.0,
+            split_change,
             cash_sum,
             None,
             None,
@@ -1231,18 +1250,18 @@ pub fn complete_retail_draft_tx(
         })
         .optional()?;
     let Some(tx_draft) = tx_draft else {
-        return Err(DraftLifecycleError::Draft(SalesDraftError::DraftRequired {
+        return Err(DraftLifecycleError::DraftConflict {
             operation: "complete",
             actual_status: "missing".to_string(),
             message: "The draft changed while checkout was being completed",
-        }));
+        });
     };
     if tx_draft.status != "draft" || tx_draft.suspended_at.is_some() {
-        return Err(DraftLifecycleError::Draft(SalesDraftError::DraftRequired {
+        return Err(DraftLifecycleError::DraftConflict {
             operation: "complete",
             actual_status: tx_draft.status,
             message: "The draft changed while checkout was being completed",
-        }));
+        });
     }
     let tx_draft_site = resolve_draft_site_evidence(
         &tx,
@@ -1381,11 +1400,11 @@ pub fn complete_retail_draft_tx(
         ],
     )?;
     if completed_rows != 1 {
-        return Err(DraftLifecycleError::Draft(SalesDraftError::DraftRequired {
+        return Err(DraftLifecycleError::DraftConflict {
             operation: "complete",
             actual_status: "stale_snapshot".to_string(),
             message: "The draft changed while checkout was being completed",
-        }));
+        });
     }
 
     for item in &draft_items {
@@ -1397,11 +1416,11 @@ pub fn complete_retail_draft_tx(
             params![item.product_name, item.product_sku, item.id, input.sale_id],
         )?;
         if updated_item != 1 {
-            return Err(DraftLifecycleError::Draft(SalesDraftError::DraftRequired {
+            return Err(DraftLifecycleError::DraftConflict {
                 operation: "complete",
                 actual_status: "stale_snapshot".to_string(),
                 message: "The draft items changed while checkout was being completed",
-            }));
+            });
         }
     }
 

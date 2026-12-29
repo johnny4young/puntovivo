@@ -95,7 +95,9 @@ fn main() {
         .and_then(|s| s.parse().ok());
 
     let mut cfg = ServerConfig::from_env();
-    let explicit_port = std::env::var("PUNTOVIVO_RS_PORT").is_ok();
+    let explicit_port = std::env::var("PUNTOVIVO_RS_PORT")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty());
     // Prefer 127.0.0.1:8090 so the bundled web app stays same-origin with its
     // default API URL, falling back to an ephemeral loopback port if occupied.
     if !explicit_port {

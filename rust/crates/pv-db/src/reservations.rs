@@ -11,12 +11,12 @@ use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::modules::is_module_active_for_tenant;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
-use crate::{DbError, is_active_tenant_site, nanoid_21, now_iso_utc};
+use crate::{DbError, ensure_tenant_site, is_active_tenant_site, nanoid_21, now_iso_utc};
 
 #[derive(Debug)]
 pub enum ReservationError {
     NotFound {
-        error_code: &'static str,
+        error_code: Option<&'static str>,
         message: String,
     },
     Forbidden {
@@ -47,7 +47,7 @@ fn res_err(kind: &str) -> ReservationError {
     let msg = "Reservation is unavailable or has changed; refresh and review its state".to_string();
     match kind {
         "missing" => ReservationError::NotFound {
-            error_code: "RESERVATION_NOT_FOUND",
+            error_code: Some("RESERVATION_NOT_FOUND"),
             message: msg,
         },
         "conflict" => ReservationError::Conflict {
@@ -167,6 +167,12 @@ fn ensure_active_site(
     tenant_id: &str,
     site_id: &str,
 ) -> Result<(), ReservationError> {
+    if !ensure_tenant_site(conn, tenant_id, site_id)? {
+        return Err(ReservationError::NotFound {
+            error_code: None,
+            message: "Site not found".to_string(),
+        });
+    }
     if !is_active_tenant_site(conn, tenant_id, site_id)? {
         return Err(res_err("missing"));
     }

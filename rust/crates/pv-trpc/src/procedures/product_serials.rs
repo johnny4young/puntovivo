@@ -89,10 +89,14 @@ fn map_serial_err(err: ProductSerialError) -> TrpcError {
         ProductSerialError::NotFound {
             error_code,
             message,
+            details,
         } => {
             let mut e = TrpcError::new(TrpcCode::NotFound, message);
             if let Some(code) = error_code {
                 e = e.with_error_code(code);
+            }
+            if let Some(d) = details {
+                e = e.with_details(d);
             }
             e
         }

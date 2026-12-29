@@ -121,6 +121,7 @@ pub enum VoidSaleError {
     CashSessionRequired,
     CashSessionInsufficientBalance,
     ReversalProductMissing { product_id: String },
+    VariantParentNotSellable,
     InventoryValueChanged,
     ConcurrentModification,
     FallbackRequired,
@@ -405,6 +406,47 @@ pub(crate) fn credit_inventory_balance_and_valuation_in_tx(
     frozen_cogs_cents: Option<i64>,
     now: &str,
 ) -> Result<Option<(i64, i64)>, VoidSaleError> {
+    type ProductValRow = (
+        String,
+        f64,
+        f64,
+        i64,
+        i64,
+        Option<i64>,
+        Option<i64>,
+        Option<f64>,
+        i64,
+    );
+    let val_row: Option<ProductValRow> = tx
+        .query_row(
+            "SELECT COALESCE(catalog_type, 'standard'), initial_cost, cost,
+                    tracks_lots, tracks_serials,
+                    inventory_value_cents, cogs_value_cents, valuation_quantity,
+                    valuation_version
+             FROM products WHERE tenant_id = ?1 AND id = ?2 LIMIT 1",
+            params![tenant_id, product_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
+        )
+        .optional()?;
+    if let Some((ref catalog_type, ..)) = val_row
+        && catalog_type == "variant_parent"
+        && credit_qty.abs() > QUANTITY_EPSILON
+    {
+        return Err(VoidSaleError::VariantParentNotSellable);
+    }
+
     tx.execute(
         "INSERT OR IGNORE INTO inventory_balances (
             id, tenant_id, site_id, product_id, on_hand, reserved,
@@ -422,40 +464,13 @@ pub(crate) fn credit_inventory_balance_and_valuation_in_tx(
         )
         .optional()?
         .unwrap_or(0.0);
-    let next_on_hand = round_quantity_12(prev_on_hand + credit_qty);
+    let raw_next = prev_on_hand + credit_qty;
+    let next_on_hand = if raw_next.abs() <= QUANTITY_EPSILON {
+        0.0
+    } else {
+        round_quantity_12(raw_next)
+    };
     let effective_delta = round_quantity_12(next_on_hand - prev_on_hand);
-
-    type ProductValRow = (
-        f64,
-        f64,
-        i64,
-        i64,
-        Option<i64>,
-        Option<i64>,
-        Option<f64>,
-        i64,
-    );
-    let val_row: Option<ProductValRow> = tx
-        .query_row(
-            "SELECT initial_cost, cost, tracks_lots, tracks_serials,
-                    inventory_value_cents, cogs_value_cents, valuation_quantity,
-                    valuation_version
-             FROM products WHERE tenant_id = ?1 AND id = ?2 LIMIT 1",
-            params![tenant_id, product_id],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            },
-        )
-        .optional()?;
 
     let pre_total_stock: f64 = round_quantity_12(
         tx.query_row(
@@ -476,6 +491,7 @@ pub(crate) fn credit_inventory_balance_and_valuation_in_tx(
     )?;
 
     let Some((
+        _catalog_type,
         initial_cost,
         cost,
         tracks_lots,
@@ -510,12 +526,20 @@ pub(crate) fn credit_inventory_balance_and_valuation_in_tx(
         Some(c) => c,
         None => (round_money(pre_total_stock * cost) * 100.0).round() as i64,
     };
-    let inv_credit_cents = frozen_inv_cents
-        .unwrap_or_else(|| (round_money(effective_delta * initial_cost) * 100.0).round() as i64);
-    let cogs_credit_cents = frozen_cogs_cents
-        .unwrap_or_else(|| (round_money(effective_delta * cost) * 100.0).round() as i64);
+    let (inv_credit_cents, cogs_credit_cents) = match (frozen_inv_cents, frozen_cogs_cents) {
+        (Some(ic), Some(cc)) => (ic, cc),
+        _ => (
+            (round_money(effective_delta * initial_cost) * 100.0).round() as i64,
+            (round_money(effective_delta * cost) * 100.0).round() as i64,
+        ),
+    };
 
-    let new_qty = round_quantity_12(pre_total_stock + effective_delta);
+    let raw_new_qty = pre_total_stock + effective_delta;
+    let new_qty = if raw_new_qty.abs() <= QUANTITY_EPSILON {
+        0.0
+    } else {
+        round_quantity_12(raw_new_qty)
+    };
     let post_total_stock: f64 = round_quantity_12(
         tx.query_row(
             "SELECT COALESCE(total, 0) FROM product_stock_totals
@@ -532,6 +556,9 @@ pub(crate) fn credit_inventory_balance_and_valuation_in_tx(
 
     let new_inv_cents = before_inv_cents + inv_credit_cents;
     let new_cogs_cents = before_cogs_cents + cogs_credit_cents;
+    if new_qty == 0.0 && (new_inv_cents != 0 || new_cogs_cents != 0) {
+        return Err(VoidSaleError::InventoryValueChanged);
+    }
     let updated = tx.execute(
         "UPDATE products
          SET inventory_value_cents = ?1,

@@ -15,6 +15,7 @@ use pv_db::cash_session_reports::{
 use pv_db::cash_sessions::{
     CashSessionDenomination, CloseCashSessionError, OpenCashSessionError, is_privileged_cash_role,
 };
+use pv_db::idempotency::update_operation_summary;
 use pv_db::locale::resolve_tenant_locale;
 use pv_db::manager_approvals::has_approval_push_subscriber;
 use pv_db::{ensure_tenant_site, now_epoch_ms, now_iso_utc};
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, begin_critical_command, finish_critical_command_err,
+    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
     finish_critical_command_ok, publishes_public_event,
 };
 use crate::error::{TrpcCode, TrpcError};
@@ -188,7 +189,7 @@ fn map_close_err(err: CloseCashSessionError, tenant_id: &str) -> TrpcError {
         }
         CloseCashSessionError::SessionAlreadyClosed { session_id } => {
             TrpcError::new(TrpcCode::Conflict, "This cash session is already closed")
-                .with_error_code("CASH_SESSION_ALREADY_CLOSED")
+                .with_error_code("CASH_SESSION_REQUIRED")
                 .with_details(json!({ "sessionId": session_id }))
         }
         CloseCashSessionError::CountInvalid { actual_count } => TrpcError::new(
@@ -897,8 +898,11 @@ pub async fn start_handoff(
 
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let Some(site_id) = site_id.filter(|s| !s.trim().is_empty()) else {
-            let err = TrpcError::new(TrpcCode::BadRequest, "An open cash session is required")
-                .with_error_code("CASH_SESSION_REQUIRED");
+            let err = TrpcError::new(
+                TrpcCode::BadRequest,
+                "An active site is required before closing a cash session",
+            )
+            .with_error_code("CASH_SESSION_SITE_REQUIRED");
             finish_critical_command_err(&db, &tenant_id, "cashSessions.startHandoff", &cmd, &err);
             return Err(err);
         };
@@ -924,16 +928,78 @@ pub async fn start_handoff(
             .map_err(|e| map_handoff_err(e, &tenant_id));
 
         match tx_res {
-            Ok(view) => {
-                let val = serde_json::to_value(&view)
+            Ok(outcome) => {
+                let val = serde_json::to_value(&outcome.handoff)
                     .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+                let close = outcome.close_outcome;
+                let summary = json!({
+                    "cashSessionId": close.record.id,
+                    "siteId": close.record.site_id,
+                    "expectedCashBalance": close.expected_balance_at_close,
+                    "countedCashBalance": close.actual_count,
+                    "overShortAmount": close.over_short,
+                    "openedAt": close.record.opened_at,
+                    "currencyCode": close.currency_code,
+                });
+                let _ = db.with_conn(|conn| {
+                    update_operation_summary(conn, &cmd.operation_event_id, &summary)
+                });
+
+                let mut effects = vec![
+                    JournalEffect {
+                        kind: "session_close",
+                        resource_type: "cash_sessions",
+                        resource_id: close.record.id.clone(),
+                        effect_data: Some(json!({
+                            "overShort": close.over_short,
+                            "expectedBalance": close.expected_balance_at_close,
+                            "actualCount": close.actual_count,
+                        })),
+                    },
+                    JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: close.audit_log_id,
+                        effect_data: Some(json!({ "action": "cash_session.close" })),
+                    },
+                    JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: outcome.handoff_audit_id,
+                        effect_data: Some(json!({ "action": "cash_session.handoff" })),
+                    },
+                ];
+                if close.pending.pending_fiscal_documents > 0 {
+                    effects.push(JournalEffect {
+                        kind: "pending_warning",
+                        resource_type: "cash_sessions",
+                        resource_id: close.record.id.clone(),
+                        effect_data: Some(json!({
+                            "category": "fiscal",
+                            "count": close.pending.pending_fiscal_documents,
+                            "samples": close.pending.fiscal_samples,
+                        })),
+                    });
+                }
+                if close.pending.pending_payment_sales > 0 {
+                    effects.push(JournalEffect {
+                        kind: "pending_warning",
+                        resource_type: "cash_sessions",
+                        resource_id: close.record.id.clone(),
+                        effect_data: Some(json!({
+                            "category": "payment",
+                            "count": close.pending.pending_payment_sales,
+                            "samples": close.pending.payment_samples,
+                        })),
+                    });
+                }
                 finish_critical_command_ok(
                     &db,
                     &tenant_id,
                     "cashSessions.startHandoff",
                     &cmd,
                     &val,
-                    &[],
+                    &effects,
                 );
                 Ok(ProcedureOutput::ok(val))
             }
@@ -1202,16 +1268,58 @@ pub async fn receive_handoff(
             .map_err(|e| map_handoff_err(e, &tenant_id));
 
         match tx_res {
-            Ok(out_val) => {
-                let val = serde_json::to_value(&out_val)
+            Ok(outcome) => {
+                let val = serde_json::to_value(&outcome.result)
                     .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+                let mut effects = vec![
+                    JournalEffect {
+                        kind: "session_open",
+                        resource_type: "cash_sessions",
+                        resource_id: outcome.result.session.record.id.clone(),
+                        effect_data: Some(json!({
+                            "siteId": site_id,
+                            "registerName": outcome.register_name,
+                            "openingFloat": outcome.opening_float,
+                            "employeeShiftId": outcome.employee_shift_id,
+                            "attendanceShiftStarted": outcome.result.session.attendance_shift_started,
+                        })),
+                    },
+                    JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: outcome.open_audit_log_id,
+                        effect_data: Some(json!({ "action": "cash_session.open" })),
+                    },
+                ];
+                if let Some(shift_audit) = outcome.employee_shift_audit_log_id {
+                    effects.push(JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: shift_audit,
+                        effect_data: Some(json!({ "action": "employee_shift.clock_in" })),
+                    });
+                }
+                for sup_id in outcome.superseded_audit_log_ids {
+                    effects.push(JournalEffect {
+                        kind: "audit_log",
+                        resource_type: "audit_logs",
+                        resource_id: sup_id,
+                        effect_data: Some(json!({ "action": "cash_session.handoff_superseded" })),
+                    });
+                }
+                effects.push(JournalEffect {
+                    kind: "audit_log",
+                    resource_type: "audit_logs",
+                    resource_id: outcome.receive_audit_log_id,
+                    effect_data: Some(json!({ "action": "cash_session.handoff_receive" })),
+                });
                 finish_critical_command_ok(
                     &db,
                     &tenant_id,
                     "cashSessions.receiveHandoff",
                     &cmd,
                     &val,
-                    &[],
+                    &effects,
                 );
                 Ok(ProcedureOutput::ok(val))
             }

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok,
+    CriticalCommandGate, JournalEffect, begin_critical_command_async, finish_critical_command_err,
+    finish_critical_command_err_async, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -29,7 +29,13 @@ fn map_err(err: DeliveryOrderError) -> TrpcError {
         DeliveryOrderError::NotFound {
             error_code,
             message,
-        } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            e
+        }
         DeliveryOrderError::Forbidden {
             error_code,
             message,
@@ -531,14 +537,16 @@ pub async fn create(
             Ok(pair) => pair,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
-    let cmd = match begin_critical_command(
+    let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
         &user,
         &tenant_id,
         "deliveryOrders.create",
         &raw_for_hash,
-    ) {
+    )
+    .await
+    {
         Ok(CriticalCommandGate::Cached(v)) => {
             return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
         }
@@ -554,19 +562,27 @@ pub async fn create(
                     TrpcCode::BadRequest,
                     format!("Invalid deliveryOrders.create input: {e}"),
                 );
-                finish_critical_command_err(
+                finish_critical_command_err_async(
                     &state.db,
                     &tenant_id,
                     "deliveryOrders.create",
-                    &cmd,
+                    cmd,
                     &err,
-                );
+                )
+                .await;
                 return ProcedureOutcome::Handled(Err(err));
             }
         },
         None => {
             let err = TrpcError::new(TrpcCode::BadRequest, "Input is required");
-            finish_critical_command_err(&state.db, &tenant_id, "deliveryOrders.create", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "deliveryOrders.create",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -629,7 +645,14 @@ pub async fn create(
     let (site_id, customer_id, cname, phone, addr, notes, courier, items) = match validated {
         Ok(v) => v,
         Err(err) => {
-            finish_critical_command_err(&state.db, &tenant_id, "deliveryOrders.create", &cmd, &err);
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "deliveryOrders.create",
+                cmd,
+                &err,
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -713,14 +736,16 @@ pub async fn create_from_sale(
             Ok(pair) => pair,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
-    let cmd = match begin_critical_command(
+    let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
         &user,
         &tenant_id,
         "deliveryOrders.createFromSale",
         &raw_for_hash,
-    ) {
+    )
+    .await
+    {
         Ok(CriticalCommandGate::Cached(v)) => {
             return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
         }
@@ -736,25 +761,27 @@ pub async fn create_from_sale(
                     TrpcCode::BadRequest,
                     format!("Invalid deliveryOrders.createFromSale input: {e}"),
                 );
-                finish_critical_command_err(
+                finish_critical_command_err_async(
                     &state.db,
                     &tenant_id,
                     "deliveryOrders.createFromSale",
-                    &cmd,
+                    cmd,
                     &err,
-                );
+                )
+                .await;
                 return ProcedureOutcome::Handled(Err(err));
             }
         },
         None => {
             let err = TrpcError::new(TrpcCode::BadRequest, "Input is required");
-            finish_critical_command_err(
+            finish_critical_command_err_async(
                 &state.db,
                 &tenant_id,
                 "deliveryOrders.createFromSale",
-                &cmd,
+                cmd,
                 &err,
-            );
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -774,13 +801,14 @@ pub async fn create_from_sale(
     let (site_id, sale_id, cname, phone, addr, notes, courier) = match validated {
         Ok(v) => v,
         Err(err) => {
-            finish_critical_command_err(
+            finish_critical_command_err_async(
                 &state.db,
                 &tenant_id,
                 "deliveryOrders.createFromSale",
-                &cmd,
+                cmd,
                 &err,
-            );
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -869,14 +897,16 @@ pub async fn advance(
             Ok(pair) => pair,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
-    let cmd = match begin_critical_command(
+    let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
         &user,
         &tenant_id,
         "deliveryOrders.advance",
         &raw_for_hash,
-    ) {
+    )
+    .await
+    {
         Ok(CriticalCommandGate::Cached(v)) => {
             return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
         }
@@ -892,25 +922,27 @@ pub async fn advance(
                     TrpcCode::BadRequest,
                     format!("Invalid deliveryOrders.advance input: {e}"),
                 );
-                finish_critical_command_err(
+                finish_critical_command_err_async(
                     &state.db,
                     &tenant_id,
                     "deliveryOrders.advance",
-                    &cmd,
+                    cmd,
                     &err,
-                );
+                )
+                .await;
                 return ProcedureOutcome::Handled(Err(err));
             }
         },
         None => {
             let err = TrpcError::new(TrpcCode::BadRequest, "Input is required");
-            finish_critical_command_err(
+            finish_critical_command_err_async(
                 &state.db,
                 &tenant_id,
                 "deliveryOrders.advance",
-                &cmd,
+                cmd,
                 &err,
-            );
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };
@@ -959,13 +991,14 @@ pub async fn advance(
     let (site_id, id, courier, reason) = match validated {
         Ok(v) => v,
         Err(err) => {
-            finish_critical_command_err(
+            finish_critical_command_err_async(
                 &state.db,
                 &tenant_id,
                 "deliveryOrders.advance",
-                &cmd,
+                cmd,
                 &err,
-            );
+            )
+            .await;
             return ProcedureOutcome::Handled(Err(err));
         }
     };

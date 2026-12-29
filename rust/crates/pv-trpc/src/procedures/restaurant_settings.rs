@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn ensure_dine_in_module(state: &AppState, tenant_id: &str) -> Result<(), TrpcError> {
     let active = state
@@ -30,6 +30,7 @@ fn ensure_dine_in_module(state: &AppState, tenant_id: &str) -> Result<(), TrpcEr
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UpdateRestaurantSettingsInput {
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     service_charge_rate: Option<f64>,
 }
 

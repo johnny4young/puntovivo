@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -31,6 +33,10 @@ pub enum RestaurantTableError {
         error_code: &'static str,
         message: String,
         details: Option<Value>,
+    },
+    PreconditionFailed {
+        error_code: &'static str,
+        message: String,
     },
     Db(DbError),
 }
@@ -286,7 +292,7 @@ fn summarize_pending_rounds(raw: Option<&str>, now_ms: i64) -> Option<PendingRou
     }
 }
 
-pub fn list_restaurant_tables(
+fn list_restaurant_tables_in_tx(
     conn: &Connection,
     tenant_id: &str,
     site_id: &str,
@@ -341,8 +347,31 @@ pub fn list_restaurant_tables(
     })
 }
 
+pub fn list_restaurant_tables(
+    conn: &mut Connection,
+    tenant_id: &str,
+    site_id: &str,
+    include_archived: bool,
+    search: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<RestaurantTableListResponse, RestaurantTableError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let out = list_restaurant_tables_in_tx(
+        &tx,
+        tenant_id,
+        site_id,
+        include_archived,
+        search,
+        limit,
+        offset,
+    )?;
+    tx.commit()?;
+    Ok(out)
+}
+
 pub fn list_restaurant_tables_with_draft_status(
-    conn: &Connection,
+    conn: &mut Connection,
     tenant_id: &str,
     site_id: &str,
     include_archived: bool,
@@ -350,7 +379,9 @@ pub fn list_restaurant_tables_with_draft_status(
     limit: i64,
     offset: i64,
 ) -> Result<RestaurantTableWithDraftStatusResponse, RestaurantTableError> {
-    let base = list_restaurant_tables(
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let conn: &Connection = &tx;
+    let base = list_restaurant_tables_in_tx(
         conn,
         tenant_id,
         site_id,
@@ -565,7 +596,7 @@ fn list_takeaway_orders(
 
 #[allow(clippy::too_many_arguments)]
 pub fn list_restaurant_table_summary(
-    conn: &Connection,
+    conn: &mut Connection,
     tenant_id: &str,
     site_id: &str,
     actor_role: &str,
@@ -574,15 +605,26 @@ pub fn list_restaurant_table_summary(
     limit: i64,
     offset: i64,
 ) -> Result<RestaurantTableSummaryResponse, RestaurantTableError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let conn: &Connection = &tx;
     ensure_restaurant_site(conn, tenant_id, site_id)?;
     let now = Utc::now();
     let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
     let locale = resolve_tenant_locale(conn, tenant_id)?;
-    let tz = parse_supported_timezone(&locale.timezone).unwrap_or(chrono_tz::UTC);
+    let Some(tz) = parse_supported_timezone(&locale.timezone) else {
+        return Err(RestaurantTableError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            message: "Tenant business timezone is unsupported".to_string(),
+        });
+    };
     let business_date = now.with_timezone(&tz).date_naive();
-    let day_end_iso = resolve_utc_day_window(business_date, tz)
-        .map(|w| w.end_exclusive_iso)
-        .unwrap_or_else(|| now_iso.clone());
+    let Some(day_end_iso) = resolve_utc_day_window(business_date, tz).map(|w| w.end_exclusive_iso)
+    else {
+        return Err(RestaurantTableError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            message: "Tenant business timezone is unsupported".to_string(),
+        });
+    };
 
     let mut clauses = vec![
         "tenant_id = ?".to_string(),

@@ -17,9 +17,9 @@ use crate::cash_session_reports::{
     evaluate_cashier_closing_note_eligibility,
 };
 use crate::cash_sessions::{
-    CashSessionDenomination, CashSessionRecord, CloseCashSessionError, OpenCashSessionError,
-    close_cash_session_with_hook_tx, get_denomination_total, open_cash_session_with_hook_tx,
-    serialize_denominations_json,
+    CashSessionDenomination, CashSessionRecord, CloseCashSessionError, CloseCashSessionOutcome,
+    OpenCashSessionError, close_cash_session_with_hook_tx, get_denomination_total,
+    open_cash_session_with_hook_tx, serialize_denominations_json,
 };
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::locale::resolve_tenant_locale;
@@ -380,17 +380,24 @@ pub struct StartHandoffTxArgs<'a> {
     pub operation_id: Option<&'a str>,
 }
 
+pub struct StartHandoffOutcome {
+    pub handoff: CashHandoffView,
+    pub close_outcome: CloseCashSessionOutcome,
+    pub handoff_audit_id: String,
+}
+
 /// Closes the caller's open cash session and inserts the pending handoff row atomically.
 pub fn start_cash_handoff_tx(
     conn: &mut Connection,
     anchor_key: Option<&AuditAnchorKey>,
     args: StartHandoffTxArgs<'_>,
-) -> Result<CashHandoffView, CashHandoffError> {
+) -> Result<StartHandoffOutcome, CashHandoffError> {
     let handoff_id = nanoid_21();
     let denoms_json = serialize_denominations_json(args.denominations);
     let note = args.note.map(str::trim).filter(|s| !s.is_empty());
+    let mut handoff_audit_id = String::new();
 
-    close_cash_session_with_hook_tx(
+    let close_outcome = close_cash_session_with_hook_tx(
         conn,
         anchor_key,
         args.tenant_id,
@@ -428,7 +435,7 @@ pub fn start_cash_handoff_tx(
                     closed_at,
                 ],
             )?;
-            write_audit_log_in_tx(
+            handoff_audit_id = write_audit_log_in_tx(
                 tx,
                 anchor_key,
                 &WriteAuditLogArgs {
@@ -459,9 +466,16 @@ pub fn start_cash_handoff_tx(
         },
     )?;
 
-    load_handoff_view_by_id(conn, args.tenant_id, &handoff_id)?.ok_or(CashHandoffError::Internal {
-        error_code: "CASH_HANDOFF_NOT_FOUND",
-        message: "Failed to load the register handoff",
+    let handoff = load_handoff_view_by_id(conn, args.tenant_id, &handoff_id)?.ok_or(
+        CashHandoffError::Internal {
+            error_code: "CASH_HANDOFF_NOT_FOUND",
+            message: "Failed to load the register handoff",
+        },
+    )?;
+    Ok(StartHandoffOutcome {
+        handoff,
+        close_outcome,
+        handoff_audit_id,
     })
 }
 
@@ -592,15 +606,27 @@ pub struct ReceiveHandoffTxArgs<'a> {
     pub operation_id: Option<&'a str>,
 }
 
+pub struct ReceiveHandoffOutcome {
+    pub result: ReceiveHandoffResult,
+    pub register_name: String,
+    pub opening_float: f64,
+    pub employee_shift_id: String,
+    pub open_audit_log_id: String,
+    pub employee_shift_audit_log_id: Option<String>,
+    pub superseded_audit_log_ids: Vec<String>,
+    pub receive_audit_log_id: String,
+}
+
 /// Atomically opens the receiver's session, reassigns the outgoing cashier's parked retail
 /// drafts, and marks the handoff as received inside `open_cash_session_with_hook_tx`.
 pub fn receive_cash_handoff_tx(
     conn: &mut Connection,
     anchor_key: Option<&AuditAnchorKey>,
     args: ReceiveHandoffTxArgs<'_>,
-) -> Result<ReceiveHandoffResult, CashHandoffError> {
+) -> Result<ReceiveHandoffOutcome, CashHandoffError> {
     let kept = args.mode == "counted_drawer";
     let denoms_json = kept.then(|| serialize_denominations_json(args.denominations));
+    let mut receive_audit_log_id = String::new();
 
     let opened = open_cash_session_with_hook_tx(
         conn,
@@ -702,7 +728,7 @@ pub fn receive_cash_handoff_tx(
             )?;
 
             let moved_ids: Vec<&str> = moved.iter().map(|(id, _)| id.as_str()).collect();
-            write_audit_log_in_tx(
+            receive_audit_log_id = write_audit_log_in_tx(
                 tx,
                 anchor_key,
                 &WriteAuditLogArgs {
@@ -746,12 +772,21 @@ pub fn receive_cash_handoff_tx(
         },
     )?;
 
-    Ok(ReceiveHandoffResult {
-        handoff,
-        session: OpenedSessionView {
-            record: opened.record,
-            attendance_shift_started: opened.attendance_shift_started,
+    Ok(ReceiveHandoffOutcome {
+        result: ReceiveHandoffResult {
+            handoff,
+            session: OpenedSessionView {
+                record: opened.record,
+                attendance_shift_started: opened.attendance_shift_started,
+            },
         },
+        register_name: opened.register_name,
+        opening_float: opened.opening_float,
+        employee_shift_id: opened.employee_shift_id,
+        open_audit_log_id: opened.audit_log_id,
+        employee_shift_audit_log_id: opened.employee_shift_audit_log_id,
+        superseded_audit_log_ids: opened.superseded_audit_log_ids,
+        receive_audit_log_id,
     })
 }
 

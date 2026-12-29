@@ -64,6 +64,16 @@ fn required_nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, 
     Option::deserialize(d)
 }
 
+/// Mirrors Zod `.optional()` (non-nullable): omitted field deserializes as `None`
+/// via `#[serde(default)]`, while explicit JSON `null` fails deserialization.
+pub(crate) fn deserialize_non_null_option<'de, T, D>(d: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcedureKind {
     Query,
