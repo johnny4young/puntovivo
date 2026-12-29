@@ -1,7 +1,6 @@
 //! Loss-prevention procedures:
 //! `lossPrevention.{getSettings,evaluateCheckout,evaluateShiftAction,listAlerts,acknowledgeAlert,updateSettings}`.
 
-use pv_db::ensure_tenant_site;
 use pv_db::loss_prevention::{
     AlertPolicy, CheckoutItemInput, LossPreventionError, RolePolicies, RolePolicy,
     acknowledge_loss_prevention_alert_tx, evaluate_checkout_loss_prevention,
@@ -9,6 +8,7 @@ use pv_db::loss_prevention::{
     normalize_whatsapp_recipient, resolve_loss_prevention_settings,
     update_loss_prevention_settings_tx,
 };
+use pv_db::{ensure_tenant_site, js_string_len};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -46,6 +46,10 @@ fn map_lp_err(err: LossPreventionError) -> TrpcError {
             error_code,
             message,
         } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
+        LossPreventionError::PreconditionFailed {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::PreconditionFailed, message).with_error_code(error_code),
         LossPreventionError::Db(e) => TrpcError::from(e),
     }
 }
@@ -167,7 +171,7 @@ fn validate_role_policy(p: &RolePolicy) -> Result<(), TrpcError> {
 
 fn validate_alert_policy(alerts: &AlertPolicy) -> Result<(), TrpcError> {
     let trimmed = alerts.whatsapp_handoff.recipient_phone.trim();
-    if trimmed.chars().count() > 32 {
+    if js_string_len(trimmed) > 32 {
         return Err(TrpcError::new(
             TrpcCode::BadRequest,
             "WhatsApp recipient cannot exceed 32 characters",
@@ -313,6 +317,7 @@ pub async fn evaluate_checkout(
                 parsed.price_tier,
                 sale_id.as_deref(),
             )
+            .map_err(map_lp_err)
         })?;
         Ok(ProcedureOutput::ok(out))
     })

@@ -17,12 +17,11 @@ use crate::audit::{
 };
 use crate::companies::get_pricing_settings;
 use crate::inventory_write::round_quantity;
-use crate::locale::resolve_tenant_locale;
 use crate::loss_prevention::{
     CheckoutItemInput, checkout_discount_percent, resolve_loss_prevention_settings,
 };
 use crate::money::round_money;
-use crate::sales_create::split_line_tax;
+use crate::sales_create::{resolve_tenant_currency_code, split_line_tax};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_with_priority_in_tx};
 use crate::{DbError, epoch_ms_to_iso_utc, nanoid_21, now_epoch_ms, now_iso_utc};
 
@@ -1427,6 +1426,19 @@ pub struct RequestApprovalArgs<'a> {
     pub summary: ManagerApprovalSummary,
 }
 
+/// Only Fastify can deliver the approval push, so it handles the request when a phone would get one.
+pub fn has_approval_push_subscriber(
+    conn: &Connection,
+    tenant_id: &str,
+    requester_id: &str,
+) -> Result<bool, DbError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM push_subscriptions WHERE tenant_id = ?1 AND user_id <> ?2)",
+        params![tenant_id, requester_id],
+        |r| r.get(0),
+    )?)
+}
+
 /// Mirrors `managerApprovals.request`.
 /// Returns `(presented, created_new)` so the caller knows whether to emit SSE invalidation.
 pub fn request_manager_approval_tx(
@@ -1467,7 +1479,7 @@ pub fn request_manager_approval_tx(
                 });
             }
             let auth_currency = if ctx.mode == "fresh" {
-                resolve_tenant_locale(conn, args.tenant_id)?.currency
+                resolve_tenant_currency_code(conn, args.tenant_id)?
             } else {
                 let Some(ref sale_id) = ctx.sale_id else {
                     return Err(ManagerApprovalError::BadRequest {

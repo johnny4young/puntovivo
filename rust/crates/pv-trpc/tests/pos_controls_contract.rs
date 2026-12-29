@@ -470,3 +470,105 @@ async fn every_customer_catalog_operation_is_served_natively() {
         );
     }
 }
+
+/// Signed critical command from the seeded web device `d`.
+fn command(token: &str, path: &str, input: &Value, idx: u8) -> Request<Body> {
+    let mut request = signed(token, post_mutation(path, input));
+    let headers = request.headers_mut();
+    headers.insert("x-device-id", "d".parse().unwrap());
+    headers.insert("x-site-id", "s".parse().unwrap());
+    let envelope = json!({
+        "operationId": format!("00000000-0000-4000-8000-0000000000{idx:02}"),
+        "idempotencyKey": format!("11111111-1111-4000-8000-0000000000{idx:02}"),
+        "clientCreatedAt": "2026-01-01T00:00:00.000Z"
+    });
+    headers.insert(
+        "x-puntovivo-envelope",
+        envelope.to_string().parse().unwrap(),
+    );
+    request
+}
+
+async fn login_on_seeded_device(app: &Router) -> String {
+    let mut request = post_mutation(
+        "auth.login",
+        &json!({ "email": "u@t.co", "password": PASSWORD }),
+    );
+    request
+        .headers_mut()
+        .insert("x-device-id", "d".parse().unwrap());
+    let res = send(app, request).await;
+    res["result"]["data"]["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"))
+        .to_string()
+}
+
+#[tokio::test]
+async fn an_approval_request_goes_to_fastify_when_a_phone_expects_the_push() {
+    let input = json!({
+        "action": "cash_drawer_open",
+        "reason": "Cambio de billete",
+        "resourceType": "site",
+        "resourceId": "s",
+        "summary": { "label": "Caja" }
+    });
+    let subscribe = |user: &str| {
+        format!(
+            "INSERT INTO push_subscriptions (id, tenant_id, user_id, endpoint, sealed_keys,
+                                             language, session_version)
+             VALUES ('ps', 't', '{user}', 'https://push.example/1', 'x', 'es', 1);"
+        )
+    };
+    // The requester never receives its own push, so that request stays native.
+    for (sql, native) in [
+        (String::new(), true),
+        (subscribe("u"), true),
+        (subscribe("m"), false),
+    ] {
+        let shop = Shop::new(&sql);
+        let app = shop.router();
+        let token = login_on_seeded_device(&app).await;
+        let res = send(&app, command(&token, "managerApprovals.request", &input, 1)).await;
+        if native {
+            assert_eq!(res["result"]["data"]["status"], "pending", "{res}");
+        } else {
+            assert_eq!(
+                res["error"]["message"], "No procedure found on path \"managerApprovals.request\"",
+                "no upstream is configured here: {res}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pin_failure_that_cannot_be_recorded_is_an_internal_error() {
+    let shop = Shop::new(
+        "INSERT INTO manager_approval_requests (
+            id, tenant_id, site_id, requester_id, action, status, reason,
+            resource_type, resource_id, summary, decision_context,
+            required_approvals, approval_evidence, requested_at, expires_at
+         ) VALUES (
+            'req', 't', 's', 'u', 'cash_drawer_open', 'pending', 'change',
+            'site', 's', '{\"label\":\"Drawer\"}', NULL, 1, '[]',
+            '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z'
+         );
+         CREATE TRIGGER staff_pin_write_fails BEFORE INSERT ON login_attempts
+         WHEN NEW.kind LIKE 'staff_pin%'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    let app = shop.router();
+    let token = login_on_seeded_device(&app).await;
+    let input = json!({
+        "requestId": "req", "approverId": "m", "pin": "000001", "decision": "approved"
+    });
+    let res = send(
+        &app,
+        command(&token, "managerApprovals.decideWithPin", &input, 1),
+    )
+    .await;
+    assert_eq!(
+        res["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+        "{res}"
+    );
+}

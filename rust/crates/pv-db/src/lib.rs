@@ -76,6 +76,8 @@ pub enum DbError {
     Io(#[from] std::io::Error),
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("tenant settings are not valid JSON: {0}")]
+    InvalidTenantSettings(#[source] serde_json::Error),
     #[error("database pool poisoned")]
     PoolPoisoned,
     #[error("the authenticated user or device changed while the command was running")]
@@ -413,6 +415,11 @@ pub fn is_active_tenant_site(
             "SELECT 1 FROM sites WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 LIMIT 1",
         )?
         .exists(rusqlite::params![site_id, tenant_id])?)
+}
+
+/// Length as JavaScript counts it, which is what the Zod `.min()` and `.max()` limits use.
+pub fn js_string_len(value: &str) -> usize {
+    value.encode_utf16().count()
 }
 
 /// Generates a 21-character URL-safe ID matching Node's `nanoid()`.

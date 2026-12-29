@@ -226,14 +226,14 @@ pub fn report_register_incident_tx(
         None
     };
 
-    let (day_start, day_end) = business_day_window(conn, tenant_id)?;
-    let day_prefix = day_start.get(..10).unwrap_or(&day_start).to_string();
     let now_iso = now_iso_utc();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let matchable = input.kind != "no_barcode" || product.is_some() || note.is_some();
 
     if matchable {
+        let (day_start, day_end) = business_day_window(&tx, tenant_id)?;
+        let day_prefix = day_start.get(..10).unwrap_or(&day_start).to_string();
         let existing_id: Option<String> = match (product.as_ref(), input.kind.as_str()) {
             (Some((pid, _, _)), "no_barcode") => {
                 if let Some(ref n) = note {

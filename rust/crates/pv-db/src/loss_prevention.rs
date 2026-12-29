@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{Timelike, Utc};
-use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -202,6 +201,11 @@ pub struct LossPreventionAlertFeedDto {
 #[derive(Debug, Error)]
 pub enum LossPreventionError {
     #[error("{message}")]
+    PreconditionFailed {
+        error_code: &'static str,
+        message: String,
+    },
+    #[error("{message}")]
     BadRequest {
         error_code: &'static str,
         message: String,
@@ -226,15 +230,12 @@ pub fn is_valid_local_time(value: &str) -> bool {
     if bytes.len() != 5 || bytes[2] != b':' {
         return false;
     }
-    let hh = match value[0..2].parse::<u8>() {
-        Ok(n) => n,
-        Err(_) => return false,
+    let two_digits = |tens: u8, units: u8| {
+        (tens.is_ascii_digit() && units.is_ascii_digit())
+            .then(|| (tens - b'0') * 10 + (units - b'0'))
     };
-    let mm = match value[3..5].parse::<u8>() {
-        Ok(n) => n,
-        Err(_) => return false,
-    };
-    hh <= 23 && mm <= 59
+    two_digits(bytes[0], bytes[1]).is_some_and(|hour| hour <= 23)
+        && two_digits(bytes[3], bytes[4]).is_some_and(|minute| minute <= 59)
 }
 
 pub fn normalize_whatsapp_recipient(raw: &str) -> String {
@@ -671,10 +672,15 @@ pub fn evaluate_checkout_loss_prevention(
     discount_amount: f64,
     price_tier: u8,
     sale_id: Option<&str>,
-) -> Result<Value, DbError> {
+) -> Result<Value, LossPreventionError> {
     let settings = resolve_loss_prevention_settings(conn, tenant_id)?;
     let locale = resolve_tenant_locale(conn, tenant_id)?;
-    let tz = parse_supported_timezone(&locale.timezone).unwrap_or(Tz::America__Bogota);
+    let Some(tz) = parse_supported_timezone(&locale.timezone) else {
+        return Err(LossPreventionError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            message: format!("Unsupported tenant time zone: {}", locale.timezone),
+        });
+    };
     let now_local = Utc::now().with_timezone(&tz);
     let local_time = format!("{:02}:{:02}", now_local.hour(), now_local.minute());
 
@@ -1375,5 +1381,13 @@ mod tests {
         };
         assert_eq!(resolve_tier_unit_price(2, &non_base), 80.0);
         assert_eq!(resolve_tier_unit_price(3, &non_base), 70.0);
+    }
+
+    #[test]
+    fn local_time_needs_two_digits_on_each_side() {
+        assert!(is_valid_local_time("06:00") && is_valid_local_time("23:59"));
+        for value in ["+6:00", "06:+5", "24:00", "06:60", "6:000", "0a:00"] {
+            assert!(!is_valid_local_time(value), "{value}");
+        }
     }
 }

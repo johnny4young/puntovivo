@@ -85,10 +85,15 @@ pub(crate) fn read_tenant_settings_json(
         )
         .optional()?
         .flatten();
-    Ok(raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .unwrap_or_else(|| json!({})))
+    parse_tenant_settings(raw.as_deref())
+}
+
+/// Malformed settings are an error: a caller that writes them back would erase the rest.
+pub(crate) fn parse_tenant_settings(raw: Option<&str>) -> Result<Value, DbError> {
+    raw.map_or_else(
+        || Ok(json!({})),
+        |s| serde_json::from_str(s).map_err(DbError::InvalidTenantSettings),
+    )
 }
 
 /// Mirrors `isDianFlagOn` in `services/fiscal/orchestrator/helpers.ts`.

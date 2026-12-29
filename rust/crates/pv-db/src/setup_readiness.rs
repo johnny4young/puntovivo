@@ -18,7 +18,7 @@ use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::DbError;
-use crate::companies::is_dian_flag_on;
+use crate::companies::{is_dian_flag_on, parse_tenant_settings};
 use crate::locale::resolve_tenant_locale;
 use crate::modules::{VERTICAL_PRESET_IDS, resolve_modules_state};
 
@@ -150,14 +150,10 @@ fn read_tenant_settings_raw(
         )
         .optional()?;
     let raw_str = raw.flatten();
-    let map = raw_str
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let map = match parse_tenant_settings(raw_str.as_deref())? {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
     Ok((raw_str, map))
 }
 

@@ -2,6 +2,7 @@
 //! `receiptTemplates.{list,getById,create,update,delete,setDefault,duplicate,variableAvailability}`.
 //! (`receiptTemplates.renderPreview` stays on Fastify's ESC/POS + HTML renderer.)
 
+use pv_db::js_string_len;
 use pv_db::receipt_templates::{
     RECEIPT_TEMPLATE_KINDS, ReceiptTemplateError, create_receipt_template_tx,
     delete_receipt_template_tx, duplicate_receipt_template_tx, get_receipt_template_by_id,
@@ -60,7 +61,7 @@ fn map_rt_err(err: ReceiptTemplateError) -> TrpcError {
 
 fn validate_name(raw: &str) -> Result<String, TrpcError> {
     let trimmed = raw.trim();
-    let len = trimmed.chars().count();
+    let len = js_string_len(trimmed);
     if len == 0 {
         return Err(TrpcError::new(TrpcCode::BadRequest, "Name is required"));
     }

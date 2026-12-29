@@ -1,12 +1,12 @@
 //! Till register-incident procedures:
 //! `registerIncidents.{report,productStock,latestToday,listOpen,resolve}`.
 
-use pv_db::ensure_tenant_site;
 use pv_db::register_incidents::{
     REGISTER_INCIDENT_KINDS, REGISTER_INCIDENT_REASONS, RegisterIncidentError,
     ReportRegisterIncidentInput, get_latest_register_incident_today, get_product_site_stock,
     list_open_register_incidents, report_register_incident_tx, resolve_register_incident_tx,
 };
+use pv_db::{ensure_tenant_site, js_string_len};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -131,7 +131,7 @@ pub async fn report(
         )));
     }
     if let Some(ref pid) = parsed.product_id
-        && (pid.is_empty() || pid.chars().count() > 64)
+        && (pid.is_empty() || js_string_len(pid) > 64)
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -161,7 +161,7 @@ pub async fn report(
         )));
     }
     if let Some(ref note) = parsed.note
-        && note.chars().count() > 500
+        && js_string_len(note) > 500
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -227,7 +227,7 @@ pub async fn product_stock(
             )));
         }
     };
-    if parsed.product_id.is_empty() || parsed.product_id.chars().count() > 64 {
+    if parsed.product_id.is_empty() || js_string_len(&parsed.product_id) > 64 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid productId",
@@ -310,7 +310,7 @@ pub async fn list_open(
         },
     };
     if let Some(ref sid) = parsed.site_id
-        && (sid.is_empty() || sid.chars().count() > 64)
+        && (sid.is_empty() || js_string_len(sid) > 64)
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -379,11 +379,11 @@ pub async fn resolve(
             )));
         }
     };
-    if parsed.id.is_empty() || parsed.id.chars().count() > 64 {
+    if parsed.id.is_empty() || js_string_len(&parsed.id) > 64 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(TrpcCode::BadRequest, "Invalid id")));
     }
     if let Some(ref note) = parsed.note
-        && note.chars().count() > 500
+        && js_string_len(note) > 500
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,

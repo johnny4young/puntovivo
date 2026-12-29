@@ -11,6 +11,7 @@ use pv_db::geography::{
     get_department_by_id, list_cities, list_countries, list_departments, search_cities,
     search_countries, search_departments, update_city_tx, update_country_tx, update_department_tx,
 };
+use pv_db::js_string_len;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -67,7 +68,7 @@ fn map_geo_err(err: GeographyWriteError) -> TrpcError {
 
 fn validate_code_name(code: Option<&str>, name: Option<&str>) -> Result<(), TrpcError> {
     if let Some(c) = code
-        && (c.is_empty() || c.chars().count() > 50)
+        && (c.is_empty() || js_string_len(c) > 50)
     {
         return Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -75,7 +76,7 @@ fn validate_code_name(code: Option<&str>, name: Option<&str>) -> Result<(), Trpc
         ));
     }
     if let Some(n) = name
-        && (n.is_empty() || n.chars().count() > 255)
+        && (n.is_empty() || js_string_len(n) > 255)
     {
         return Err(TrpcError::new(
             TrpcCode::BadRequest,

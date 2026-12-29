@@ -8,6 +8,7 @@ use pv_db::customer_catalogs::{
     delete_customer_catalog_item_tx, get_customer_catalog_item_by_id, list_customer_catalog_items,
     search_customer_catalog_items, update_customer_catalog_item_tx,
 };
+use pv_db::js_string_len;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -285,13 +286,13 @@ async fn create(
             )));
         }
     };
-    if parsed.code.is_empty() || parsed.code.chars().count() > 50 {
+    if parsed.code.is_empty() || js_string_len(&parsed.code) > 50 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Code must be between 1 and 50 characters",
         )));
     }
-    if parsed.name.is_empty() || parsed.name.chars().count() > 255 {
+    if parsed.name.is_empty() || js_string_len(&parsed.name) > 255 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Name must be between 1 and 255 characters",
@@ -368,7 +369,7 @@ async fn update(
         )));
     }
     if let Some(ref c) = parsed.code
-        && (c.is_empty() || c.chars().count() > 50)
+        && (c.is_empty() || js_string_len(c) > 50)
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -376,7 +377,7 @@ async fn update(
         )));
     }
     if let Some(ref n) = parsed.name
-        && (n.is_empty() || n.chars().count() > 255)
+        && (n.is_empty() || js_string_len(n) > 255)
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,

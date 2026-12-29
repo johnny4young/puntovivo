@@ -1,5 +1,6 @@
 //! Loyalty procedures: `loyalty.{forCustomer,settings,updateSettings,adjust}`.
 
+use pv_db::js_string_len;
 use pv_db::loyalty::{
     LoyaltySettings, LoyaltySettingsPatch, LoyaltyWriteError, MAX_POINTS_PER_UNIT,
     adjust_loyalty_points_tx, get_loyalty_for_customer, is_valid_value_per_point,
@@ -285,7 +286,7 @@ pub async fn adjust(
         )));
     }
     let note = parsed.note.trim().to_string();
-    let note_chars = note.chars().count();
+    let note_chars = js_string_len(&note);
     if note_chars < 3 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,

@@ -5,11 +5,11 @@ use pv_db::auth::{check_staff_pin, register_staff_pin_failure, register_staff_pi
 use pv_db::manager_approvals::{
     CheckoutApprovalContext, CommitDecideArgs, MANAGER_APPROVAL_ACTIONS, ManagerApprovalError,
     ManagerApprovalSummary, RequestApprovalArgs, can_role_approve_action,
-    cancel_manager_approval_tx, commit_decide_with_pin_tx, list_available_approvers,
-    list_manager_approval_queue, list_own_manager_approvals, prepare_decide_with_pin,
-    request_manager_approval_tx,
+    cancel_manager_approval_tx, commit_decide_with_pin_tx, has_approval_push_subscriber,
+    list_available_approvers, list_manager_approval_queue, list_own_manager_approvals,
+    prepare_decide_with_pin, request_manager_approval_tx,
 };
-use pv_db::{ensure_tenant_site, now_epoch_ms, now_iso_utc};
+use pv_db::{ensure_tenant_site, js_string_len, now_epoch_ms, now_iso_utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -552,14 +552,14 @@ pub async fn request(
         )));
     }
     let reason = parsed.reason.trim().to_string();
-    if reason.chars().count() < 3 || reason.chars().count() > 500 {
+    if js_string_len(&reason) < 3 || js_string_len(&reason) > 500 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "A reason is required",
         )));
     }
     let resource_type = parsed.resource_type.trim().to_string();
-    if resource_type.is_empty() || resource_type.chars().count() > 64 {
+    if resource_type.is_empty() || js_string_len(&resource_type) > 64 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "resourceType must be 1..=64 characters",
@@ -568,7 +568,7 @@ pub async fn request(
     let resource_id = match parsed.resource_id {
         Some(id) => {
             let trimmed = id.trim().to_string();
-            if trimmed.is_empty() || trimmed.chars().count() > 255 {
+            if trimmed.is_empty() || js_string_len(&trimmed) > 255 {
                 return ProcedureOutcome::Handled(Err(TrpcError::new(
                     TrpcCode::BadRequest,
                     "resourceId must be 1..=255 characters",
@@ -581,7 +581,7 @@ pub async fn request(
 
     // Validate summary
     let summary_label = parsed.summary.label.trim().to_string();
-    if summary_label.is_empty() || summary_label.chars().count() > 160 {
+    if summary_label.is_empty() || js_string_len(&summary_label) > 160 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "A request label is required",
@@ -649,6 +649,15 @@ pub async fn request(
             TrpcCode::BadRequest,
             "Drawer approvals require a site resource ID",
         )));
+    }
+
+    let needs_push = state
+        .db
+        .with_conn(|conn| has_approval_push_subscriber(conn, &tenant_id, &user.id));
+    match needs_push {
+        Ok(true) => return ProcedureOutcome::FallbackToFastify,
+        Ok(false) => {}
+        Err(err) => return ProcedureOutcome::Handled(Err(TrpcError::from(err))),
     }
 
     let db = state.db.clone();
@@ -817,7 +826,7 @@ pub async fn decide_with_pin(
         )));
     }
     if let Some(ref r) = reason
-        && r.chars().count() > 500
+        && js_string_len(r) > 500
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -1040,7 +1049,7 @@ pub async fn decide_with_pin(
         if !eligible || !has_stored_pin || !pin_matches {
             // Persist the failed attempt before releasing `slot` so queued burst
             // requests observe the updated lockout count immediately.
-            let _ = db_p2.with_conn(|conn| {
+            let recorded = db_p2.with_conn(|conn| {
                 register_staff_pin_failure(
                     conn,
                     &tenant_p2,
@@ -1049,8 +1058,11 @@ pub async fn decide_with_pin(
                     now_epoch_ms(),
                 )
             });
-            let err = TrpcError::new(TrpcCode::Unauthorized, "Approver or PIN is invalid")
-                .with_error_code("MANAGER_APPROVAL_PIN_INVALID");
+            let err = match recorded {
+                Ok(()) => TrpcError::new(TrpcCode::Unauthorized, "Approver or PIN is invalid")
+                    .with_error_code("MANAGER_APPROVAL_PIN_INVALID"),
+                Err(e) => TrpcError::from(e),
+            };
             finish_critical_command_err(
                 &db_p2,
                 &tenant_p2,

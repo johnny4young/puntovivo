@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::companies::{is_dian_flag_on, read_tenant_settings_json};
-use crate::{DbError, nanoid_21, now_iso_utc};
+use crate::{DbError, js_string_len, nanoid_21, now_iso_utc};
 
 pub const RECEIPT_TEMPLATE_KINDS: &[&str] = &["sale", "quotation", "fiscal_dee"];
 pub const RECEIPT_PAPER_WIDTHS: &[&str] = &["58mm", "80mm", "letter", "a4"];
@@ -297,7 +297,7 @@ pub fn validate_template_string(template: &str, reject_scheme: bool) -> Result<(
             return Err("Unclosed '{{' substitution".to_string());
         };
         let inner = &after_open[..close_idx];
-        if inner.chars().count() > MAX_EXPRESSION_LENGTH {
+        if js_string_len(inner) > MAX_EXPRESSION_LENGTH {
             return Err(format!(
                 "Expression exceeds maximum length of {MAX_EXPRESSION_LENGTH} characters"
             ));
@@ -385,7 +385,7 @@ pub fn validate_receipt_layout(layout: &Value) -> Result<String, String> {
                 let Some(val) = b.get("value").and_then(Value::as_str) else {
                     return Err("text.value must be a string".to_string());
                 };
-                if val.chars().count() > 500 {
+                if js_string_len(val) > 500 {
                     return Err("Text block cannot exceed 500 characters".to_string());
                 }
                 validate_template_string(val, false)?;
@@ -458,7 +458,7 @@ pub fn validate_receipt_layout(layout: &Value) -> Result<String, String> {
                 let Some(src) = b.get("source").and_then(Value::as_str) else {
                     return Err("qr.source must be a string".to_string());
                 };
-                let len = src.chars().count();
+                let len = js_string_len(src);
                 if len == 0 || len > 200 {
                     return Err("qr.source must be between 1 and 200 characters".to_string());
                 }
@@ -484,7 +484,7 @@ pub fn validate_receipt_layout(layout: &Value) -> Result<String, String> {
                     let Some(s) = ch.as_str() else {
                         return Err("separator.char must be a string".to_string());
                     };
-                    let len = s.chars().count();
+                    let len = js_string_len(s);
                     if len == 0 || len > 4 {
                         return Err("separator.char must be between 1 and 4 characters".to_string());
                     }
@@ -494,7 +494,7 @@ pub fn validate_receipt_layout(layout: &Value) -> Result<String, String> {
                 let Some(src) = b.get("source").and_then(Value::as_str) else {
                     return Err("barcode128.source must be a string".to_string());
                 };
-                let len = src.chars().count();
+                let len = js_string_len(src);
                 if len == 0 || len > 200 {
                     return Err(
                         "barcode128.source must be between 1 and 200 characters".to_string()
@@ -532,7 +532,7 @@ pub fn validate_receipt_layout(layout: &Value) -> Result<String, String> {
                     let Some(k) = ro.get("key").and_then(Value::as_str) else {
                         return Err("metaTable row key must be a string".to_string());
                     };
-                    let klen = k.chars().count();
+                    let klen = js_string_len(k);
                     if klen == 0 || klen > 50 {
                         return Err(
                             "metaTable row key must be between 1 and 50 characters".to_string()
@@ -542,7 +542,7 @@ pub fn validate_receipt_layout(layout: &Value) -> Result<String, String> {
                     let Some(v) = ro.get("value").and_then(Value::as_str) else {
                         return Err("metaTable row value must be a string".to_string());
                     };
-                    if v.chars().count() > 200 {
+                    if js_string_len(v) > 200 {
                         return Err("metaTable row value cannot exceed 200 characters".to_string());
                     }
                     validate_template_string(v, false)?;
@@ -1090,5 +1090,21 @@ mod tests {
             "blocks": [{ "type": "text", "value": "Hi", "align": null }]
         });
         assert!(validate_receipt_layout(&null_align_layout).is_err());
+    }
+
+    #[test]
+    fn layout_text_limits_count_utf16_units_like_zod() {
+        let layout = |character: &str| {
+            json!({
+                "paperWidth": "80mm",
+                "blocks": [{ "type": "separator", "char": character }]
+            })
+        };
+        validate_receipt_layout(&layout("😀😀")).unwrap();
+        assert!(
+            validate_receipt_layout(&layout("😀😀😀"))
+                .unwrap_err()
+                .contains("separator.char")
+        );
     }
 }
