@@ -9,6 +9,7 @@ use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use axum::response::IntoResponse;
 use http_body_util::{BodyExt, LengthLimitError};
+use pv_db::customer_catalogs::CustomerCatalogKind;
 use serde_json::{Map, Value};
 
 use crate::AppState;
@@ -204,6 +205,93 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
         "promotions.activateExpirySuggestion",
         ProcedureKind::Mutation,
     ),
+    ("passwordPolicy.get", ProcedureKind::Query),
+    ("passwordPolicy.update", ProcedureKind::Mutation),
+    ("registerZones.set", ProcedureKind::Mutation),
+    ("loyalty.forCustomer", ProcedureKind::Query),
+    ("loyalty.settings", ProcedureKind::Query),
+    ("loyalty.updateSettings", ProcedureKind::Mutation),
+    ("loyalty.adjust", ProcedureKind::Mutation),
+    ("identificationTypes.list", ProcedureKind::Query),
+    ("identificationTypes.getById", ProcedureKind::Query),
+    ("identificationTypes.create", ProcedureKind::Mutation),
+    ("identificationTypes.update", ProcedureKind::Mutation),
+    ("identificationTypes.delete", ProcedureKind::Mutation),
+    ("identificationTypes.search", ProcedureKind::Query),
+    ("personTypes.list", ProcedureKind::Query),
+    ("personTypes.getById", ProcedureKind::Query),
+    ("personTypes.create", ProcedureKind::Mutation),
+    ("personTypes.update", ProcedureKind::Mutation),
+    ("personTypes.delete", ProcedureKind::Mutation),
+    ("personTypes.search", ProcedureKind::Query),
+    ("regimeTypes.list", ProcedureKind::Query),
+    ("regimeTypes.getById", ProcedureKind::Query),
+    ("regimeTypes.create", ProcedureKind::Mutation),
+    ("regimeTypes.update", ProcedureKind::Mutation),
+    ("regimeTypes.delete", ProcedureKind::Mutation),
+    ("regimeTypes.search", ProcedureKind::Query),
+    ("clientTypes.list", ProcedureKind::Query),
+    ("clientTypes.getById", ProcedureKind::Query),
+    ("clientTypes.create", ProcedureKind::Mutation),
+    ("clientTypes.update", ProcedureKind::Mutation),
+    ("clientTypes.delete", ProcedureKind::Mutation),
+    ("clientTypes.search", ProcedureKind::Query),
+    ("commercialActivities.list", ProcedureKind::Query),
+    ("commercialActivities.getById", ProcedureKind::Query),
+    ("commercialActivities.create", ProcedureKind::Mutation),
+    ("commercialActivities.update", ProcedureKind::Mutation),
+    ("commercialActivities.delete", ProcedureKind::Mutation),
+    ("commercialActivities.search", ProcedureKind::Query),
+    ("countries.list", ProcedureKind::Query),
+    ("countries.getById", ProcedureKind::Query),
+    ("countries.create", ProcedureKind::Mutation),
+    ("countries.update", ProcedureKind::Mutation),
+    ("countries.delete", ProcedureKind::Mutation),
+    ("countries.search", ProcedureKind::Query),
+    ("departments.list", ProcedureKind::Query),
+    ("departments.getById", ProcedureKind::Query),
+    ("departments.create", ProcedureKind::Mutation),
+    ("departments.update", ProcedureKind::Mutation),
+    ("departments.delete", ProcedureKind::Mutation),
+    ("departments.search", ProcedureKind::Query),
+    ("cities.list", ProcedureKind::Query),
+    ("cities.getById", ProcedureKind::Query),
+    ("cities.create", ProcedureKind::Mutation),
+    ("cities.update", ProcedureKind::Mutation),
+    ("cities.delete", ProcedureKind::Mutation),
+    ("cities.search", ProcedureKind::Query),
+    ("registerIncidents.report", ProcedureKind::Mutation),
+    ("registerIncidents.productStock", ProcedureKind::Query),
+    ("registerIncidents.latestToday", ProcedureKind::Query),
+    ("registerIncidents.listOpen", ProcedureKind::Query),
+    ("registerIncidents.resolve", ProcedureKind::Mutation),
+    ("lossPrevention.getSettings", ProcedureKind::Query),
+    ("lossPrevention.evaluateCheckout", ProcedureKind::Query),
+    ("lossPrevention.evaluateShiftAction", ProcedureKind::Query),
+    ("lossPrevention.listAlerts", ProcedureKind::Query),
+    ("lossPrevention.acknowledgeAlert", ProcedureKind::Mutation),
+    ("lossPrevention.updateSettings", ProcedureKind::Mutation),
+    ("receiptTemplates.list", ProcedureKind::Query),
+    ("receiptTemplates.getById", ProcedureKind::Query),
+    ("receiptTemplates.create", ProcedureKind::Mutation),
+    ("receiptTemplates.update", ProcedureKind::Mutation),
+    ("receiptTemplates.delete", ProcedureKind::Mutation),
+    ("receiptTemplates.setDefault", ProcedureKind::Mutation),
+    ("receiptTemplates.duplicate", ProcedureKind::Mutation),
+    (
+        "receiptTemplates.variableAvailability",
+        ProcedureKind::Query,
+    ),
+    ("setupReadiness.get", ProcedureKind::Query),
+    ("setupReadiness.vertical", ProcedureKind::Query),
+    ("setupReadiness.checkout", ProcedureKind::Query),
+    ("setupReadiness.firstSale", ProcedureKind::Query),
+    ("managerApprovals.availableApprovers", ProcedureKind::Query),
+    ("managerApprovals.mine", ProcedureKind::Query),
+    ("managerApprovals.queue", ProcedureKind::Query),
+    ("managerApprovals.request", ProcedureKind::Mutation),
+    ("managerApprovals.decideWithPin", ProcedureKind::Mutation),
+    ("managerApprovals.cancel", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -815,7 +903,109 @@ async fn dispatch_rust_procedure(
         "promotions.activateExpirySuggestion" => {
             procedures::promotions::activate_expiry_suggestion(state, ctx, input).await
         }
-        _ => ProcedureOutcome::FallbackToFastify,
+        "passwordPolicy.get" => procedures::password_policy::get(state, ctx).await,
+        "passwordPolicy.update" => procedures::password_policy::update(state, ctx, input).await,
+        "registerZones.set" => procedures::register_zones::set(state, ctx, input).await,
+        "loyalty.forCustomer" => procedures::loyalty::for_customer(state, ctx, input).await,
+        "loyalty.settings" => procedures::loyalty::settings(state, ctx).await,
+        "loyalty.updateSettings" => procedures::loyalty::update_settings(state, ctx, input).await,
+        "loyalty.adjust" => procedures::loyalty::adjust(state, ctx, input).await,
+        "countries.list" => procedures::geography::countries_list(state, ctx, input).await,
+        "countries.getById" => procedures::geography::countries_get_by_id(state, ctx, input).await,
+        "countries.create" => procedures::geography::countries_create(state, ctx, input).await,
+        "countries.update" => procedures::geography::countries_update(state, ctx, input).await,
+        "countries.delete" => procedures::geography::countries_delete(state, ctx, input).await,
+        "countries.search" => procedures::geography::countries_search(state, ctx, input).await,
+        "departments.list" => procedures::geography::departments_list(state, ctx, input).await,
+        "departments.getById" => {
+            procedures::geography::departments_get_by_id(state, ctx, input).await
+        }
+        "departments.create" => procedures::geography::departments_create(state, ctx, input).await,
+        "departments.update" => procedures::geography::departments_update(state, ctx, input).await,
+        "departments.delete" => procedures::geography::departments_delete(state, ctx, input).await,
+        "departments.search" => procedures::geography::departments_search(state, ctx, input).await,
+        "cities.list" => procedures::geography::cities_list(state, ctx, input).await,
+        "cities.getById" => procedures::geography::cities_get_by_id(state, ctx, input).await,
+        "cities.create" => procedures::geography::cities_create(state, ctx, input).await,
+        "cities.update" => procedures::geography::cities_update(state, ctx, input).await,
+        "cities.delete" => procedures::geography::cities_delete(state, ctx, input).await,
+        "cities.search" => procedures::geography::cities_search(state, ctx, input).await,
+        "registerIncidents.report" => {
+            procedures::register_incidents::report(state, ctx, input).await
+        }
+        "registerIncidents.productStock" => {
+            procedures::register_incidents::product_stock(state, ctx, input).await
+        }
+        "registerIncidents.latestToday" => {
+            procedures::register_incidents::latest_today(state, ctx).await
+        }
+        "registerIncidents.listOpen" => {
+            procedures::register_incidents::list_open(state, ctx, input).await
+        }
+        "registerIncidents.resolve" => {
+            procedures::register_incidents::resolve(state, ctx, input).await
+        }
+        "lossPrevention.getSettings" => procedures::loss_prevention::get_settings(state, ctx).await,
+        "lossPrevention.evaluateCheckout" => {
+            procedures::loss_prevention::evaluate_checkout(state, ctx, input).await
+        }
+        "lossPrevention.evaluateShiftAction" => {
+            procedures::loss_prevention::evaluate_shift_action(state, ctx, input).await
+        }
+        "lossPrevention.listAlerts" => {
+            procedures::loss_prevention::list_alerts(state, ctx, input).await
+        }
+        "lossPrevention.acknowledgeAlert" => {
+            procedures::loss_prevention::acknowledge_alert(state, ctx, input).await
+        }
+        "lossPrevention.updateSettings" => {
+            procedures::loss_prevention::update_settings(state, ctx, input).await
+        }
+        "receiptTemplates.list" => procedures::receipt_templates::list(state, ctx, input).await,
+        "receiptTemplates.getById" => {
+            procedures::receipt_templates::get_by_id(state, ctx, input).await
+        }
+        "receiptTemplates.create" => procedures::receipt_templates::create(state, ctx, input).await,
+        "receiptTemplates.update" => procedures::receipt_templates::update(state, ctx, input).await,
+        "receiptTemplates.delete" => procedures::receipt_templates::delete(state, ctx, input).await,
+        "receiptTemplates.setDefault" => {
+            procedures::receipt_templates::set_default(state, ctx, input).await
+        }
+        "receiptTemplates.duplicate" => {
+            procedures::receipt_templates::duplicate(state, ctx, input).await
+        }
+        "receiptTemplates.variableAvailability" => {
+            procedures::receipt_templates::variable_availability(state, ctx).await
+        }
+        "setupReadiness.get" => procedures::setup_readiness::get(state, ctx).await,
+        "setupReadiness.vertical" => procedures::setup_readiness::vertical(state, ctx).await,
+        "setupReadiness.checkout" => procedures::setup_readiness::checkout(state, ctx, input).await,
+        "setupReadiness.firstSale" => {
+            procedures::setup_readiness::first_sale(state, ctx, input).await
+        }
+        "managerApprovals.availableApprovers" => {
+            procedures::manager_approvals::available_approvers(state, ctx, input).await
+        }
+        "managerApprovals.mine" => procedures::manager_approvals::mine(state, ctx, input).await,
+        "managerApprovals.queue" => procedures::manager_approvals::queue(state, ctx, input).await,
+        "managerApprovals.request" => {
+            procedures::manager_approvals::request(state, ctx, input).await
+        }
+        "managerApprovals.decideWithPin" => {
+            procedures::manager_approvals::decide_with_pin(state, ctx, input).await
+        }
+        "managerApprovals.cancel" => procedures::manager_approvals::cancel(state, ctx, input).await,
+        _ => {
+            if let Some((router, operation)) = path.split_once('.')
+                && let Some(kind) = CustomerCatalogKind::from_router(router)
+            {
+                return procedures::customer_catalogs::dispatch(
+                    state, ctx, kind, operation, path, input,
+                )
+                .await;
+            }
+            ProcedureOutcome::FallbackToFastify
+        }
     }
 }
 

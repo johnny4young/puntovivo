@@ -12,7 +12,8 @@
  * 5-fail/username/15min caps survive a server restart. The in-memory Maps
  * from  remain as a **write-through cache** keyed on `${kind}:${key}`
  * reads consult the cache first and fall back to the DB, writes mutate
- * the DB first and then mirror the state into the cache.
+ * the DB first and then mirror the state into the cache. The staff PIN
+ * buckets always read the table, because the Rust backend writes them too.
  *
  * **NOT tenant-scoped**: one `login_attempts` row per (kind, key) across the
  * whole deployment. An attacker hammering multiple tenants from one IP must
@@ -182,7 +183,8 @@ function loadBucket(
 ): Bucket | undefined {
   const map = bucketMapFor(kind);
   const cached = map.get(key);
-  if (cached && cached.expiresAt > now) {
+  const isSharedWithRust = kind === 'staff_pin_actor' || kind === 'staff_pin_target';
+  if (cached && cached.expiresAt > now && !(isSharedWithRust && loginAttemptsTableExists(db))) {
     return cached;
   }
   if (cached) {
@@ -374,12 +376,14 @@ export function registerStaffPinFailure(
   identity: StaffPinRateLimitIdentity,
   now: number = Date.now()
 ): void {
-  incrementBucket(db, 'staff_pin_actor', staffPinKey(identity.tenantId, identity.actorUserId), now);
-  incrementBucket(
-    db,
-    'staff_pin_target',
-    staffPinKey(identity.tenantId, identity.targetUserId),
-    now
+  const { tenantId, actorUserId, targetUserId } = identity;
+  // Reserve the writer before reading so a concurrent Rust failure is not overwritten.
+  db.transaction(
+    () => {
+      incrementBucket(db, 'staff_pin_actor', staffPinKey(tenantId, actorUserId), now);
+      incrementBucket(db, 'staff_pin_target', staffPinKey(tenantId, targetUserId), now);
+    },
+    { behavior: 'immediate' }
   );
 }
 

@@ -34,7 +34,9 @@ const ARGON2_TIME_COST: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 4;
 
 const DUMMY_PLAINTEXT: &str = "puntovivo:timing-equalizer:dummy:do-not-use-as-password";
+const DUMMY_STAFF_PIN: &str = "000000";
 static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+static DUMMY_STAFF_PIN_HASH: OnceLock<String> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +130,24 @@ pub fn needs_rehash(stored_hash: &str) -> bool {
 pub fn dummy_password_hash_blocking() -> &'static str {
     DUMMY_HASH.get_or_init(|| {
         hash_password_blocking(DUMMY_PLAINTEXT).expect("dummy argon2 hash succeeds")
+    })
+}
+
+pub fn is_valid_staff_pin(pin: &str) -> bool {
+    pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Domain-separated plaintext hashed for a staff PIN.
+pub fn staff_pin_credential(pin: &str) -> String {
+    format!("puntovivo:staff-pin:v1:{pin}")
+}
+
+/// Returns the cached dummy Argon2id hash used to equalize staff PIN timing on
+/// ineligible or unenrolled approvers. Safe to call from `spawn_blocking`.
+pub fn dummy_staff_pin_hash_blocking() -> &'static str {
+    DUMMY_STAFF_PIN_HASH.get_or_init(|| {
+        hash_password_blocking(&staff_pin_credential(DUMMY_STAFF_PIN))
+            .expect("dummy staff pin hash succeeds")
     })
 }
 

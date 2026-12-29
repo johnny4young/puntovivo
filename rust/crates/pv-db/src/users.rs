@@ -6,16 +6,12 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::companies::read_tenant_settings_json;
+use crate::password_policy::PasswordPolicy;
 use crate::reference::PaginatedList;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
-pub const PASSWORD_MIN_LENGTH_FLOOR: usize = 4;
-pub const PASSWORD_MIN_LENGTH_CEILING: usize = 64;
 pub const PASSWORD_MAX_LENGTH: usize = 128;
-pub const PASSWORD_EXPIRATION_MIN_DAYS: i64 = 1;
-pub const PASSWORD_EXPIRATION_MAX_DAYS: i64 = 3650;
 
 #[derive(Debug)]
 pub enum UserAdminError {
@@ -43,87 +39,6 @@ impl From<rusqlite::Error> for UserAdminError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Db(DbError::Sqlite(value))
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PasswordPolicy {
-    pub min_length: usize,
-    pub require_uppercase: bool,
-    pub require_lowercase: bool,
-    pub require_number: bool,
-    pub require_special_char: bool,
-    pub expiration_days: Option<i64>,
-    pub require_change_after_admin_set: bool,
-}
-
-impl Default for PasswordPolicy {
-    fn default() -> Self {
-        Self {
-            min_length: 4,
-            require_uppercase: false,
-            require_lowercase: false,
-            require_number: false,
-            require_special_char: false,
-            expiration_days: None,
-            require_change_after_admin_set: false,
-        }
-    }
-}
-
-pub fn normalize_password_policy(raw: Option<&Value>) -> PasswordPolicy {
-    let Some(obj) = raw.and_then(Value::as_object) else {
-        return PasswordPolicy::default();
-    };
-    let def = PasswordPolicy::default();
-    let min_length = obj
-        .get("minLength")
-        .and_then(Value::as_i64)
-        .filter(|&v| {
-            v >= PASSWORD_MIN_LENGTH_FLOOR as i64 && v <= PASSWORD_MIN_LENGTH_CEILING as i64
-        })
-        .map(|v| v as usize)
-        .unwrap_or(def.min_length);
-    let expiration_days = match obj.get("expirationDays") {
-        Some(Value::Null) => None,
-        Some(v) => v
-            .as_i64()
-            .filter(|&d| (PASSWORD_EXPIRATION_MIN_DAYS..=PASSWORD_EXPIRATION_MAX_DAYS).contains(&d))
-            .or(def.expiration_days),
-        None => def.expiration_days,
-    };
-    PasswordPolicy {
-        min_length,
-        require_uppercase: obj
-            .get("requireUppercase")
-            .and_then(Value::as_bool)
-            .unwrap_or(def.require_uppercase),
-        require_lowercase: obj
-            .get("requireLowercase")
-            .and_then(Value::as_bool)
-            .unwrap_or(def.require_lowercase),
-        require_number: obj
-            .get("requireNumber")
-            .and_then(Value::as_bool)
-            .unwrap_or(def.require_number),
-        require_special_char: obj
-            .get("requireSpecialChar")
-            .and_then(Value::as_bool)
-            .unwrap_or(def.require_special_char),
-        expiration_days,
-        require_change_after_admin_set: obj
-            .get("requireChangeAfterAdminSet")
-            .and_then(Value::as_bool)
-            .unwrap_or(def.require_change_after_admin_set),
-    }
-}
-
-pub fn resolve_password_policy(
-    conn: &Connection,
-    tenant_id: &str,
-) -> Result<PasswordPolicy, DbError> {
-    let settings = read_tenant_settings_json(conn, tenant_id)?;
-    Ok(normalize_password_policy(settings.get("passwordPolicy")))
 }
 
 pub fn assert_password_meets_policy(

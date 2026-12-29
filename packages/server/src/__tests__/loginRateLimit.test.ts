@@ -273,6 +273,27 @@ describe('loginRateLimit ( / )', () => {
     expect(row?.count).toBe(STAFF_PIN_RATE_LIMIT_TARGET_MAX);
   });
 
+  it('counts staff PIN failures another process wrote to the shared table', () => {
+    const now = 1_000_000;
+    const identity = { tenantId: 'tenant-1', actorUserId: 'actor-1', targetUserId: 'target-1' };
+    registerStaffPinFailure(db, identity, now);
+
+    db.update(loginAttempts)
+      .set({ count: STAFF_PIN_RATE_LIMIT_ACTOR_MAX - 1 })
+      .where(eq(loginAttempts.kind, 'staff_pin_actor'))
+      .run();
+    checkStaffPin(db, identity, now);
+    registerStaffPinFailure(db, identity, now);
+
+    const actorRow = db
+      .select({ count: loginAttempts.count })
+      .from(loginAttempts)
+      .where(eq(loginAttempts.kind, 'staff_pin_actor'))
+      .get();
+    expect(actorRow?.count).toBe(STAFF_PIN_RATE_LIMIT_ACTOR_MAX);
+    expectTooManyRequests(() => checkStaffPin(db, identity, now));
+  });
+
   it('successful PIN clears only target failures, not the actor aggregate', () => {
     const identity = {
       tenantId: 'tenant-b',

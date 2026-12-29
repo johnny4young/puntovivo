@@ -9,17 +9,31 @@ use pv_db::customer_ledger::add_customer_ledger_adjustment_tx;
 use pv_db::customers::{CreateCustomerInput, create_customer_tx};
 use pv_db::idempotency::{canonicalize_json, complete_command_in_tx};
 use pv_db::inventory_write::round_quantity;
+use pv_db::loss_prevention::{LossPreventionError, evaluate_checkout_loss_prevention};
+use pv_db::loyalty::{LoyaltySettingsPatch, write_loyalty_settings_tx};
+use pv_db::manager_approvals::{
+    CheckoutApprovalContext, ManagerApprovalSummary, RequestApprovalArgs,
+    request_manager_approval_tx,
+};
+use pv_db::password_policy::{
+    PasswordPolicyPatch, resolve_password_policy, update_password_policy_tx,
+};
 use pv_db::products::{ProductSearchInput, search_products};
 use pv_db::products_write::{
     CreateProductInput, ProductWriteError, UpdateProductInput, is_create_product_fast_path,
     update_product_fast_path_tx,
 };
+use pv_db::register_incidents::{
+    RegisterIncidentError, ReportRegisterIncidentInput, report_register_incident_tx,
+};
+use pv_db::sales::is_electronic_invoice_fast_unavailable;
 use pv_db::sales_create::{
     CreateSaleError, CreateSaleInput, CreateSaleOutcome, create_retail_sale_tx,
     is_retail_fast_path_eligible, is_retail_fast_path_input,
 };
 use pv_db::sales_read::resolve_sale_result_ref;
 use pv_db::sales_void::{VoidSaleInput, is_void_fast_path_eligible};
+use pv_db::setup_readiness::build_setup_readiness;
 use rusqlite::{Connection, types::FromSql};
 use serde_json::{Value, json};
 
@@ -444,4 +458,274 @@ fn the_next_lot_hint_uses_the_calendar_of_the_shop() {
         serde_json::to_value(&found[0]).unwrap()["nextLot"]["daysToExpiry"],
         json!(0)
     );
+}
+
+#[test]
+fn loyalty_adjust_rejects_i64_overflow_without_wrapping() {
+    let mut conn = seeded_shop();
+    conn.execute(
+        "INSERT INTO customers (id, tenant_id, name, created_at, updated_at)
+         VALUES ('c1', 't', 'Ana', '2026-01-01', '2026-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, tenant_id, customer_id, points, created_at, updated_at)
+         VALUES ('la1', 't', 'c1', -10, '2026-01-01', '2026-01-01')",
+        [],
+    )
+    .unwrap();
+    let err =
+        pv_db::loyalty::adjust_loyalty_points_tx(&mut conn, "t", "c1", "overflow", i64::MIN, "u")
+            .unwrap_err();
+    assert!(
+        matches!(err, pv_db::loyalty::LoyaltyWriteError::BadRequest { .. }),
+        "expected BadRequest on i64::MIN overflow, got {err:?}"
+    );
+}
+
+#[test]
+fn moving_city_into_department_with_same_name_returns_conflict() {
+    let mut conn = seeded_shop();
+    conn.execute_batch(
+        "INSERT INTO countries (id, tenant_id, code, name, is_active, created_at, updated_at)
+         VALUES ('co', 't', 'CO', 'Colombia', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO departments (id, tenant_id, country_id, code, name, is_active, created_at, updated_at)
+         VALUES ('d1', 't', 'co', '05', 'Antioquia', 1, '2026-01-01', '2026-01-01'),
+                ('d2', 't', 'co', '11', 'Bogota', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO cities (id, tenant_id, department_id, code, name, is_active, created_at, updated_at)
+         VALUES ('c1', 't', 'd1', '05001', 'Centro', 1, '2026-01-01', '2026-01-01'),
+                ('c2', 't', 'd2', '11001', 'Centro', 1, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    let err = pv_db::geography::update_city_tx(
+        &mut conn,
+        "t",
+        None,
+        &pv_db::geography::UpdateCityInput {
+            id: "c1".into(),
+            department_id: Some("d2".into()),
+            code: None,
+            name: None,
+            is_active: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, pv_db::geography::GeographyWriteError::Conflict(_)),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+#[test]
+fn setup_readiness_vertical_accepts_lowercase_and_rejects_padded_timezone() {
+    let conn = seeded_shop();
+    conn.execute(
+        r#"UPDATE tenants SET settings = '{"businessType":"pharmacy"}' WHERE id = 't'"#,
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', 'america/bogota')",
+        [],
+    )
+    .unwrap();
+    let lower = pv_db::setup_readiness::build_vertical_readiness(&conn, "t").unwrap();
+    assert!(
+        !lower.checks.iter().any(|c| c.id == "businessCalendar"),
+        "lowercase IANA timezone should be accepted: {:?}",
+        lower.checks
+    );
+
+    conn.execute(
+        "UPDATE tenant_locale_settings SET timezone_override = ' America/Bogota ' WHERE tenant_id = 't'",
+        [],
+    )
+    .unwrap();
+    let padded = pv_db::setup_readiness::build_vertical_readiness(&conn, "t").unwrap();
+    assert!(
+        padded.checks.iter().any(|c| c.id == "businessCalendar"),
+        "padded timezone should be rejected: {:?}",
+        padded.checks
+    );
+}
+
+#[test]
+fn register_incidents_latest_today_breaks_same_ms_ties_by_rowid_desc() {
+    let conn = seeded_shop();
+    let ts = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "INSERT INTO register_incidents (id, tenant_id, site_id, kind, note, status, reported_by, created_at)
+         VALUES ('ri-1', 't', 's', 'call_manager', 'first', 'open', 'u', ?1),
+                ('ri-2', 't', 's', 'call_manager', 'second', 'open', 'u', ?1)",
+        [ts],
+    )
+    .unwrap();
+    let latest = pv_db::register_incidents::get_latest_register_incident_today(&conn, "t", "s")
+        .unwrap()
+        .expect("latest incident");
+    assert_eq!(latest.id, "ri-2");
+}
+
+#[test]
+fn a_null_dian_flag_falls_through_to_the_camel_case_one() {
+    let conn = seeded_shop();
+    conn.execute(
+        r#"UPDATE tenants SET settings = '{"fiscal_dian_enabled":null,"fiscalDianEnabled":true}' WHERE id = 't'"#,
+        [],
+    )
+    .unwrap();
+    let avail = pv_db::receipt_templates::receipt_variable_availability(&conn, "t").unwrap();
+    assert_eq!(avail["fiscal"]["cufe"], json!(true));
+    assert!(!is_electronic_invoice_fast_unavailable(&conn, "t").unwrap());
+    assert!(
+        !runs_natively(&conn, json!({})),
+        "Fastify issues the invoice"
+    );
+}
+
+#[test]
+fn malformed_tenant_settings_are_never_overwritten() {
+    let mut conn = seeded_shop();
+    conn.execute("UPDATE tenants SET settings = '{\"fiscal\": {'", [])
+        .unwrap();
+    let policy = PasswordPolicyPatch {
+        min_length: Some(12),
+        ..Default::default()
+    };
+    let loyalty = LoyaltySettingsPatch {
+        enabled: Some(true),
+        ..Default::default()
+    };
+    assert!(update_password_policy_tx(&mut conn, None, "t", "u", &policy).is_err());
+    assert!(write_loyalty_settings_tx(&mut conn, "t", &loyalty).is_err());
+    assert_eq!(
+        read::<String>(&conn, "SELECT settings FROM tenants"),
+        "{\"fiscal\": {"
+    );
+    assert!(resolve_password_policy(&conn, "t").is_err());
+    assert!(build_setup_readiness(&conn, "t").is_err());
+}
+
+#[test]
+fn an_unsupported_time_zone_fails_only_the_checks_that_read_the_clock() {
+    let mut conn = seeded_shop();
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', 'Mars/Olympus')",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluate_checkout_loss_prevention(&conn, "t", "cashier", &[], 0.0, 1, None),
+        Err(LossPreventionError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            ..
+        })
+    ));
+
+    let mut incident = ReportRegisterIncidentInput {
+        kind: "no_barcode".to_string(),
+        product_id: None,
+        reason: None,
+        shelf_price: None,
+        note: None,
+    };
+    report_register_incident_tx(&mut conn, "t", "s", "u", &incident)
+        .expect("nothing to match, so the business day is not needed");
+    incident.note = Some("Caja azul".to_string());
+    assert!(report_register_incident_tx(&mut conn, "t", "s", "u", &incident).is_err());
+}
+
+#[test]
+fn a_fresh_checkout_approval_uses_the_currency_the_sale_will_use() {
+    let mut conn = seeded_shop();
+    conn.execute_batch(
+        "INSERT INTO currency_catalog (code, name_en, name_es, symbol, decimals, display_decimals)
+           VALUES ('USD', 'Dollar', 'Dólar', '$', 2, 2);
+         UPDATE tenants SET default_currency_code = 'USD';
+         INSERT INTO tenant_locale_settings (tenant_id, country_code) VALUES ('t', 'CO');",
+    )
+    .unwrap();
+    let context: CheckoutApprovalContext = serde_json::from_value(json!({
+        "mode": "fresh",
+        "saleId": null,
+        "customerId": null,
+        "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000, "discount": 100 }],
+        "paymentMethod": "cash",
+        "payments": [],
+        "amountReceived": null,
+        "discountAmount": 100,
+        "total": 900,
+        "creditAmount": 0,
+        "tipAmount": 0,
+        "serviceChargeAmount": 0,
+        "currencyCode": "COP"
+    }))
+    .unwrap();
+    let (request, _) = request_manager_approval_tx(
+        &mut conn,
+        None,
+        RequestApprovalArgs {
+            tenant_id: "t",
+            site_id: "s",
+            requester_id: "u",
+            requester_role: "cashier",
+            device_id: "d",
+            idempotency_key: None,
+            operation_id: None,
+            action: "sale_discount",
+            reason: "Cliente frecuente",
+            resource_type: "checkout",
+            resource_id: None,
+            checkout_context: Some(context),
+            summary: ManagerApprovalSummary {
+                label: "checkout".to_string(),
+                amount: None,
+                currency_code: None,
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(request.summary.currency_code.as_deref(), Some("USD"));
+}
+
+#[test]
+fn a_numeric_offset_time_zone_still_sells_but_has_no_business_day() {
+    let mut conn = seeded_shop();
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', '-05:00')",
+        [],
+    )
+    .unwrap();
+    let checkout = |conn: &Connection| {
+        evaluate_checkout_loss_prevention(conn, "t", "cashier", &[], 0.0, 1, None)
+    };
+    let evaluation = checkout(&conn).expect("Intl accepts the offset, so the sale goes on");
+    assert_eq!(evaluation["timeZone"], "-05:00");
+
+    let call = ReportRegisterIncidentInput {
+        kind: "call_manager".to_string(),
+        product_id: None,
+        reason: None,
+        shelf_price: None,
+        note: None,
+    };
+    assert!(matches!(
+        report_register_incident_tx(&mut conn, "t", "s", "u", &call),
+        Err(RegisterIncidentError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            ..
+        })
+    ));
+
+    conn.execute(
+        "UPDATE tenant_locale_settings SET timezone_override = 'CST'",
+        [],
+    )
+    .unwrap();
+    checkout(&conn).unwrap();
+    report_register_incident_tx(&mut conn, "t", "s", "u", &call).unwrap();
 }

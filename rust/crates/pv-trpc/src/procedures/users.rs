@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use pv_db::now_epoch_ms;
+use pv_db::password_policy::{PASSWORD_MIN_LENGTH_FLOOR, resolve_password_policy};
 use pv_db::users::{
-    CreateUserInput, ListUsersInput, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH_FLOOR,
-    UpdateUserInput, UserAdminError, assert_password_meets_policy, create_user_tx,
-    find_user_pin_target, list_users, reset_user_password_tx, resolve_password_policy,
-    set_user_staff_pin_tx, update_user_tx, user_email_exists, user_exists_in_tenant,
+    CreateUserInput, ListUsersInput, PASSWORD_MAX_LENGTH, UpdateUserInput, UserAdminError,
+    assert_password_meets_policy, create_user_tx, find_user_pin_target, list_users,
+    reset_user_password_tx, set_user_staff_pin_tx, update_user_tx, user_email_exists,
+    user_exists_in_tenant,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,10 +23,11 @@ use crate::envelope::{
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
-use crate::security::{format_clear_refresh_cookie, hash_password_blocking};
+use crate::security::{
+    format_clear_refresh_cookie, hash_password_blocking, is_valid_staff_pin, staff_pin_credential,
+};
 
 const USER_ROLES: &[&str] = &["admin", "manager", "cashier", "viewer"];
-const STAFF_PIN_DOMAIN: &str = "puntovivo:staff-pin:v1:";
 
 #[derive(Debug)]
 struct RateBucket {
@@ -145,10 +147,6 @@ fn validate_baseline_password(raw: &str, field: &str) -> Result<(), TrpcError> {
         );
     }
     Ok(())
-}
-
-fn is_valid_staff_pin(pin: &str) -> bool {
-    pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn map_user_err(err: UserAdminError) -> TrpcError {
@@ -732,7 +730,7 @@ pub async fn set_staff_pin(
         let pin_hash = match pin {
             None => None,
             Some(raw_pin) => {
-                let credential = format!("{STAFF_PIN_DOMAIN}{raw_pin}");
+                let credential = staff_pin_credential(&raw_pin);
                 let h = hash_password_blocking(&credential)
                     .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e))?;
                 Some(h)

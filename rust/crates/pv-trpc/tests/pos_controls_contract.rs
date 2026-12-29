@@ -1,0 +1,574 @@
+//! HTTP contract tests for POS configuration, controls, and supervisor approvals
+//! (`passwordPolicy`, `lossPrevention`, `registerIncidents`, `setupReadiness`, `managerApprovals`).
+
+#[path = "../../pv-db/tests/common/mod.rs"]
+mod common;
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::sync::OnceLock;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, Response, header};
+use common::seeded_shop;
+use http_body_util::BodyExt;
+use pv_trpc::{AppState, ServerConfig, build_router, edge, security};
+use rusqlite::{Connection, backup::Backup};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const PASSWORD: &str = "CashierPass1!";
+const LOCAL: &str = "127.0.0.1:5000";
+
+struct Shop {
+    _dir: TempDir,
+    config: ServerConfig,
+}
+
+impl Shop {
+    fn new(extra_sql: &str) -> Self {
+        static HASH: OnceLock<String> = OnceLock::new();
+        let hash = HASH.get_or_init(|| security::hash_password_blocking(PASSWORD).unwrap());
+        let conn = seeded_shop();
+        conn.execute("UPDATE users SET password_hash = ?1", [hash])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+             VALUES ('m', 't', 'm@t.co', 'M', ?1, 'admin')",
+            [hash],
+        )
+        .unwrap();
+        conn.execute_batch(extra_sql).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shop.db");
+        let mut file = Connection::open(&path).unwrap();
+        Backup::new(&conn, &mut file).unwrap().step(-1).unwrap();
+        let config = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            db_path: path.to_string_lossy().into_owned(),
+            encryption_key: None,
+            busy_timeout_ms: 5_000,
+            db_pool_size: 1,
+            db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
+            db_mmap_size_bytes: pv_db::DEFAULT_SQLITE_MMAP_BYTES,
+            jwt_secret: "test-jwt-secret-32-bytes-minimum!".to_string(),
+            authority_mode: "device_local".to_string(),
+            app_version: "test".to_string(),
+            upstream_fastify_url: None,
+            cors_origins: vec![],
+            force_secure_cookies: false,
+            disabled_procedures: HashSet::new(),
+            internal_publish_token: None,
+            audit_anchor_key: None,
+            static_web_dir: None,
+            global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
+        };
+        Self { _dir: dir, config }
+    }
+
+    fn router(&self) -> Router {
+        build_router(AppState::open(self.config.clone()).unwrap())
+    }
+}
+
+fn post_mutation(path: &str, input: &Value) -> Request<Body> {
+    Request::post(format!("/api/trpc/{path}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(input.to_string()))
+        .unwrap()
+}
+
+fn get_query(path: &str, input: Option<&Value>) -> Request<Body> {
+    let uri = match input {
+        Some(v) => {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize(v.to_string().as_bytes()).collect();
+            format!("/api/trpc/{path}?input={encoded}")
+        }
+        None => format!("/api/trpc/{path}"),
+    };
+    Request::get(uri)
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn json_body(response: Response<Body>) -> Value {
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&bytes)))
+}
+
+async fn send(app: &Router, request: Request<Body>) -> Value {
+    json_body(app.clone().oneshot(request).await.unwrap()).await
+}
+
+async fn login(app: &Router, email: &str) -> String {
+    let input = json!({ "email": email, "password": PASSWORD });
+    let res = send(app, post_mutation("auth.login", &input)).await;
+    res["result"]["data"]["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"))
+        .to_string()
+}
+
+fn signed(token: &str, mut request: Request<Body>) -> Request<Body> {
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request
+}
+
+#[tokio::test]
+async fn paired_terminal_cannot_evaluate_loss_prevention_on_foreign_site_sale() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs2', 't', 's2', 'm', 'R2', 500, 500, '[]');
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, total, currency_code, payment_method)
+         VALUES ('sale-s2', 't', 'cs2', 'V-S2-1', 'completed', 'm', 1000, 0, 1000, 'COP', 'cash');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-s1', 't', 'hub_client', 'Till 1', 'u', 'u', 1, 's', '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let mut login_req = post_mutation(
+        "auth.login",
+        &json!({ "email": "u@t.co", "password": PASSWORD }),
+    );
+    login_req
+        .headers_mut()
+        .insert("x-device-id", "dev-s1".parse().unwrap());
+    let login_res = send(&app, login_req).await;
+    let token = login_res["result"]["data"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    for (path, input) in [
+        (
+            "lossPrevention.evaluateCheckout",
+            json!({
+                "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000, "discount": 0 }],
+                "discountAmount": 0,
+                "saleId": "sale-s2"
+            }),
+        ),
+        (
+            "lossPrevention.evaluateShiftAction",
+            json!({ "action": "sale_void", "saleId": "sale-s2" }),
+        ),
+    ] {
+        let mut req = signed(&token, get_query(path, Some(&input)));
+        req.headers_mut()
+            .insert("x-device-id", "dev-s1".parse().unwrap());
+        req.headers_mut().insert("x-site-id", "s".parse().unwrap());
+        let res = send(&app, req).await;
+        assert_eq!(
+            res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+            "{path}: {res}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ensure_tenant_site_returns_not_found_and_roles_precede_input_validation() {
+    let shop = Shop::new(
+        "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+         SELECT 'v', 't', 'v@t.co', 'Viewer', password_hash, 'viewer' FROM users WHERE id = 'u';",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+    let viewer_token = login(&app, "v@t.co").await;
+
+    // Missing siteId returns NOT_FOUND (matching Fastify ensureTenantSite).
+    for (path, input) in [
+        (
+            "registerIncidents.listOpen",
+            json!({ "siteId": "missing-site" }),
+        ),
+        (
+            "lossPrevention.evaluateShiftAction",
+            json!({ "action": "cash_drawer_open", "siteId": "missing-site" }),
+        ),
+        (
+            "lossPrevention.listAlerts",
+            json!({ "siteId": "missing-site" }),
+        ),
+    ] {
+        let res = send(&app, signed(&admin_token, get_query(path, Some(&input)))).await;
+        assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{path}: {res}");
+    }
+
+    // Role guards run before input validation (unauthorized role + bad input -> FORBIDDEN).
+    for (token, path, input) in [
+        (
+            &cashier_token,
+            "managerApprovals.queue",
+            json!({ "limit": 999 }),
+        ),
+        (
+            &cashier_token,
+            "registerIncidents.listOpen",
+            json!({ "siteId": "" }),
+        ),
+        (
+            &cashier_token,
+            "lossPrevention.listAlerts",
+            json!({ "siteId": "" }),
+        ),
+        (
+            &viewer_token,
+            "lossPrevention.evaluateShiftAction",
+            json!({ "action": "bad" }),
+        ),
+        (
+            &viewer_token,
+            "setupReadiness.checkout",
+            json!({ "siteId": "" }),
+        ),
+        (
+            &viewer_token,
+            "setupReadiness.firstSale",
+            json!({ "siteId": "" }),
+        ),
+    ] {
+        let res = send(&app, signed(token, get_query(path, Some(&input)))).await;
+        assert_eq!(res["error"]["data"]["code"], "FORBIDDEN", "{path}: {res}");
+    }
+
+    // evaluateShiftAction checks sale existence before CASH_SESSION_SITE_REQUIRED.
+    let res = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "lossPrevention.evaluateShiftAction",
+                Some(&json!({ "action": "sale_void", "saleId": "no-such-sale" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(res["error"]["data"]["errorCode"], "SALE_NOT_FOUND", "{res}");
+}
+
+#[tokio::test]
+async fn password_policy_and_pin_input_strictness_and_register_incident_tz_fail_closed() {
+    let shop = Shop::new(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', 'Mars/Olympus');",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // Explicit null on non-nullable optional field must be rejected.
+    let bad_policy = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("passwordPolicy.update", &json!({ "minLength": null })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        bad_policy["error"]["data"]["code"], "BAD_REQUEST",
+        "{bad_policy}"
+    );
+
+    // Explicit null on expirationDays is allowed and clears expiration.
+    let ok_policy = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("passwordPolicy.update", &json!({ "expirationDays": null })),
+        ),
+    )
+    .await;
+    assert!(ok_policy["result"]["data"].is_object(), "{ok_policy}");
+
+    // Whitespace around 6-digit PIN must be rejected.
+    let bad_pin = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "managerApprovals.decideWithPin",
+                &json!({
+                    "requestId": "req-1",
+                    "approverId": "m",
+                    "pin": " 123456 ",
+                    "decision": "approved"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_pin["error"]["data"]["code"], "BAD_REQUEST", "{bad_pin}");
+
+    // Unsupported tenant timezone fails closed with PRECONDITION_FAILED.
+    let mut tz_req = signed(
+        &cashier_token,
+        get_query("registerIncidents.latestToday", None),
+    );
+    tz_req
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let tz_res = send(&app, tz_req).await;
+    assert_eq!(
+        tz_res["error"]["data"]["errorCode"], "TENANT_TIMEZONE_INVALID",
+        "{tz_res}"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_decide_with_pin_never_deadlocks_and_enforces_burst_rate_limit() {
+    static PIN_HASH: OnceLock<String> = OnceLock::new();
+    let pin_hash = PIN_HASH
+        .get_or_init(|| security::hash_password_blocking("puntovivo:staff-pin:v1:654321").unwrap());
+    let extra = format!(
+        "UPDATE users SET staff_pin_hash = '{pin_hash}' WHERE id = 'm';
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-pin', 't', 'web', 'Till Pin', 'u', 'u', 1, 's', '2026-01-01', '2026-01-01');
+         INSERT INTO manager_approval_requests (
+            id, tenant_id, site_id, requester_id, action, status, reason,
+            resource_type, resource_id, summary, decision_context,
+            required_approvals, approval_evidence, requested_at, expires_at,
+            created_at, updated_at
+         ) VALUES (
+            'req-burst', 't', 's', 'u', 'cash_drawer_open', 'pending', 'change',
+            'cash_drawer', 's', '{{\"label\":\"Drawer\"}}', NULL, 1, '[]',
+            '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z',
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );"
+    );
+    let shop = Shop::new(&extra);
+    let app = shop.router();
+    let mut login_req = post_mutation(
+        "auth.login",
+        &json!({ "email": "u@t.co", "password": PASSWORD }),
+    );
+    login_req
+        .headers_mut()
+        .insert("x-device-id", "dev-pin".parse().unwrap());
+    let token = send(&app, login_req).await["result"]["data"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Launch 12 concurrent wrong-PIN requests (exceeds MAX_ARGON2_JOBS=4 and
+    // staff_pin_target max=5) in a fresh process so cold-start dummy hashing
+    // and burst rate limiting are both exercised.
+    let attempts = (0..12).map(|idx| {
+        let app_c = app.clone();
+        let token_c = token.clone();
+        tokio::spawn(async move {
+            let mut req = signed(
+                &token_c,
+                post_mutation(
+                    "managerApprovals.decideWithPin",
+                    &json!({
+                        "requestId": "req-burst",
+                        "approverId": "m",
+                        "pin": format!("{:06}", idx),
+                        "decision": "approved"
+                    }),
+                ),
+            );
+            req.headers_mut()
+                .insert("x-device-id", "dev-pin".parse().unwrap());
+            req.headers_mut().insert("x-site-id", "s".parse().unwrap());
+            req.headers_mut().insert(
+                "x-puntovivo-envelope",
+                json!({
+                    "operationId": format!("00000000-0000-4000-8000-0000000000{:02}", idx),
+                    "idempotencyKey": format!("11111111-1111-4000-8000-0000000000{:02}", idx),
+                    "clientCreatedAt": "2026-01-01T00:00:00.000Z"
+                })
+                .to_string()
+                .parse()
+                .unwrap(),
+            );
+            send(&app_c, req).await
+        })
+    });
+
+    let mut invalid_count = 0usize;
+    let mut rate_limited_count = 0usize;
+    for res in futures_util::future::join_all(attempts).await {
+        let res = res.unwrap();
+        match res["error"]["data"]["errorCode"].as_str() {
+            Some("MANAGER_APPROVAL_PIN_INVALID") => invalid_count += 1,
+            Some("AUTH_RATE_LIMIT_EXCEEDED") => rate_limited_count += 1,
+            other => panic!("unexpected errorCode {other:?}: {res}"),
+        }
+    }
+    // The limit is 5, and up to 4 attempts verify concurrently.
+    assert!(
+        (5..=8).contains(&invalid_count),
+        "invalid={invalid_count}, limited={rate_limited_count}"
+    );
+    assert!(
+        rate_limited_count >= 4,
+        "burst should trigger rate limit once target hits 5: invalid={invalid_count}, limited={rate_limited_count}"
+    );
+}
+
+#[tokio::test]
+async fn every_customer_catalog_operation_is_served_natively() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let token = login(&app, "m@t.co").await;
+
+    for (router, label) in [
+        ("identificationTypes", "Identification Type"),
+        ("personTypes", "Person Type"),
+        ("regimeTypes", "Regime Type"),
+        ("clientTypes", "Client Type"),
+        ("commercialActivities", "Commercial Activity"),
+    ] {
+        let call = |operation: &str, input: Value| {
+            let path = format!("{router}.{operation}");
+            let request = if matches!(operation, "create" | "update" | "delete") {
+                post_mutation(&path, &input)
+            } else {
+                get_query(&path, Some(&input))
+            };
+            send(&app, signed(&token, request))
+        };
+
+        let created = call("create", json!({ "code": "ZZ9", "name": "Prueba" })).await;
+        let id = created["result"]["data"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{router}: {created}"))
+            .to_string();
+        let updated = call("update", json!({ "id": id, "name": "Editado" })).await;
+        assert_eq!(updated["result"]["data"]["name"], "Editado", "{updated}");
+        for operation in ["list", "search"] {
+            let found = call(operation, json!({ "search": "ZZ9", "q": "ZZ9" })).await;
+            assert_eq!(
+                found["result"]["data"]["items"][0]["id"],
+                json!(id),
+                "{found}"
+            );
+        }
+        let deleted = call("delete", json!({ "id": id })).await;
+        assert!(deleted["error"].is_null(), "{deleted}");
+        let missing = call("getById", json!({ "id": id })).await;
+        assert_eq!(
+            missing["error"]["message"],
+            format!("{label} not found"),
+            "{missing}"
+        );
+    }
+}
+
+/// Signed critical command from the seeded web device `d`.
+fn command(token: &str, path: &str, input: &Value, idx: u8) -> Request<Body> {
+    let mut request = signed(token, post_mutation(path, input));
+    let headers = request.headers_mut();
+    headers.insert("x-device-id", "d".parse().unwrap());
+    headers.insert("x-site-id", "s".parse().unwrap());
+    let envelope = json!({
+        "operationId": format!("00000000-0000-4000-8000-0000000000{idx:02}"),
+        "idempotencyKey": format!("11111111-1111-4000-8000-0000000000{idx:02}"),
+        "clientCreatedAt": "2026-01-01T00:00:00.000Z"
+    });
+    headers.insert(
+        "x-puntovivo-envelope",
+        envelope.to_string().parse().unwrap(),
+    );
+    request
+}
+
+async fn login_on_seeded_device(app: &Router) -> String {
+    let mut request = post_mutation(
+        "auth.login",
+        &json!({ "email": "u@t.co", "password": PASSWORD }),
+    );
+    request
+        .headers_mut()
+        .insert("x-device-id", "d".parse().unwrap());
+    let res = send(app, request).await;
+    res["result"]["data"]["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"))
+        .to_string()
+}
+
+#[tokio::test]
+async fn an_approval_request_goes_to_fastify_when_a_phone_expects_the_push() {
+    let input = json!({
+        "action": "cash_drawer_open",
+        "reason": "Cambio de billete",
+        "resourceType": "site",
+        "resourceId": "s",
+        "summary": { "label": "Caja" }
+    });
+    let subscribe = |user: &str| {
+        format!(
+            "INSERT INTO push_subscriptions (id, tenant_id, user_id, endpoint, sealed_keys,
+                                             language, session_version)
+             VALUES ('ps', 't', '{user}', 'https://push.example/1', 'x', 'es', 1);"
+        )
+    };
+    // The requester never receives its own push, so that request stays native.
+    for (sql, native) in [
+        (String::new(), true),
+        (subscribe("u"), true),
+        (subscribe("m"), false),
+    ] {
+        let shop = Shop::new(&sql);
+        let app = shop.router();
+        let token = login_on_seeded_device(&app).await;
+        let res = send(&app, command(&token, "managerApprovals.request", &input, 1)).await;
+        if native {
+            assert_eq!(res["result"]["data"]["status"], "pending", "{res}");
+        } else {
+            assert_eq!(
+                res["error"]["message"], "No procedure found on path \"managerApprovals.request\"",
+                "no upstream is configured here: {res}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pin_failure_that_cannot_be_recorded_is_an_internal_error() {
+    let shop = Shop::new(
+        "INSERT INTO manager_approval_requests (
+            id, tenant_id, site_id, requester_id, action, status, reason,
+            resource_type, resource_id, summary, decision_context,
+            required_approvals, approval_evidence, requested_at, expires_at
+         ) VALUES (
+            'req', 't', 's', 'u', 'cash_drawer_open', 'pending', 'change',
+            'site', 's', '{\"label\":\"Drawer\"}', NULL, 1, '[]',
+            '2026-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z'
+         );
+         CREATE TRIGGER staff_pin_write_fails BEFORE INSERT ON login_attempts
+         WHEN NEW.kind LIKE 'staff_pin%'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    let app = shop.router();
+    let token = login_on_seeded_device(&app).await;
+    let input = json!({
+        "requestId": "req", "approverId": "m", "pin": "000001", "decision": "approved"
+    });
+    let res = send(
+        &app,
+        command(&token, "managerApprovals.decideWithPin", &input, 1),
+    )
+    .await;
+    assert_eq!(
+        res["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+        "{res}"
+    );
+}
