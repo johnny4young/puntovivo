@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Timelike, Utc};
+use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -664,6 +664,40 @@ fn has_checkout_price_override(
     Ok(false)
 }
 
+/// Offsets `Intl` takes as a time zone: `±HH`, `±HHMM` or `±HH:MM`, with `-` or U+2212.
+fn parse_numeric_offset(raw: &str) -> Option<FixedOffset> {
+    let (sign, digits) = match raw.strip_prefix('+') {
+        Some(rest) => (1, rest),
+        None => (-1, raw.strip_prefix(['-', '\u{2212}'])?),
+    };
+    let two_digits = |text: &str| {
+        (text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i32>().ok())
+            .flatten()
+    };
+    let hours = two_digits(digits.get(..2)?)?;
+    let rest = &digits[2..];
+    let minutes = match rest {
+        "" => 0,
+        _ => two_digits(rest.strip_prefix(':').unwrap_or(rest))?,
+    };
+    (hours <= 23 && minutes <= 59)
+        .then(|| FixedOffset::east_opt(sign * (hours * 3600 + minutes * 60)))
+        .flatten()
+}
+
+/// Mirrors `localTimeAt` in `services/loss-prevention/checkout.ts`. Unlike business dates,
+/// it accepts a legacy numeric offset, so those tenants can still sell.
+fn local_time_at(now: DateTime<Utc>, time_zone: &str) -> Option<String> {
+    let local = match parse_numeric_offset(time_zone) {
+        Some(offset) => now.with_timezone(&offset).time(),
+        None => now
+            .with_timezone(&parse_supported_timezone(time_zone)?)
+            .time(),
+    };
+    Some(local.format("%H:%M").to_string())
+}
+
 pub fn evaluate_checkout_loss_prevention(
     conn: &Connection,
     tenant_id: &str,
@@ -675,14 +709,12 @@ pub fn evaluate_checkout_loss_prevention(
 ) -> Result<Value, LossPreventionError> {
     let settings = resolve_loss_prevention_settings(conn, tenant_id)?;
     let locale = resolve_tenant_locale(conn, tenant_id)?;
-    let Some(tz) = parse_supported_timezone(&locale.timezone) else {
+    let Some(local_time) = local_time_at(Utc::now(), &locale.timezone) else {
         return Err(LossPreventionError::PreconditionFailed {
             error_code: "TENANT_TIMEZONE_INVALID",
             message: format!("Unsupported tenant time zone: {}", locale.timezone),
         });
     };
-    let now_local = Utc::now().with_timezone(&tz);
-    let local_time = format!("{:02}:{:02}", now_local.hour(), now_local.minute());
 
     let policy = match role {
         "cashier" => Some(&settings.roles.cashier),
@@ -1388,6 +1420,42 @@ mod tests {
         assert!(is_valid_local_time("06:00") && is_valid_local_time("23:59"));
         for value in ["+6:00", "06:+5", "24:00", "06:60", "6:000", "0a:00"] {
             assert!(!is_valid_local_time(value), "{value}");
+        }
+    }
+    #[test]
+    fn local_time_accepts_the_zones_intl_accepts() {
+        let now = DateTime::from_timestamp(1_768_442_820, 0).unwrap();
+        for (zone, expected) in [
+            ("America/Bogota", "21:07"),
+            ("CST", "20:07"),
+            ("-05:00", "21:07"),
+            ("-05", "21:07"),
+            ("\u{2212}0500", "21:07"),
+            ("+0530", "07:37"),
+            ("+00", "02:07"),
+        ] {
+            assert_eq!(
+                local_time_at(now, zone).as_deref(),
+                Some(expected),
+                "{zone}"
+            );
+        }
+        for zone in [
+            "Mars/Olympus",
+            "",
+            "-",
+            "+5",
+            "05:00",
+            "-5:00",
+            "-05:",
+            "-05:0",
+            "+24:00",
+            "+05:60",
+            "+05:30:00",
+            "+é0",
+            " -05:00",
+        ] {
+            assert_eq!(local_time_at(now, zone), None, "{zone}");
         }
     }
 }

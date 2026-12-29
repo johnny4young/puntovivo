@@ -33,6 +33,45 @@ pub fn parse_supported_timezone(raw: &str) -> Option<Tz> {
     Tz::from_str(raw)
         .ok()
         .or_else(|| Tz::from_str_insensitive(raw).ok())
+        .or_else(|| icu_only_time_zone(raw))
+}
+
+/// Zone ids that `Intl` accepts and the IANA database lacks, resolved as ICU does.
+/// The `SystemV` ids with daylight saving are left out: no IANA zone keeps their old rules.
+fn icu_only_time_zone(raw: &str) -> Option<Tz> {
+    Some(match raw.to_ascii_uppercase().as_str() {
+        "ACT" => Tz::Australia__Darwin,
+        "AET" => Tz::Australia__Sydney,
+        "AGT" => Tz::America__Argentina__Buenos_Aires,
+        "ART" => Tz::Africa__Cairo,
+        "AST" => Tz::America__Anchorage,
+        "BET" => Tz::America__Sao_Paulo,
+        "BST" => Tz::Asia__Dhaka,
+        "CAT" => Tz::Africa__Maputo,
+        "CNT" => Tz::America__St_Johns,
+        "CST" => Tz::America__Chicago,
+        "CTT" => Tz::Asia__Shanghai,
+        "EAT" => Tz::Africa__Nairobi,
+        "ECT" => Tz::Europe__Paris,
+        "IET" => Tz::America__Indiana__Indianapolis,
+        "IST" => Tz::Asia__Kolkata,
+        "JST" => Tz::Asia__Tokyo,
+        "MIT" => Tz::Pacific__Apia,
+        "NET" => Tz::Asia__Yerevan,
+        "NST" => Tz::Pacific__Auckland,
+        "PLT" => Tz::Asia__Karachi,
+        "PNT" | "SYSTEMV/MST7" => Tz::America__Phoenix,
+        "PRT" | "SYSTEMV/AST4" => Tz::America__Puerto_Rico,
+        "PST" | "US/PACIFIC-NEW" => Tz::America__Los_Angeles,
+        "SST" => Tz::Pacific__Guadalcanal,
+        "VST" => Tz::Asia__Ho_Chi_Minh,
+        "CANADA/EAST-SASKATCHEWAN" | "SYSTEMV/CST6" => Tz::America__Regina,
+        "SYSTEMV/EST5" => Tz::Etc__GMTPlus5,
+        "SYSTEMV/HST10" => Tz::Pacific__Honolulu,
+        "SYSTEMV/PST8" => Tz::Etc__GMTPlus8,
+        "SYSTEMV/YST9" => Tz::Etc__GMTPlus9,
+        _ => return None,
+    })
 }
 
 /// Returns the UTC start instant of a local calendar day in `tz`, including DST
@@ -603,5 +642,11 @@ mod tests {
         assert!(parse_supported_timezone("Mars/Olympus").is_none());
         // Case-insensitive IANA lookup matches Intl
         assert!(parse_supported_timezone("america/bogota").is_some());
+        // ICU-only ids that Fastify also resolves
+        assert_eq!(parse_supported_timezone("cst"), Some(Tz::America__Chicago));
+        assert_eq!(
+            parse_supported_timezone("US/Pacific-New"),
+            Some(Tz::America__Los_Angeles)
+        );
     }
 }

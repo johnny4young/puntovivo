@@ -23,7 +23,9 @@ use pv_db::products_write::{
     CreateProductInput, ProductWriteError, UpdateProductInput, is_create_product_fast_path,
     update_product_fast_path_tx,
 };
-use pv_db::register_incidents::{ReportRegisterIncidentInput, report_register_incident_tx};
+use pv_db::register_incidents::{
+    RegisterIncidentError, ReportRegisterIncidentInput, report_register_incident_tx,
+};
 use pv_db::sales::is_electronic_invoice_fast_unavailable;
 use pv_db::sales_create::{
     CreateSaleError, CreateSaleInput, CreateSaleOutcome, create_retail_sale_tx,
@@ -687,4 +689,43 @@ fn a_fresh_checkout_approval_uses_the_currency_the_sale_will_use() {
     )
     .unwrap();
     assert_eq!(request.summary.currency_code.as_deref(), Some("USD"));
+}
+
+#[test]
+fn a_numeric_offset_time_zone_still_sells_but_has_no_business_day() {
+    let mut conn = seeded_shop();
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', '-05:00')",
+        [],
+    )
+    .unwrap();
+    let checkout = |conn: &Connection| {
+        evaluate_checkout_loss_prevention(conn, "t", "cashier", &[], 0.0, 1, None)
+    };
+    let evaluation = checkout(&conn).expect("Intl accepts the offset, so the sale goes on");
+    assert_eq!(evaluation["timeZone"], "-05:00");
+
+    let call = ReportRegisterIncidentInput {
+        kind: "call_manager".to_string(),
+        product_id: None,
+        reason: None,
+        shelf_price: None,
+        note: None,
+    };
+    assert!(matches!(
+        report_register_incident_tx(&mut conn, "t", "s", "u", &call),
+        Err(RegisterIncidentError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            ..
+        })
+    ));
+
+    conn.execute(
+        "UPDATE tenant_locale_settings SET timezone_override = 'CST'",
+        [],
+    )
+    .unwrap();
+    checkout(&conn).unwrap();
+    report_register_incident_tx(&mut conn, "t", "s", "u", &call).unwrap();
 }
