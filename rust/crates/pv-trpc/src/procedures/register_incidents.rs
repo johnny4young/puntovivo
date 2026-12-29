@@ -56,6 +56,10 @@ fn map_err(err: RegisterIncidentError) -> TrpcError {
     match err {
         RegisterIncidentError::NotFound(msg) => TrpcError::new(TrpcCode::NotFound, msg),
         RegisterIncidentError::BadRequest(msg) => TrpcError::new(TrpcCode::BadRequest, msg),
+        RegisterIncidentError::PreconditionFailed {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::PreconditionFailed, message).with_error_code(error_code),
         RegisterIncidentError::Db(e) => TrpcError::from(e),
     }
 }
@@ -264,8 +268,9 @@ pub async fn latest_today(state: &AppState, ctx: &RequestContext) -> ProcedureOu
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let out =
-            db.with_conn(|conn| get_latest_register_incident_today(conn, &tenant_id, &site_id))?;
+        let out = db
+            .with_conn(|conn| get_latest_register_incident_today(conn, &tenant_id, &site_id))
+            .map_err(map_err)?;
         Ok(ProcedureOutput::ok(serde_json::to_value(out).map_err(
             |e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()),
         )?))
@@ -286,6 +291,12 @@ pub async fn list_open(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) =
+        match require_manager_or_admin(state, ctx, "registerIncidents.listOpen", None) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
     let parsed: RawListOpenInput = match raw_input {
         None | Some(Value::Null) => RawListOpenInput { site_id: None },
         Some(v) => match serde_json::from_value(v) {
@@ -306,15 +317,11 @@ pub async fn list_open(
             "Invalid siteId",
         )));
     }
-    let (_, tenant_id) = match require_manager_or_admin(
-        state,
-        ctx,
-        "registerIncidents.listOpen",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let Some(ref sid) = parsed.site_id
+        && let Err(err) = require_tenant(&state.db, ctx, "registerIncidents.listOpen", Some(sid))
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -322,11 +329,7 @@ pub async fn list_open(
             if let Some(ref sid) = parsed.site_id
                 && !ensure_tenant_site(conn, &tenant_id, sid)?
             {
-                return Err(TrpcError::new(
-                    TrpcCode::Forbidden,
-                    "Site not found or does not belong to tenant",
-                )
-                .with_error_code("SITE_INVALID"));
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
             }
             Ok(list_open_register_incidents(
                 conn,

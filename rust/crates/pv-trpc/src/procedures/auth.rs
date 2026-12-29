@@ -31,20 +31,48 @@ const REFRESH_RATE_LIMIT_MAX: u32 = 30;
 const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
 const REFRESH_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
 
+/// Pure decision helper mirroring `isE2eBypassEnabled` in
+/// `trpc/middleware/procedureRateLimit.ts`.
+fn is_e2e_rate_limit_bypass_from(
+    e2e: Option<&str>,
+    runtime_env: Option<&str>,
+    node_env: Option<&str>,
+    has_playwright: bool,
+    ci: Option<&str>,
+) -> bool {
+    if e2e.map(str::trim) != Some("1") {
+        return false;
+    }
+    let norm_runtime = runtime_env.map(str::trim).filter(|s| !s.is_empty());
+    let norm_node = node_env.map(str::trim).filter(|s| !s.is_empty());
+    if norm_runtime.is_some_and(|v| v.eq_ignore_ascii_case("production"))
+        || norm_node.is_some_and(|v| v.eq_ignore_ascii_case("production"))
+    {
+        return false;
+    }
+    let effective = norm_runtime.or(norm_node);
+    effective
+        .is_some_and(|v| v.eq_ignore_ascii_case("development") || v.eq_ignore_ascii_case("test"))
+        || has_playwright
+        || ci
+            .map(str::trim)
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
 /// Mirrors `isE2eBypassEnabled` in `trpc/middleware/procedureRateLimit.ts`.
 fn is_e2e_rate_limit_bypass() -> bool {
-    if std::env::var("PUNTOVIVO_E2E").ok().as_deref() != Some("1") {
-        return false;
-    }
-    let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV")
-        .ok()
-        .or_else(|| std::env::var("NODE_ENV").ok());
-    if runtime_env.as_deref() == Some("production") {
-        return false;
-    }
-    matches!(runtime_env.as_deref(), Some("development") | Some("test"))
-        || std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_some()
-        || std::env::var("CI").ok().as_deref() == Some("true")
+    let e2e = std::env::var("PUNTOVIVO_E2E").ok();
+    let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV").ok();
+    let node_env = std::env::var("NODE_ENV").ok();
+    let has_playwright = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_some();
+    let ci = std::env::var("CI").ok();
+    is_e2e_rate_limit_bypass_from(
+        e2e.as_deref(),
+        runtime_env.as_deref(),
+        node_env.as_deref(),
+        has_playwright,
+        ci.as_deref(),
+    )
 }
 
 fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
@@ -674,5 +702,49 @@ pub async fn switchable_cashiers(state: &AppState, ctx: &RequestContext) -> Proc
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_e2e_rate_limit_bypass_from;
+
+    #[test]
+    fn e2e_rate_limit_bypass_never_triggers_in_production() {
+        assert!(!is_e2e_rate_limit_bypass_from(
+            Some("1"),
+            Some(""),
+            Some("production"),
+            false,
+            Some("true"),
+        ));
+        assert!(!is_e2e_rate_limit_bypass_from(
+            Some("1"),
+            Some("PRODUCTION"),
+            None,
+            true,
+            Some("true"),
+        ));
+        assert!(!is_e2e_rate_limit_bypass_from(
+            Some("1"),
+            Some("development"),
+            Some("production"),
+            true,
+            Some("true"),
+        ));
+        assert!(is_e2e_rate_limit_bypass_from(
+            Some("1"),
+            Some("development"),
+            Some("development"),
+            false,
+            None,
+        ));
+        assert!(!is_e2e_rate_limit_bypass_from(
+            None,
+            Some("development"),
+            None,
+            true,
+            Some("true"),
+        ));
     }
 }

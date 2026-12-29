@@ -295,14 +295,15 @@ pub fn validate_template_string(template: &str, reject_scheme: bool) -> Result<(
         let Some(close_idx) = after_open.find("}}") else {
             return Err("Unclosed '{{' substitution".to_string());
         };
-        let expr_raw = after_open[..close_idx].trim();
-        if expr_raw.is_empty() {
-            return Err("Empty '{{}}' substitution".to_string());
-        }
-        if expr_raw.chars().count() > MAX_EXPRESSION_LENGTH {
+        let inner = &after_open[..close_idx];
+        if inner.chars().count() > MAX_EXPRESSION_LENGTH {
             return Err(format!(
                 "Expression exceeds maximum length of {MAX_EXPRESSION_LENGTH} characters"
             ));
+        }
+        let expr_raw = inner.trim();
+        if expr_raw.is_empty() {
+            return Err("Empty '{{}}' substitution".to_string());
         }
         let tokens = tokenize_expr(expr_raw)?;
         let mut cursor = 0usize;
@@ -334,7 +335,6 @@ fn strip_substitutions(value: &str) -> String {
 
 fn validate_optional_align(obj: &serde_json::Map<String, Value>) -> Result<(), String> {
     if let Some(v) = obj.get("align")
-        && !v.is_null()
         && !matches!(v.as_str(), Some("left" | "center" | "right"))
     {
         return Err("align must be left, center, or right".to_string());
@@ -1012,6 +1012,7 @@ pub fn receipt_variable_availability(conn: &Connection, tenant_id: &str) -> Resu
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .and_then(|v| {
             v.get("fiscal_dian_enabled")
+                .filter(|flag| !flag.is_null())
                 .or_else(|| v.get("fiscalDianEnabled"))
                 .cloned()
         })
@@ -1097,5 +1098,14 @@ mod tests {
         assert!(validate_template_string("{{ eval(sale.notes) }}", false).is_err());
         assert!(validate_template_string("{{ concat('javascript:', sale.notes) }}", true).is_err());
         assert!(validate_template_string("{{ fiscal.qrUrl }}", true).is_ok());
+
+        let padded_expr = format!("{{{{{}sale.subtotal}}}}", " ".repeat(200));
+        assert!(validate_template_string(&padded_expr, false).is_err());
+
+        let null_align_layout = json!({
+            "paperWidth": "80mm",
+            "blocks": [{ "type": "text", "value": "Hi", "align": null }]
+        });
+        assert!(validate_receipt_layout(&null_align_layout).is_err());
     }
 }

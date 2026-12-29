@@ -412,7 +412,18 @@ pub fn adjust_loyalty_points_tx(
         pair
     };
 
-    if current_points + points < 0 {
+    let Some(next_points) = current_points.checked_add(points) else {
+        return Err(LoyaltyWriteError::BadRequest {
+            error_code: "LOYALTY_INVALID_ADJUSTMENT",
+            message: "The points adjustment is out of range".to_string(),
+            details: json!({
+                "customerId": customer_id,
+                "balance": current_points,
+                "points": points,
+            }),
+        });
+    };
+    if next_points < 0 {
         return Err(LoyaltyWriteError::BadRequest {
             error_code: "LOYALTY_INSUFFICIENT_POINTS",
             message: "The adjustment would leave a negative balance".to_string(),
@@ -424,6 +435,23 @@ pub fn adjust_loyalty_points_tx(
         });
     }
 
+    let required_balance = if points < 0 {
+        let Some(abs_points) = points.checked_abs() else {
+            return Err(LoyaltyWriteError::BadRequest {
+                error_code: "LOYALTY_INVALID_ADJUSTMENT",
+                message: "The points adjustment is out of range".to_string(),
+                details: json!({
+                    "customerId": customer_id,
+                    "balance": current_points,
+                    "points": points,
+                }),
+            });
+        };
+        Some(abs_points)
+    } else {
+        None
+    };
+
     let movement_id = nanoid_21();
     tx.execute(
         "INSERT INTO loyalty_movements (
@@ -434,12 +462,12 @@ pub fn adjust_loyalty_points_tx(
         params![movement_id, tenant_id, account_id, points, note, actor_id, now],
     )?;
 
-    let updated = if points < 0 {
+    let updated = if let Some(abs_points) = required_balance {
         tx.execute(
             "UPDATE loyalty_accounts
              SET points = points + ?1, updated_at = ?2
              WHERE id = ?3 AND tenant_id = ?4 AND points >= ?5",
-            params![points, now, account_id, tenant_id, points.abs()],
+            params![points, now, account_id, tenant_id, abs_points],
         )?
     } else {
         tx.execute(
@@ -457,7 +485,7 @@ pub fn adjust_loyalty_points_tx(
     }
 
     tx.commit()?;
-    Ok(current_points + points)
+    Ok(next_points)
 }
 
 #[cfg(test)]

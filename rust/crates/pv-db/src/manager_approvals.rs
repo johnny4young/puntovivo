@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::audit::{
+    AuditAnchorKey, WriteAuditLogArgs, serialize_js_canonical_json, write_audit_log_in_tx,
+};
 use crate::companies::get_pricing_settings;
+use crate::inventory_write::round_quantity;
 use crate::locale::resolve_tenant_locale;
 use crate::loss_prevention::{
     CheckoutItemInput, checkout_discount_percent, resolve_loss_prevention_settings,
@@ -112,15 +115,26 @@ pub struct CheckoutApprovalPayment {
     pub loyalty_points: Option<i64>,
 }
 
+fn deserialize_required_nullable<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CheckoutApprovalContext {
     pub mode: String,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub sale_id: Option<String>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub customer_id: Option<String>,
     pub items: Vec<CheckoutApprovalItem>,
     pub payment_method: String,
     pub payments: Vec<CheckoutApprovalPayment>,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
     pub amount_received: Option<f64>,
     pub discount_amount: f64,
     pub total: f64,
@@ -350,7 +364,7 @@ fn round_to(value: f64, precision: u32) -> f64 {
 }
 
 fn round_percent(value: f64) -> f64 {
-    round_to(value, 1)
+    round_quantity(value, 1)
 }
 
 /// Formats a finite `f64` as JSON the way JavaScript `JSON.stringify` does:
@@ -364,14 +378,28 @@ fn js_json_number(value: f64) -> Value {
     }
 }
 
-/// Approximation of JS `en-US` `String.prototype.localeCompare` for ASCII identifiers:
-/// case-insensitive primary, lowercase before uppercase on ties.
+/// Primary collation weight matching ICU `en-US` `String.prototype.localeCompare`
+/// for printable ASCII characters (punctuation including `'_' < '-'` before digits
+/// before case-folded letters).
+fn ascii_uca_primary_rank(c: char) -> Option<u8> {
+    const ORDER: &str = " _-,;:!?'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyz";
+    let lower = c.to_ascii_lowercase();
+    ORDER
+        .bytes()
+        .position(|b| b as char == lower)
+        .map(|i| i as u8)
+}
+
+/// Mirrors JS `en-US` `String.prototype.localeCompare` for ASCII identifiers:
+/// UCA primary order (case-insensitive), lowercase before uppercase on ties.
 fn js_locale_compare(a: &str, b: &str) -> Ordering {
     for (ca, cb) in a.chars().zip(b.chars()) {
-        let la = ca.to_ascii_lowercase();
-        let lb = cb.to_ascii_lowercase();
-        if la != lb {
-            return la.cmp(&lb);
+        let ord = match (ascii_uca_primary_rank(ca), ascii_uca_primary_rank(cb)) {
+            (Some(ra), Some(rb)) => ra.cmp(&rb),
+            _ => ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase()),
+        };
+        if ord != Ordering::Equal {
+            return ord;
         }
     }
     if a.len() != b.len() {
@@ -501,7 +529,9 @@ pub fn serialize_checkout_approval_context(context: &CheckoutApprovalContext) ->
         Value::String(context.currency_code.trim().to_ascii_uppercase()),
     );
 
-    serde_json::to_string(&Value::Object(root)).expect("map serialization succeeds")
+    let mut serialized = String::new();
+    serialize_js_canonical_json(&Value::Object(root), &mut serialized);
+    serialized
 }
 
 pub fn checkout_approval_resource_id(context: &CheckoutApprovalContext) -> String {
@@ -2325,5 +2355,80 @@ mod tests {
             s,
             r#"{"version":1,"mode":"fresh","saleId":null,"customerId":null,"items":[{"productId":"p1","unitId":"u1","quantity":2,"unitPrice":5000,"discount":15.5}],"paymentMethod":"cash","payments":[{"method":"cash","amount":8450,"reference":null,"loyaltyPoints":null}],"amountReceived":10000,"discountAmount":1550,"total":8450,"creditAmount":0,"tipAmount":0,"serviceChargeAmount":0,"currencyCode":"COP"}"#
         );
+    }
+
+    #[test]
+    fn checkout_context_matches_js_collation_and_small_decimals() {
+        let ctx = CheckoutApprovalContext {
+            mode: "fresh".into(),
+            sale_id: None,
+            customer_id: None,
+            items: vec![
+                CheckoutApprovalItem {
+                    product_id: "prod1".into(),
+                    unit_id: "u1".into(),
+                    quantity: 0.000005,
+                    unit_price: 100.0,
+                    discount: 0.000001,
+                },
+                CheckoutApprovalItem {
+                    product_id: "prod-1".into(),
+                    unit_id: "u1".into(),
+                    quantity: 1.0,
+                    unit_price: 100.0,
+                    discount: 0.0,
+                },
+                CheckoutApprovalItem {
+                    product_id: "prod_1".into(),
+                    unit_id: "u1".into(),
+                    quantity: 1.0,
+                    unit_price: 100.0,
+                    discount: 0.0,
+                },
+            ],
+            payment_method: "cash".into(),
+            payments: vec![],
+            amount_received: None,
+            discount_amount: 0.0,
+            total: 200.0,
+            credit_amount: 0.0,
+            tip_amount: 0.0,
+            service_charge_amount: 0.0,
+            currency_code: "COP".into(),
+        };
+        let s = serialize_checkout_approval_context(&ctx);
+        // ICU en-US orders '_' before '-' before digits, and JS JSON.stringify
+        // keeps 1e-6..1e-5 in fixed-point notation instead of scientific notation.
+        let pos_under = s.find("prod_1").expect("prod_1");
+        let pos_dash = s.find("prod-1").expect("prod-1");
+        let pos_digit = s.find("prod1").expect("prod1");
+        assert!(pos_under < pos_dash && pos_dash < pos_digit, "{s}");
+        assert!(s.contains(r#""quantity":0.000005"#), "{s}");
+        assert!(s.contains(r#""discount":0.000001"#), "{s}");
+    }
+
+    #[test]
+    fn checkout_context_requires_explicit_nullable_fields() {
+        let missing_sale_id = json!({
+            "mode": "fresh",
+            "customerId": null,
+            "items": [],
+            "paymentMethod": "cash",
+            "payments": [],
+            "amountReceived": null,
+            "discountAmount": 0,
+            "total": 0,
+            "creditAmount": 0,
+            "tipAmount": 0,
+            "serviceChargeAmount": 0,
+            "currencyCode": "COP"
+        });
+        assert!(serde_json::from_value::<CheckoutApprovalContext>(missing_sale_id).is_err());
+    }
+
+    #[test]
+    fn negative_margin_rounds_half_toward_positive_infinity_like_js() {
+        // -12.35% rounds to -12.3 under JS Math.round(x * 10) / 10.
+        assert_eq!(margin_percent(1000.0, 1123.5), Some(-12.3));
     }
 }

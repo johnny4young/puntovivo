@@ -102,6 +102,18 @@ pub async fn checkout(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_role(
+        state,
+        ctx,
+        "setupReadiness.checkout",
+        None,
+        &["cashier", "manager", "admin"],
+        "Only cashiers, managers, and administrators can perform this action",
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: SiteIdInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(p) => p,
@@ -125,18 +137,14 @@ pub async fn checkout(
             "siteId is required",
         )));
     }
-
-    let (_, tenant_id) = match require_role(
-        state,
+    if let Err(err) = require_tenant(
+        &state.db,
         ctx,
         "setupReadiness.checkout",
         Some(&parsed.site_id),
-        &["cashier", "manager", "admin"],
-        "Only cashiers, managers, and administrators can perform this action",
     ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let site_id = parsed.site_id;
@@ -167,6 +175,18 @@ pub async fn first_sale(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(
+        state,
+        ctx,
+        "setupReadiness.firstSale",
+        None,
+        &["cashier", "manager", "admin"],
+        "Only cashiers, managers, and administrators can perform this action",
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: SiteIdInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(p) => p,
@@ -190,18 +210,14 @@ pub async fn first_sale(
             "siteId is required",
         )));
     }
-
-    let (user, tenant_id) = match require_role(
-        state,
+    if let Err(err) = require_tenant(
+        &state.db,
         ctx,
         "setupReadiness.firstSale",
         Some(&parsed.site_id),
-        &["cashier", "manager", "admin"],
-        "Only cashiers, managers, and administrators can perform this action",
     ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let site_id = parsed.site_id;

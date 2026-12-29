@@ -202,6 +202,11 @@ pub struct LossPreventionAlertFeedDto {
 #[derive(Debug, Error)]
 pub enum LossPreventionError {
     #[error("{message}")]
+    BadRequest {
+        error_code: &'static str,
+        message: String,
+    },
+    #[error("{message}")]
     NotFound {
         error_code: &'static str,
         message: String,
@@ -527,7 +532,8 @@ pub fn is_time_inside_blocked_window(
 }
 
 fn is_at_least_half_cent_apart(a: f64, b: f64) -> bool {
-    (a - b).abs() >= 0.005
+    let tolerance = 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
+    (a - b).abs() + tolerance >= 0.005
 }
 
 fn is_unit_price_override(
@@ -550,31 +556,16 @@ struct CatalogPriceRow {
 
 fn resolve_tier_unit_price(tier: u8, cat: &CatalogPriceRow) -> f64 {
     let fallback_retail = cat.assignment_price;
-    match tier {
-        2 => cat
-            .assignment_price2
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .or_else(|| {
-                if cat.is_base {
-                    cat.product_price2.filter(|v| v.is_finite() && *v > 0.0)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(fallback_retail),
-        3 => cat
-            .assignment_price3
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .or_else(|| {
-                if cat.is_base {
-                    cat.product_price3.filter(|v| v.is_finite() && *v > 0.0)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(fallback_retail),
-        _ => fallback_retail,
-    }
+    let candidate = match (tier, cat.is_base) {
+        (2, true) => cat.product_price2,
+        (2, false) => cat.assignment_price2,
+        (3, true) => cat.product_price3,
+        (3, false) => cat.assignment_price3,
+        _ => None,
+    };
+    candidate
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(fallback_retail)
 }
 
 fn has_checkout_price_override(
@@ -775,7 +766,7 @@ pub fn evaluate_checkout_loss_prevention(
 pub fn evaluate_shift_action_loss_prevention(
     conn: &Connection,
     tenant_id: &str,
-    site_id: &str,
+    site_id: Option<&str>,
     actor_id: &str,
     role: &str,
     action: &str,
@@ -795,6 +786,13 @@ pub fn evaluate_shift_action_loss_prevention(
         total
     } else {
         0.0
+    };
+
+    let Some(site_id) = site_id else {
+        return Err(LossPreventionError::BadRequest {
+            error_code: "CASH_SESSION_SITE_REQUIRED",
+            message: "An active site is required to evaluate shift controls".to_string(),
+        });
     };
 
     let role_policy_ref = match role {
@@ -1370,5 +1368,30 @@ mod tests {
         assert!(is_time_inside_blocked_window("05:59", "22:00", "06:00"));
         assert!(!is_time_inside_blocked_window("06:00", "22:00", "06:00"));
         assert!(!is_time_inside_blocked_window("12:00", "12:00", "12:00"));
+    }
+
+    #[test]
+    fn tier_price_and_half_cent_boundary_match_shared_price_tier() {
+        let base_unit = CatalogPriceRow {
+            assignment_price: 100.0,
+            assignment_price2: Some(80.0),
+            assignment_price3: Some(70.0),
+            product_price2: Some(90.0),
+            product_price3: Some(85.0),
+            is_base: true,
+        };
+        assert_eq!(resolve_tier_unit_price(2, &base_unit), 90.0);
+        assert_eq!(resolve_tier_unit_price(3, &base_unit), 85.0);
+
+        let non_base = CatalogPriceRow {
+            is_base: false,
+            ..base_unit
+        };
+        assert_eq!(resolve_tier_unit_price(2, &non_base), 80.0);
+        assert_eq!(resolve_tier_unit_price(3, &non_base), 70.0);
+
+        // 800.0 - 799.995 == 0.0049999999999954525 in IEEE-754, still >= half a cent.
+        assert!(is_at_least_half_cent_apart(799.995, 800.0));
+        assert!(!is_at_least_half_cent_apart(799.996, 800.0));
     }
 }

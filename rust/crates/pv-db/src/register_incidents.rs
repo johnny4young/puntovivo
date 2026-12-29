@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{SecondsFormat, Utc};
-use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use thiserror::Error;
@@ -80,6 +79,11 @@ pub enum RegisterIncidentError {
     NotFound(String),
     #[error("{0}")]
     BadRequest(String),
+    #[error("{message}")]
+    PreconditionFailed {
+        error_code: &'static str,
+        message: String,
+    },
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -90,9 +94,17 @@ impl From<rusqlite::Error> for RegisterIncidentError {
     }
 }
 
-fn business_day_window(conn: &Connection, tenant_id: &str) -> Result<(String, String), DbError> {
+fn business_day_window(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<(String, String), RegisterIncidentError> {
     let locale = resolve_tenant_locale(conn, tenant_id)?;
-    let tz = parse_supported_timezone(&locale.timezone).unwrap_or(Tz::America__Bogota);
+    let Some(tz) = parse_supported_timezone(&locale.timezone) else {
+        return Err(RegisterIncidentError::PreconditionFailed {
+            error_code: "TENANT_TIMEZONE_INVALID",
+            message: format!("Unsupported tenant time zone: {}", locale.timezone),
+        });
+    };
     let now = Utc::now();
     let today = now.with_timezone(&tz).date_naive();
     if let Some(win) = resolve_utc_day_window(today, tz) {
@@ -503,7 +515,7 @@ pub fn get_latest_register_incident_today(
     conn: &Connection,
     tenant_id: &str,
     site_id: &str,
-) -> Result<Option<LatestRegisterIncidentDto>, DbError> {
+) -> Result<Option<LatestRegisterIncidentDto>, RegisterIncidentError> {
     let (day_start, day_end) = business_day_window(conn, tenant_id)?;
     let day_prefix = day_start.get(..10).unwrap_or(&day_start);
     let mut stmt = conn.prepare_cached(
@@ -518,7 +530,7 @@ pub fn get_latest_register_incident_today(
            AND ri.created_at < ?4
            AND strftime('%Y-%m-%dT%H:%M:%fZ', ri.created_at) >= ?5
            AND strftime('%Y-%m-%dT%H:%M:%fZ', ri.created_at) < ?4
-         ORDER BY created_instant DESC
+         ORDER BY created_instant DESC, ri.rowid DESC
          LIMIT 1",
     )?;
     let row = stmt

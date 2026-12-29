@@ -445,3 +445,123 @@ fn the_next_lot_hint_uses_the_calendar_of_the_shop() {
         json!(0)
     );
 }
+
+#[test]
+fn loyalty_adjust_rejects_i64_overflow_without_wrapping() {
+    let mut conn = seeded_shop();
+    conn.execute(
+        "INSERT INTO customers (id, tenant_id, name, created_at, updated_at)
+         VALUES ('c1', 't', 'Ana', '2026-01-01', '2026-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, tenant_id, customer_id, points, created_at, updated_at)
+         VALUES ('la1', 't', 'c1', -10, '2026-01-01', '2026-01-01')",
+        [],
+    )
+    .unwrap();
+    let err =
+        pv_db::loyalty::adjust_loyalty_points_tx(&mut conn, "t", "c1", "overflow", i64::MIN, "u")
+            .unwrap_err();
+    assert!(
+        matches!(err, pv_db::loyalty::LoyaltyWriteError::BadRequest { .. }),
+        "expected BadRequest on i64::MIN overflow, got {err:?}"
+    );
+}
+
+#[test]
+fn moving_city_into_department_with_same_name_returns_conflict() {
+    let mut conn = seeded_shop();
+    conn.execute_batch(
+        "INSERT INTO countries (id, tenant_id, code, name, is_active, created_at, updated_at)
+         VALUES ('co', 't', 'CO', 'Colombia', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO departments (id, tenant_id, country_id, code, name, is_active, created_at, updated_at)
+         VALUES ('d1', 't', 'co', '05', 'Antioquia', 1, '2026-01-01', '2026-01-01'),
+                ('d2', 't', 'co', '11', 'Bogota', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO cities (id, tenant_id, department_id, code, name, is_active, created_at, updated_at)
+         VALUES ('c1', 't', 'd1', '05001', 'Centro', 1, '2026-01-01', '2026-01-01'),
+                ('c2', 't', 'd2', '11001', 'Centro', 1, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    let err = pv_db::geography::update_city_tx(
+        &mut conn,
+        "t",
+        None,
+        &pv_db::geography::UpdateCityInput {
+            id: "c1".into(),
+            department_id: Some("d2".into()),
+            code: None,
+            name: None,
+            is_active: None,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, pv_db::geography::GeographyWriteError::Conflict(_)),
+        "expected Conflict, got {err:?}"
+    );
+}
+
+#[test]
+fn setup_readiness_vertical_accepts_lowercase_and_rejects_padded_timezone() {
+    let conn = seeded_shop();
+    conn.execute(
+        r#"UPDATE tenants SET settings = '{"businessType":"pharmacy"}' WHERE id = 't'"#,
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', 'america/bogota')",
+        [],
+    )
+    .unwrap();
+    let lower = pv_db::setup_readiness::build_vertical_readiness(&conn, "t").unwrap();
+    assert!(
+        !lower.checks.iter().any(|c| c.id == "businessCalendar"),
+        "lowercase IANA timezone should be accepted: {:?}",
+        lower.checks
+    );
+
+    conn.execute(
+        "UPDATE tenant_locale_settings SET timezone_override = ' America/Bogota ' WHERE tenant_id = 't'",
+        [],
+    )
+    .unwrap();
+    let padded = pv_db::setup_readiness::build_vertical_readiness(&conn, "t").unwrap();
+    assert!(
+        padded.checks.iter().any(|c| c.id == "businessCalendar"),
+        "padded timezone should be rejected: {:?}",
+        padded.checks
+    );
+}
+
+#[test]
+fn register_incidents_latest_today_breaks_same_ms_ties_by_rowid_desc() {
+    let conn = seeded_shop();
+    let ts = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute(
+        "INSERT INTO register_incidents (id, tenant_id, site_id, kind, note, status, reported_by, created_at)
+         VALUES ('ri-1', 't', 's', 'call_manager', 'first', 'open', 'u', ?1),
+                ('ri-2', 't', 's', 'call_manager', 'second', 'open', 'u', ?1)",
+        [ts],
+    )
+    .unwrap();
+    let latest = pv_db::register_incidents::get_latest_register_incident_today(&conn, "t", "s")
+        .unwrap()
+        .expect("latest incident");
+    assert_eq!(latest.id, "ri-2");
+}
+
+#[test]
+fn receipt_variable_availability_falls_through_null_fiscal_dian_enabled() {
+    let conn = seeded_shop();
+    conn.execute(
+        r#"UPDATE tenants SET settings = '{"fiscal_dian_enabled":null,"fiscalDianEnabled":true}' WHERE id = 't'"#,
+        [],
+    )
+    .unwrap();
+    let avail = pv_db::receipt_templates::receipt_variable_availability(&conn, "t").unwrap();
+    assert_eq!(avail["fiscal"]["cufe"], json!(true));
+}

@@ -20,16 +20,30 @@ where
     Ok(Some(Option::deserialize(deserializer)?))
 }
 
+fn deserialize_optional_non_null<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawUpdatePasswordPolicyInput {
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     min_length: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     require_uppercase: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     require_lowercase: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     require_number: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     require_special_char: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_tri_option")]
     expiration_days: Option<Option<i64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     require_change_after_admin_set: Option<bool>,
 }
 

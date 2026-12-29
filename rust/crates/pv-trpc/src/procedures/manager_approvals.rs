@@ -424,6 +424,18 @@ pub async fn queue(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(
+        state,
+        ctx,
+        "managerApprovals.queue",
+        None,
+        &["manager", "admin"],
+        "Only managers and administrators can perform this action",
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: ListQueueInput = match raw_input {
         None | Some(Value::Null) => ListQueueInput {
             site_id: None,
@@ -458,18 +470,11 @@ pub async fn queue(
         }
         None => None,
     };
-
-    let (user, tenant_id) = match require_role(
-        state,
-        ctx,
-        "managerApprovals.queue",
-        site_id.as_deref(),
-        &["manager", "admin"],
-        "Only managers and administrators can perform this action",
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let Some(ref sid) = site_id
+        && let Err(err) = require_tenant(&state.db, ctx, "managerApprovals.queue", Some(sid))
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let approver_id = user.id;
@@ -788,7 +793,7 @@ pub async fn decide_with_pin(
 
     let request_id = parsed.request_id.trim().to_string();
     let approver_id = parsed.approver_id.trim().to_string();
-    let pin = parsed.pin.trim().to_string();
+    let pin = parsed.pin;
     let decision = parsed.decision;
     let reason = parsed
         .reason
@@ -947,24 +952,11 @@ pub async fn decide_with_pin(
         }
     };
 
-    // Phase 2: bounded Argon2id verification off the Tokio runtime (constant-time equalizer).
-    let slot = argon2_slot().await;
-    let credential = format!("{STAFF_PIN_DOMAIN}{pin}");
-    let verify_hash = if eligible {
-        stored_pin_hash.clone()
-    } else {
-        None
-    };
-    let pin_matches = match tokio::task::spawn_blocking(move || {
-        let hash_ref = match verify_hash.as_deref() {
-            Some(h) => h,
-            None => dummy_staff_pin_hash_blocking(),
-        };
-        verify_password_blocking(&slot, hash_ref, &credential)
-    })
-    .await
-    {
-        Ok(m) => m,
+    // Phase 2: warm the dummy hash BEFORE acquiring an Argon2 slot to prevent
+    // cold-start semaphore deadlock and timing leaks, then re-check rate limits
+    // once the slot is acquired to stop concurrent bursts from bypassing lockout.
+    let dummy_hash = match tokio::task::spawn_blocking(dummy_staff_pin_hash_blocking).await {
+        Ok(h) => h,
         Err(e) => {
             let err = TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}"));
             let db_err = state.db.clone();
@@ -985,61 +977,172 @@ pub async fn decide_with_pin(
         }
     };
 
-    // Phase 3: record failure or commit decision transaction + clear target rate bucket.
-    let db = state.db.clone();
-    let anchor_key = state.audit_anchor.clone();
-    let tenant_for_sse = tenant_id.clone();
-    let session_actor_id = user.id;
-
-    let phase3 = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        if !eligible || stored_pin_hash.is_none() || !pin_matches {
-            let _ = db.with_conn(|conn| {
+    let slot = argon2_slot().await;
+    let credential = format!("{STAFF_PIN_DOMAIN}{pin}");
+    let verify_hash = if eligible {
+        stored_pin_hash.clone()
+    } else {
+        None
+    };
+    let db_p2 = state.db.clone();
+    let tenant_p2 = tenant_id.clone();
+    let actor_id_p2 = user.id.clone();
+    let approver_id_p2 = approver_id.clone();
+    let active_p2 = active.clone();
+    let has_stored_pin = stored_pin_hash.is_some();
+    let verified = match tokio::task::spawn_blocking(move || -> Result<(), TrpcError> {
+        let rate_check = db_p2.with_conn(|conn| {
+            check_staff_pin(
+                conn,
+                &tenant_p2,
+                &actor_id_p2,
+                &approver_id_p2,
+                now_epoch_ms(),
+            )
+        });
+        match rate_check {
+            Ok(Some(rl)) => {
+                let err = TrpcError::new(
+                    TrpcCode::TooManyRequests,
+                    format!(
+                        "Too many credential attempts. Try again in {} seconds.",
+                        rl.seconds_until_reset
+                    ),
+                )
+                .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+                .with_details(json!({
+                    "kind": rl.kind,
+                    "max": rl.max,
+                    "secondsUntilReset": rl.seconds_until_reset,
+                }));
+                finish_critical_command_err(
+                    &db_p2,
+                    &tenant_p2,
+                    "managerApprovals.decideWithPin",
+                    &active_p2,
+                    &err,
+                );
+                return Err(err);
+            }
+            Err(e) => {
+                let err = TrpcError::from(e);
+                finish_critical_command_err(
+                    &db_p2,
+                    &tenant_p2,
+                    "managerApprovals.decideWithPin",
+                    &active_p2,
+                    &err,
+                );
+                return Err(err);
+            }
+            Ok(None) => {}
+        }
+        let hash_ref = verify_hash.as_deref().unwrap_or(dummy_hash);
+        let pin_matches = verify_password_blocking(&slot, hash_ref, &credential);
+        if !eligible || !has_stored_pin || !pin_matches {
+            // Persist the failed attempt before releasing `slot` so queued burst
+            // requests observe the updated lockout count immediately.
+            let _ = db_p2.with_conn(|conn| {
                 register_staff_pin_failure(
                     conn,
-                    &tenant_id,
-                    &session_actor_id,
-                    &approver_id,
+                    &tenant_p2,
+                    &actor_id_p2,
+                    &approver_id_p2,
                     now_epoch_ms(),
                 )
             });
             let err = TrpcError::new(TrpcCode::Unauthorized, "Approver or PIN is invalid")
                 .with_error_code("MANAGER_APPROVAL_PIN_INVALID");
             finish_critical_command_err(
-                &db,
-                &tenant_id,
+                &db_p2,
+                &tenant_p2,
                 "managerApprovals.decideWithPin",
-                &active,
+                &active_p2,
                 &err,
             );
             return Err(err);
         }
+        Ok(())
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(e) => {
+            let err = TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}"));
+            let db_err = state.db.clone();
+            let tid = tenant_id.clone();
+            let act = active.clone();
+            let err_c = err.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                finish_critical_command_err(
+                    &db_err,
+                    &tid,
+                    "managerApprovals.decideWithPin",
+                    &act,
+                    &err_c,
+                );
+            })
+            .await;
+            return ProcedureOutcome::Handled(Err(err));
+        }
+    };
+    if let Err(err) = verified {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
+    // Phase 3: commit decision transaction + clear target rate bucket.
+    let db = state.db.clone();
+    let anchor_key = state.audit_anchor.clone();
+    let tenant_for_sse = tenant_id.clone();
+    let session_actor_id = user.id;
+
+    let phase3 = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let app_name = approver_name.as_deref().unwrap_or("");
         let app_role = approver_role.as_deref().unwrap_or("manager");
 
-        let committed = db
-            .with_conn(|conn| {
-                let resp = commit_decide_with_pin_tx(
-                    conn,
-                    anchor_key.as_ref(),
-                    CommitDecideArgs {
-                        tenant_id: &tenant_id,
-                        request_id: &request_id,
-                        session_actor_id: &session_actor_id,
-                        approver_id: &approver_id,
-                        approver_name: app_name,
-                        approver_role: app_role,
-                        decision: &decision,
-                        reason: reason.as_deref(),
-                        device_id: Some(&active.device_id),
-                        idempotency_key: Some(&active.envelope.idempotency_key),
-                        operation_id: Some(&active.envelope.operation_id),
-                    },
-                )?;
-                let _ = register_staff_pin_success(conn, &tenant_id, &approver_id);
-                Ok(resp)
-            })
-            .map_err(map_approval_err);
+        let committed = db.with_conn(|conn| {
+            if let Some(rl) = check_staff_pin(
+                conn,
+                &tenant_id,
+                &session_actor_id,
+                &approver_id,
+                now_epoch_ms(),
+            )? {
+                return Err(TrpcError::new(
+                    TrpcCode::TooManyRequests,
+                    format!(
+                        "Too many credential attempts. Try again in {} seconds.",
+                        rl.seconds_until_reset
+                    ),
+                )
+                .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+                .with_details(json!({
+                    "kind": rl.kind,
+                    "max": rl.max,
+                    "secondsUntilReset": rl.seconds_until_reset,
+                })));
+            }
+            let resp = commit_decide_with_pin_tx(
+                conn,
+                anchor_key.as_ref(),
+                CommitDecideArgs {
+                    tenant_id: &tenant_id,
+                    request_id: &request_id,
+                    session_actor_id: &session_actor_id,
+                    approver_id: &approver_id,
+                    approver_name: app_name,
+                    approver_role: app_role,
+                    decision: &decision,
+                    reason: reason.as_deref(),
+                    device_id: Some(&active.device_id),
+                    idempotency_key: Some(&active.envelope.idempotency_key),
+                    operation_id: Some(&active.envelope.operation_id),
+                },
+            )
+            .map_err(map_approval_err)?;
+            let _ = register_staff_pin_success(conn, &tenant_id, &approver_id);
+            Ok(resp)
+        });
 
         match committed {
             Ok(resp) => {

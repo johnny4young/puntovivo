@@ -690,6 +690,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "promotions.update" | "promotions.transition" => Some(("promotions", "id")),
         "sequentials.delete" => Some(("sequentials", "id")),
         "registerIncidents.resolve" => Some(("register_incidents", "id")),
+        "lossPrevention.evaluateCheckout" | "lossPrevention.evaluateShiftAction" => {
+            Some(("sales", "saleId"))
+        }
         "managerApprovals.decideWithPin" | "managerApprovals.cancel" => {
             Some(("manager_approval_requests", "requestId"))
         }

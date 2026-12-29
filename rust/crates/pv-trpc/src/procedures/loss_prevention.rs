@@ -38,6 +38,10 @@ fn require_role(
 
 fn map_lp_err(err: LossPreventionError) -> TrpcError {
     match err {
+        LossPreventionError::BadRequest {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code),
         LossPreventionError::NotFound {
             error_code,
             message,
@@ -328,6 +332,18 @@ pub async fn evaluate_shift_action(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(
+        state,
+        ctx,
+        "lossPrevention.evaluateShiftAction",
+        None,
+        &["cashier", "manager", "admin"],
+        "Only cashiers, managers, and administrators can perform this action",
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawEvaluateShiftActionInput = match raw_input {
         Some(v) => {
             if let Some(obj) = v.as_object()
@@ -389,48 +405,34 @@ pub async fn evaluate_shift_action(
         }
     };
 
-    let (user, tenant_id) = match require_role(
-        state,
-        ctx,
-        "lossPrevention.evaluateShiftAction",
-        requested_site_id.as_deref(),
-        &["cashier", "manager", "admin"],
-        "Only cashiers, managers, and administrators can perform this action",
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let Some(ref sid) = requested_site_id
+        && let Err(err) = require_tenant(
+            &state.db,
+            ctx,
+            "lossPrevention.evaluateShiftAction",
+            Some(sid),
+        )
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
-    let site_id = match requested_site_id {
-        Some(s) => s,
-        None => match ctx.site_id.clone() {
-            Some(s) => s,
-            None => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    "An active site is required to evaluate shift controls",
-                )
-                .with_error_code("CASH_SESSION_SITE_REQUIRED")));
-            }
-        },
-    };
+    let site_id = requested_site_id.or_else(|| ctx.site_id.clone());
 
     let db = state.db.clone();
     let actor_id = user.id;
     let role = user.role;
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let out = db.with_conn(|conn| -> Result<Value, TrpcError> {
-            if check_site_exists && !ensure_tenant_site(conn, &tenant_id, &site_id)? {
-                return Err(TrpcError::new(
-                    TrpcCode::Forbidden,
-                    "Site not found or does not belong to tenant",
-                )
-                .with_error_code("SITE_INVALID"));
+            if check_site_exists
+                && let Some(ref sid) = site_id
+                && !ensure_tenant_site(conn, &tenant_id, sid)?
+            {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
             }
             evaluate_shift_action_loss_prevention(
                 conn,
                 &tenant_id,
-                &site_id,
+                site_id.as_deref(),
                 &actor_id,
                 &role,
                 action,
@@ -456,6 +458,18 @@ pub async fn list_alerts(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_role(
+        state,
+        ctx,
+        "lossPrevention.listAlerts",
+        None,
+        &["manager", "admin"],
+        "Only administrators and managers can perform this action",
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawListAlertsInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(p) => p,
@@ -480,27 +494,15 @@ pub async fn list_alerts(
             "Invalid listAlerts input",
         )));
     }
-    let (_, tenant_id) = match require_role(
-        state,
-        ctx,
-        "lossPrevention.listAlerts",
-        Some(&site_id),
-        &["manager", "admin"],
-        "Only administrators and managers can perform this action",
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let Err(err) = require_tenant(&state.db, ctx, "lossPrevention.listAlerts", Some(&site_id)) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let out = db.with_conn(|conn| -> Result<_, TrpcError> {
             if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
-                return Err(TrpcError::new(
-                    TrpcCode::Forbidden,
-                    "Site not found or does not belong to tenant",
-                )
-                .with_error_code("SITE_INVALID"));
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
             }
             Ok(list_loss_prevention_alerts(
                 conn,
@@ -529,6 +531,18 @@ pub async fn acknowledge_alert(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(
+        state,
+        ctx,
+        "lossPrevention.acknowledgeAlert",
+        None,
+        &["manager", "admin"],
+        "Only administrators and managers can perform this action",
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let parsed: RawAcknowledgeAlertInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
@@ -555,17 +569,14 @@ pub async fn acknowledge_alert(
             "siteId and alertId are required",
         )));
     }
-    let (user, tenant_id) = match require_role(
-        state,
+    if let Err(err) = require_tenant(
+        &state.db,
         ctx,
         "lossPrevention.acknowledgeAlert",
         Some(&site_id),
-        &["manager", "admin"],
-        "Only administrators and managers can perform this action",
     ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let ctx_clone = ctx.clone();
@@ -585,11 +596,7 @@ pub async fn acknowledge_alert(
 
         let tx_res = db.with_conn(|conn| -> Result<Value, TrpcError> {
             if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
-                return Err(TrpcError::new(
-                    TrpcCode::Forbidden,
-                    "Site not found or does not belong to tenant",
-                )
-                .with_error_code("SITE_INVALID"));
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
             }
             let lookup = cmd.lookup(&tenant_id, "lossPrevention.acknowledgeAlert");
             let identity = cmd.identity();

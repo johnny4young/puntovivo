@@ -9,7 +9,6 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, NaiveDate, Utc};
-use chrono_tz::Tz;
 use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -192,6 +191,7 @@ fn has_populated_settings_value(value: &Value) -> bool {
 fn is_dian_flag_on(settings: &Map<String, Value>) -> bool {
     let flag = settings
         .get("fiscal_dian_enabled")
+        .filter(|v| !v.is_null())
         .or_else(|| settings.get("fiscalDianEnabled"));
     match flag {
         Some(Value::Bool(true)) => true,
@@ -1461,7 +1461,7 @@ pub fn build_vertical_readiness(
     };
 
     let resolved_locale = resolve_tenant_locale(conn, tenant_id)?;
-    let Ok(tz) = resolved_locale.timezone.trim().parse::<Tz>() else {
+    let Some(tz) = crate::dashboard::parse_supported_timezone(&resolved_locale.timezone) else {
         return Ok(VerticalReadinessOutput {
             business_type,
             profile: Some(profile),
@@ -1857,5 +1857,15 @@ mod tests {
         assert!(!is_weighted_wedge_scanner_config(Some(
             r#"{"minLength":20,"maxLength":10}"#
         )));
+    }
+
+    #[test]
+    fn dian_flag_falls_through_explicit_null_to_camel_case() {
+        let map = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
+            "fiscal_dian_enabled": null,
+            "fiscalDianEnabled": true
+        }))
+        .unwrap();
+        assert!(is_dian_flag_on(&map));
     }
 }

@@ -1162,13 +1162,19 @@ pub fn update_city_tx(
     } else {
         existing.department_id.as_str()
     };
+    let check_name = input.name.as_deref().or_else(|| {
+        input
+            .department_id
+            .is_some()
+            .then_some(existing.name.as_str())
+    });
     ensure_city_uniqueness(
         &tx,
         tenant_id,
         next_department_id,
         Some(&input.id),
         input.code.as_deref(),
-        input.name.as_deref(),
+        check_name,
     )?;
     let now = now_iso_utc();
     let next_code = input.code.as_deref().unwrap_or(&existing.code);
