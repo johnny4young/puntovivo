@@ -131,6 +131,12 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.findByReceipt", ProcedureKind::Query),
     ("sales.listDrafts", ProcedureKind::Query),
     ("sales.electronicInvoiceAvailability", ProcedureKind::Query),
+    ("sales.returnableToday", ProcedureKind::Query),
+    ("sales.getForReprint", ProcedureKind::Mutation),
+    ("sales.carryOver", ProcedureKind::Mutation),
+    ("sales.previewDiscard", ProcedureKind::Query),
+    ("sales.resume", ProcedureKind::Mutation),
+    ("sales.suspend", ProcedureKind::Mutation),
     ("companies.getCurrent", ProcedureKind::Query),
     ("companies.getPricingSettings", ProcedureKind::Query),
     ("companies.acknowledgeSetup", ProcedureKind::Mutation),
@@ -799,6 +805,14 @@ async fn dispatch_rust_procedure(
         "sales.electronicInvoiceAvailability" => {
             procedures::sales::sales_electronic_invoice_availability(state, ctx).await
         }
+        "sales.returnableToday" => procedures::sales_drafts::returnable_today(state, ctx).await,
+        "sales.getForReprint" => procedures::sales_drafts::get_for_reprint(state, ctx, input).await,
+        "sales.carryOver" => procedures::sales_drafts::carry_over(state, ctx, input).await,
+        "sales.previewDiscard" => {
+            procedures::sales_drafts::preview_discard(state, ctx, input).await
+        }
+        "sales.resume" => procedures::sales_drafts::resume(state, ctx, input).await,
+        "sales.suspend" => procedures::sales_drafts::suspend(state, ctx, input).await,
         "companies.getCurrent" => procedures::companies::companies_get_current(state, ctx).await,
         "companies.getPricingSettings" => {
             procedures::companies::companies_get_pricing_settings(state, ctx).await

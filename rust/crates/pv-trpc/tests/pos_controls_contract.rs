@@ -572,3 +572,196 @@ async fn a_pin_failure_that_cannot_be_recorded_is_an_internal_error() {
         "{res}"
     );
 }
+
+#[tokio::test]
+async fn sales_drafts_enforce_roles_paired_site_and_lifecycle_roundtrip() {
+    let shop = Shop::new(
+        "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+         SELECT 'v', 't', 'v@t.co', 'Viewer', password_hash, 'viewer' FROM users WHERE id = 'u';
+         INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'u', 'R1', 500, 500, '[]'),
+                ('cs2', 't', 's2', 'm', 'R2', 500, 500, '[]');
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, total,
+                            currency_code, payment_method)
+         VALUES ('draft-1', 't', 'cs1', 'D-001', 'draft', 'u', 'u', 'd', 1000, 0, 1000, 'COP', 'cash'),
+                ('sale-s2', 't', 'cs2', 'V-S2-1', 'completed', 'm', NULL, NULL, 1000, 0, 1000, 'COP', 'cash');
+         INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, total)
+         VALUES ('si-1', 'draft-1', 'p', 1, 1000, 1000);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-paired', 't', 'hub_client', 'Till Paired', 'u', 'u', 1, 's', '2026-01-01', '2026-01-01'),
+                ('dev-admin', 't', 'web', 'Admin Desk', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let cashier_token = login_on_seeded_device(&app).await;
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let viewer_token = login(&app, "v@t.co").await;
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Role guards precede input validation.
+    let viewer_reprint = send(
+        &app,
+        signed(
+            &viewer_token,
+            post_mutation("sales.getForReprint", &json!({ "saleId": "" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        viewer_reprint["error"]["data"]["code"], "FORBIDDEN",
+        "{viewer_reprint}"
+    );
+    let cashier_carry = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation("sales.carryOver", &json!({ "saleId": "" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        cashier_carry["error"]["data"]["code"], "FORBIDDEN",
+        "{cashier_carry}"
+    );
+
+    // Paired terminal cannot touch a foreign-site sale via any sales draft/reprint procedure.
+    let mut paired_login = post_mutation(
+        "auth.login",
+        &json!({ "email": "u@t.co", "password": PASSWORD }),
+    );
+    paired_login
+        .headers_mut()
+        .insert("x-device-id", "dev-paired".parse().unwrap());
+    let paired_token = send(&app, paired_login).await["result"]["data"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut foreign_preview = signed(
+        &paired_token,
+        get_query(
+            "sales.previewDiscard",
+            Some(&json!({ "saleId": "sale-s2" })),
+        ),
+    );
+    foreign_preview
+        .headers_mut()
+        .insert("x-device-id", "dev-paired".parse().unwrap());
+    foreign_preview
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let foreign_res = send(&app, foreign_preview).await;
+    assert_eq!(
+        foreign_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{foreign_res}"
+    );
+
+    // Suspend -> previewDiscard -> resume (and idempotent own-device recovery) roundtrip.
+    let suspended = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.suspend",
+            &json!({ "saleId": "draft-1", "label": "Cliente Ana" }),
+            10,
+        ),
+    )
+    .await;
+    assert_eq!(
+        suspended["result"]["data"]["suspendedLabel"], "Cliente Ana",
+        "{suspended}"
+    );
+
+    let preview = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "sales.previewDiscard",
+                Some(&json!({ "saleId": "draft-1" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(preview["result"]["data"]["controlled"], false, "{preview}");
+    assert_eq!(
+        preview["result"]["data"]["approval"]["required"], false,
+        "{preview}"
+    );
+
+    // Admin carries over the parked draft on admin's device.
+    let carried = send(
+        &app,
+        admin_cmd("sales.carryOver", &json!({ "saleId": "draft-1" }), 11),
+    )
+    .await;
+    assert_eq!(carried["result"]["data"]["id"], "draft-1", "{carried}");
+    assert!(carried["result"]["data"]["carriedOverAt"].is_string());
+
+    // Admin reprints foreign-site completed sale; reprintCount increments to 1 and replays idempotently.
+    let reprinted = send(
+        &app,
+        admin_cmd(
+            "sales.getForReprint",
+            &json!({ "saleId": "sale-s2", "reason": "customer_request" }),
+            12,
+        ),
+    )
+    .await;
+    assert_eq!(
+        reprinted["result"]["data"]["reprintCount"], 1,
+        "{reprinted}"
+    );
+
+    let replay_reprint = send(
+        &app,
+        admin_cmd(
+            "sales.getForReprint",
+            &json!({ "saleId": "sale-s2", "reason": "customer_request" }),
+            12,
+        ),
+    )
+    .await;
+    assert_eq!(
+        replay_reprint["result"]["data"]["reprintCount"], 1,
+        "idempotent replay must not increment reprintCount twice: {replay_reprint}"
+    );
+
+    // Resume draft-1 back onto admin device and verify returnableToday returns sale-s2 on site s2.
+    let resumed = send(
+        &app,
+        admin_cmd("sales.resume", &json!({ "saleId": "draft-1" }), 13),
+    )
+    .await;
+    assert!(
+        resumed["result"]["data"]["suspendedAt"].is_null(),
+        "{resumed}"
+    );
+    let mut ret_req = signed(&admin_token, get_query("sales.returnableToday", None));
+    ret_req
+        .headers_mut()
+        .insert("x-site-id", "s2".parse().unwrap());
+    let ret_today = send(&app, ret_req).await;
+    assert_eq!(
+        ret_today["result"]["data"][0]["id"], "sale-s2",
+        "{ret_today}"
+    );
+}
