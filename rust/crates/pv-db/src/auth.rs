@@ -1083,6 +1083,9 @@ pub fn resolve_record_site_for_paired_guard(
         "cash_session_handoffs" => {
             "SELECT site_id FROM cash_session_handoffs WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "fiscal_numbering_resolutions" => {
+            "SELECT site_id FROM fiscal_numbering_resolutions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn

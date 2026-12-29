@@ -686,6 +686,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "restaurantTables.getById" | "restaurantTables.update" | "restaurantTables.archive" => {
             Some(("restaurant_tables", "id"))
         }
+        "fiscalNumbering.activate" | "fiscalNumbering.retire" | "fiscalNumbering.remove" => {
+            Some(("fiscal_numbering_resolutions", "id"))
+        }
         "cashSessions.movements"
         | "cashSessions.pendingChecks"
         | "cashSessions.dayCloseSummary"
@@ -716,7 +719,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
 fn is_optional_site_filter_path(path: &str) -> bool {
     matches!(
         path,
-        "inventory.listMovements"
+        "fiscalNumbering.list"
+            | "fiscalNumbering.usage"
+            | "inventory.listMovements"
             | "managerApprovals.queue"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"

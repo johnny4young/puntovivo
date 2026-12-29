@@ -1869,3 +1869,326 @@ async fn restaurant_tables_serials_transfer_destinations_and_data_retention_cont
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn fiscal_numbering_delivery_orders_and_reservations_contract() {
+    let shop = Shop::new(
+        "INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'm', 'R1', 50000, 52000, '[]');
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-del', 't', 'cs1', 'V-DEL-1', 'completed', 'm', 2000, 0, 0, 2000, 'COP', 'cash', 'paid');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-del', 'sale-del', 'p', 'un', 1, 2, 1000, 0, 'iva', 0, 400, 2000, 1);",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Enable dine-in & delivery modules.
+    for (idx, module_id) in [(60u8, "dine-in"), (61u8, "delivery")] {
+        let res = send(
+            &app,
+            admin_cmd(
+                "modules.setActive",
+                &json!({ "moduleId": module_id, "enabled": true }),
+                idx,
+            ),
+        )
+        .await;
+        assert_eq!(res["result"]["data"]["enabled"], true, "{res}");
+    }
+
+    // 1. fiscalNumbering: create active DEE + scheduled DEE -> overlap rejected -> activate -> retire -> remove.
+    let fn1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.create",
+                &json!({
+                    "siteId": "s",
+                    "kind": "DEE",
+                    "resolutionNumber": "18760000001",
+                    "resolutionDate": "2026-01-01",
+                    "prefix": "POS",
+                    "fromNumber": 1,
+                    "toNumber": 500,
+                    "validFrom": "2026-01-01",
+                    "validUntil": "2027-12-31",
+                    "environment": "habilitacion"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(fn1["result"]["data"]["status"], "active", "{fn1}");
+    let fn1_id = fn1["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let fn_overlap = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.create",
+                &json!({
+                    "siteId": "s",
+                    "kind": "DEE",
+                    "resolutionNumber": "18760000002",
+                    "resolutionDate": "2026-01-01",
+                    "prefix": "POS",
+                    "fromNumber": 450,
+                    "toNumber": 600,
+                    "validFrom": "2026-01-01",
+                    "validUntil": "2027-12-31",
+                    "environment": "habilitacion"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        fn_overlap["error"]["data"]["errorCode"],
+        "FISCAL_NUMBERING_RANGE_OVERLAP"
+    );
+
+    let fn2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.create",
+                &json!({
+                    "siteId": "s",
+                    "kind": "DEE",
+                    "resolutionNumber": "18760000003",
+                    "resolutionDate": "2026-01-01",
+                    "prefix": "POS",
+                    "fromNumber": 501,
+                    "toNumber": 1000,
+                    "validFrom": "2026-01-01",
+                    "validUntil": "2027-12-31",
+                    "environment": "habilitacion"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(fn2["result"]["data"]["status"], "scheduled", "{fn2}");
+    let fn2_id = fn2["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let usage = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("fiscalNumbering.usage", Some(&json!({}))),
+        ),
+    )
+    .await;
+    assert_eq!(usage["result"]["data"][0]["hasScheduledSuccessor"], false);
+
+    let act = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("fiscalNumbering.activate", &json!({ "id": fn2_id })),
+        ),
+    )
+    .await;
+    assert_eq!(act["result"]["data"]["status"], "active", "{act}");
+
+    let ret = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.retire",
+                &json!({ "id": fn2_id, "reason": "Reemplazo de prueba" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ret["result"]["data"]["status"], "retired", "{ret}");
+
+    let rem = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("fiscalNumbering.remove", &json!({ "id": fn1_id })),
+        ),
+    )
+    .await;
+    assert_eq!(rem["result"]["data"]["id"], fn1_id);
+
+    // 2. deliveryOrders: saleOptions -> createFromSale (idempotent replay) -> advance -> counts + get.
+    let opts = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "deliveryOrders.saleOptions",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(opts["result"]["data"][0]["id"], "sale-del", "{opts}");
+
+    let del_in = json!({
+        "siteId": "s",
+        "saleId": "sale-del",
+        "customerName": "Ana Gomez",
+        "address": "Calle 10 # 5-20"
+    });
+    let del1 = send(
+        &app,
+        admin_cmd("deliveryOrders.createFromSale", &del_in, 62),
+    )
+    .await;
+    assert_eq!(del1["result"]["data"]["status"], "accepted", "{del1}");
+    let del_id = del1["result"]["data"]["id"].as_str().unwrap().to_string();
+    let del1_replay = send(
+        &app,
+        admin_cmd("deliveryOrders.createFromSale", &del_in, 62),
+    )
+    .await;
+    assert_eq!(del1_replay["result"]["data"]["id"], del_id);
+
+    let adv1 = send(
+        &app,
+        admin_cmd(
+            "deliveryOrders.advance",
+            &json!({
+                "siteId": "s",
+                "id": del_id,
+                "expectedVersion": 1,
+                "toStatus": "preparing"
+            }),
+            63,
+        ),
+    )
+    .await;
+    assert_eq!(adv1["result"]["data"]["status"], "preparing", "{adv1}");
+
+    let counts = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("deliveryOrders.counts", Some(&json!({ "siteId": "s" }))),
+        ),
+    )
+    .await;
+    assert_eq!(counts["result"]["data"]["preparing"], 1, "{counts}");
+
+    // 3. reservations: create table -> create reservation -> update -> advance(arrived) -> get + list.
+    let tbl = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s", "name": "Mesa Res", "seatCount": 4 }),
+            ),
+        ),
+    )
+    .await;
+    let tbl_id = tbl["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let res_in = json!({
+        "siteId": "s",
+        "tableId": tbl_id,
+        "guestName": "Carlos Perez",
+        "partySize": 3,
+        "startsAt": "2099-01-01T19:00:00.000Z",
+        "endsAt": "2099-01-01T21:00:00.000Z"
+    });
+    let r1 = send(&app, admin_cmd("reservations.create", &res_in, 64)).await;
+    assert_eq!(r1["result"]["data"]["status"], "booked", "{r1}");
+    let res_id = r1["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let r_upd = send(
+        &app,
+        admin_cmd(
+            "reservations.update",
+            &json!({
+                "siteId": "s",
+                "id": res_id,
+                "expectedVersion": 1,
+                "tableId": tbl_id,
+                "guestName": "Carlos Perez",
+                "partySize": 4,
+                "startsAt": "2099-01-01T19:00:00.000Z",
+                "endsAt": "2099-01-01T21:00:00.000Z"
+            }),
+            65,
+        ),
+    )
+    .await;
+    assert_eq!(r_upd["result"]["data"]["version"], 2, "{r_upd}");
+
+    let r_arr = send(
+        &app,
+        admin_cmd(
+            "reservations.advance",
+            &json!({
+                "siteId": "s",
+                "id": res_id,
+                "expectedVersion": 2,
+                "toStatus": "arrived"
+            }),
+            66,
+        ),
+    )
+    .await;
+    assert_eq!(r_arr["result"]["data"]["status"], "arrived", "{r_arr}");
+
+    let r_detail = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "reservations.get",
+                Some(&json!({ "siteId": "s", "id": res_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        r_detail["result"]["data"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{r_detail}"
+    );
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

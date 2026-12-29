@@ -176,6 +176,24 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("dataRetention.preview", ProcedureKind::Query),
     ("dataRetention.update", ProcedureKind::Mutation),
     ("dataRetention.runNow", ProcedureKind::Mutation),
+    ("fiscalNumbering.list", ProcedureKind::Query),
+    ("fiscalNumbering.usage", ProcedureKind::Query),
+    ("fiscalNumbering.create", ProcedureKind::Mutation),
+    ("fiscalNumbering.activate", ProcedureKind::Mutation),
+    ("fiscalNumbering.retire", ProcedureKind::Mutation),
+    ("fiscalNumbering.remove", ProcedureKind::Mutation),
+    ("deliveryOrders.list", ProcedureKind::Query),
+    ("deliveryOrders.counts", ProcedureKind::Query),
+    ("deliveryOrders.get", ProcedureKind::Query),
+    ("deliveryOrders.saleOptions", ProcedureKind::Query),
+    ("deliveryOrders.create", ProcedureKind::Mutation),
+    ("deliveryOrders.createFromSale", ProcedureKind::Mutation),
+    ("deliveryOrders.advance", ProcedureKind::Mutation),
+    ("reservations.list", ProcedureKind::Query),
+    ("reservations.get", ProcedureKind::Query),
+    ("reservations.create", ProcedureKind::Mutation),
+    ("reservations.update", ProcedureKind::Mutation),
+    ("reservations.advance", ProcedureKind::Mutation),
     ("logos.list", ProcedureKind::Query),
     ("logos.create", ProcedureKind::Mutation),
     ("logos.update", ProcedureKind::Mutation),
@@ -932,6 +950,30 @@ async fn dispatch_rust_procedure(
         "dataRetention.preview" => procedures::data_retention::preview(state, ctx).await,
         "dataRetention.update" => procedures::data_retention::update(state, ctx, input).await,
         "dataRetention.runNow" => procedures::data_retention::run_now(state, ctx).await,
+        "fiscalNumbering.list" => procedures::fiscal_numbering::list(state, ctx, input).await,
+        "fiscalNumbering.usage" => procedures::fiscal_numbering::usage(state, ctx, input).await,
+        "fiscalNumbering.create" => procedures::fiscal_numbering::create(state, ctx, input).await,
+        "fiscalNumbering.activate" => {
+            procedures::fiscal_numbering::activate(state, ctx, input).await
+        }
+        "fiscalNumbering.retire" => procedures::fiscal_numbering::retire(state, ctx, input).await,
+        "fiscalNumbering.remove" => procedures::fiscal_numbering::remove(state, ctx, input).await,
+        "deliveryOrders.list" => procedures::delivery_orders::list(state, ctx, input).await,
+        "deliveryOrders.counts" => procedures::delivery_orders::counts(state, ctx, input).await,
+        "deliveryOrders.get" => procedures::delivery_orders::get(state, ctx, input).await,
+        "deliveryOrders.saleOptions" => {
+            procedures::delivery_orders::sale_options(state, ctx, input).await
+        }
+        "deliveryOrders.create" => procedures::delivery_orders::create(state, ctx, input).await,
+        "deliveryOrders.createFromSale" => {
+            procedures::delivery_orders::create_from_sale(state, ctx, input).await
+        }
+        "deliveryOrders.advance" => procedures::delivery_orders::advance(state, ctx, input).await,
+        "reservations.list" => procedures::reservations::list(state, ctx, input).await,
+        "reservations.get" => procedures::reservations::get(state, ctx, input).await,
+        "reservations.create" => procedures::reservations::create(state, ctx, input).await,
+        "reservations.update" => procedures::reservations::update(state, ctx, input).await,
+        "reservations.advance" => procedures::reservations::advance(state, ctx, input).await,
         "logos.list" => procedures::logos::list(state, ctx, input).await,
         "logos.create" => procedures::logos::create(state, ctx, input).await,
         "logos.update" => procedures::logos::update(state, ctx, input).await,
