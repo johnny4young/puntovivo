@@ -679,7 +679,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "sales.suspend"
         | "sales.resume"
         | "sales.previewDiscard"
-        | "sales.carryOver" => Some(("sales", "saleId")),
+        | "sales.carryOver"
+        | "sales.discardDraft"
+        | "sales.completeDraft" => Some(("sales", "saleId")),
         "sales.create" => Some(("restaurant_tables", "tableId")),
         "cashSessions.movements"
         | "cashSessions.pendingChecks"

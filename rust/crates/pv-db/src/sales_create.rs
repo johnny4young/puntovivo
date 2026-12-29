@@ -105,7 +105,7 @@ pub(crate) fn has_any_loss_prevention_rule_enabled(
 }
 
 /// Catalog price of a unit for a customer tier; mirrors the shared `resolveTierUnitPrice`.
-fn resolve_tier_unit_price(
+pub(crate) fn resolve_tier_unit_price(
     tier: i64,
     assignment_prices: [f64; 3],
     is_base_unit: bool,
@@ -701,22 +701,22 @@ struct ResolvedTaxComp {
     position: i64,
 }
 
-struct HeaderSnapshots {
-    customer_name: Option<String>,
-    customer_tax_id: Option<String>,
-    site_name: String,
-    cashier_name: Option<String>,
-    company_name: String,
-    company_tax_id: Option<String>,
-    company_address: Option<String>,
-    company_phone: Option<String>,
-    company_email: Option<String>,
-    company_logo_url: Option<String>,
-    template_id: Option<String>,
-    template_kind: Option<String>,
-    template_name: Option<String>,
-    template_layout_json: Option<String>,
-    receipt_locale: String,
+pub(crate) struct HeaderSnapshots {
+    pub(crate) customer_name: Option<String>,
+    pub(crate) customer_tax_id: Option<String>,
+    pub(crate) site_name: String,
+    pub(crate) cashier_name: Option<String>,
+    pub(crate) company_name: String,
+    pub(crate) company_tax_id: Option<String>,
+    pub(crate) company_address: Option<String>,
+    pub(crate) company_phone: Option<String>,
+    pub(crate) company_email: Option<String>,
+    pub(crate) company_logo_url: Option<String>,
+    pub(crate) template_id: Option<String>,
+    pub(crate) template_kind: Option<String>,
+    pub(crate) template_name: Option<String>,
+    pub(crate) template_layout_json: Option<String>,
+    pub(crate) receipt_locale: String,
 }
 
 fn validate_fraction_policy(
@@ -764,7 +764,7 @@ fn validate_fraction_policy(
     Ok(())
 }
 
-fn resolve_checkout_timing(
+pub(crate) fn resolve_checkout_timing(
     started_at: Option<&str>,
     completed_at: &str,
 ) -> (Option<String>, String) {
@@ -1939,7 +1939,7 @@ pub fn create_retail_sale_tx(
     })
 }
 
-fn resolve_header_snapshots(
+pub(crate) fn resolve_header_snapshots(
     conn: &Connection,
     tenant_id: &str,
     customer_id: Option<&str>,

@@ -43,6 +43,7 @@ pub mod register_zones;
 pub mod reports;
 pub mod sales;
 pub mod sales_create;
+pub mod sales_draft_lifecycle;
 pub mod sales_drafts;
 pub mod sales_read;
 pub mod sales_void;

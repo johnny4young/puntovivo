@@ -137,6 +137,8 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.previewDiscard", ProcedureKind::Query),
     ("sales.resume", ProcedureKind::Mutation),
     ("sales.suspend", ProcedureKind::Mutation),
+    ("sales.discardDraft", ProcedureKind::Mutation),
+    ("sales.completeDraft", ProcedureKind::Mutation),
     ("companies.getCurrent", ProcedureKind::Query),
     ("companies.getPricingSettings", ProcedureKind::Query),
     ("companies.acknowledgeSetup", ProcedureKind::Mutation),
@@ -813,6 +815,8 @@ async fn dispatch_rust_procedure(
         }
         "sales.resume" => procedures::sales_drafts::resume(state, ctx, input).await,
         "sales.suspend" => procedures::sales_drafts::suspend(state, ctx, input).await,
+        "sales.discardDraft" => procedures::sales_drafts::discard_draft(state, ctx, input).await,
+        "sales.completeDraft" => procedures::sales_drafts::complete_draft(state, ctx, input).await,
         "companies.getCurrent" => procedures::companies::companies_get_current(state, ctx).await,
         "companies.getPricingSettings" => {
             procedures::companies::companies_get_pricing_settings(state, ctx).await

@@ -395,7 +395,7 @@ pub fn read_sale_row(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn credit_inventory_balance_and_valuation_in_tx(
+pub(crate) fn credit_inventory_balance_and_valuation_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,

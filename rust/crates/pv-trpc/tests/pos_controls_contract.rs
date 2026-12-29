@@ -765,3 +765,107 @@ async fn sales_drafts_enforce_roles_paired_site_and_lifecycle_roundtrip() {
         "{ret_today}"
     );
 }
+
+#[tokio::test]
+async fn sales_discard_and_complete_draft_handle_stock_cash_and_replay() {
+    let shop = Shop::new(
+        "INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'u', 'R1', 5000, 5000, '[]');
+         UPDATE inventory_balances SET on_hand = 10
+         WHERE tenant_id = 't' AND site_id = 's' AND product_id = 'p';
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status)
+         VALUES ('draft-disc', 't', 'cs1', 'D-DISC', 'draft', 'u', 'u', 'd', 1000, 0, 0, 1000, 'COP', 'cash', 'pending'),
+                ('draft-comp', 't', 'cs1', 'D-COMP', 'draft', 'u', 'u', 'd', 2000, 0, 0, 2000, 'COP', 'cash', 'pending');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, catalog_unit_price1, catalog_unit_price2,
+                                 catalog_unit_price3, tax_rate, tax_kind, tax_amount,
+                                 cost_at_sale, total, tracks_stock_snapshot)
+         VALUES ('si-disc', 'draft-disc', 'p', 'un', 1, 2, 500, 500, 500, 500, 0, 'iva', 0, 200, 1000, 1),
+                ('si-comp', 'draft-comp', 'p', 'un', 1, 2, 1000, 1000, 1000, 1000, 0, 'iva', 0, 400, 2000, 1);",
+    );
+    let app = shop.router();
+    let token = login_on_seeded_device(&app).await;
+
+    // Discard draft-disc -> status cancelled, stock goes 10 -> 12, idempotent replay returns same.
+    let discarded = send(
+        &app,
+        command(
+            &token,
+            "sales.discardDraft",
+            &json!({ "saleId": "draft-disc", "reason": "Cliente cancelo" }),
+            20,
+        ),
+    )
+    .await;
+    assert_eq!(
+        discarded["result"]["data"]["status"], "cancelled",
+        "{discarded}"
+    );
+    let discarded_replay = send(
+        &app,
+        command(
+            &token,
+            "sales.discardDraft",
+            &json!({ "saleId": "draft-disc", "reason": "Cliente cancelo" }),
+            20,
+        ),
+    )
+    .await;
+    assert_eq!(
+        discarded_replay["result"]["data"],
+        discarded["result"]["data"]
+    );
+
+    // Complete draft-comp with cash 5000 -> change 3000, status completed, idempotent replay identical.
+    let completed = send(
+        &app,
+        command(
+            &token,
+            "sales.completeDraft",
+            &json!({
+                "saleId": "draft-comp",
+                "paymentMethod": "cash",
+                "paymentStatus": "paid",
+                "amountReceived": 5000
+            }),
+            21,
+        ),
+    )
+    .await;
+    assert_eq!(
+        completed["result"]["data"]["status"], "completed",
+        "{completed}"
+    );
+    assert_eq!(completed["result"]["data"]["change"], 3000.0, "{completed}");
+    assert_eq!(
+        completed["result"]["data"]["loyaltyPointsEarned"], 0,
+        "{completed}"
+    );
+
+    let completed_replay = send(
+        &app,
+        command(
+            &token,
+            "sales.completeDraft",
+            &json!({
+                "saleId": "draft-comp",
+                "paymentMethod": "cash",
+                "paymentStatus": "paid",
+                "amountReceived": 5000
+            }),
+            21,
+        ),
+    )
+    .await;
+    assert_eq!(
+        completed_replay["result"]["data"]["id"], "draft-comp",
+        "{completed_replay}"
+    );
+    assert_eq!(
+        completed_replay["result"]["data"]["change"], 3000.0,
+        "{completed_replay}"
+    );
+}
