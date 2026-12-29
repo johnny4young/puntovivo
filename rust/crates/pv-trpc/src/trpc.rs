@@ -147,7 +147,6 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.upsert", ProcedureKind::Mutation),
     ("companies.setLogo", ProcedureKind::Mutation),
     ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
-    ("companies.updateTelemetryOptIn", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
     ("discountSettings.update", ProcedureKind::Mutation),
     ("surfaces.list", ProcedureKind::Query),
@@ -894,9 +893,6 @@ async fn dispatch_rust_procedure(
         "companies.setLogo" => procedures::companies::companies_set_logo(state, ctx, input).await,
         "companies.updatePriceIncludesTax" => {
             procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
-        }
-        "companies.updateTelemetryOptIn" => {
-            procedures::companies::companies_update_telemetry_opt_in(state, ctx, input).await
         }
         "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
         "discountSettings.update" => {

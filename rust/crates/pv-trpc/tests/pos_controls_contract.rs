@@ -1085,35 +1085,17 @@ async fn shell_settings_logos_observability_and_provider_assignments_contract() 
         "{opted_out_vital}"
     );
 
-    // 2. companies.updateTelemetryOptIn (admin only) enables telemetry and appends to audit chain.
-    let cashier_opt = send(
-        &app,
-        signed(
-            &cashier_token,
-            post_mutation(
-                "companies.updateTelemetryOptIn",
-                &json!({ "optedIn": true }),
-            ),
-        ),
-    )
-    .await;
-    assert_eq!(cashier_opt["error"]["data"]["code"], "FORBIDDEN");
-
-    let opted_in = send(
-        &app,
-        signed(
-            &admin_token,
-            post_mutation(
-                "companies.updateTelemetryOptIn",
-                &json!({ "optedIn": true }),
-            ),
-        ),
-    )
-    .await;
-    assert_eq!(
-        opted_in["result"]["data"]["telemetryOptIn"], true,
-        "{opted_in}"
-    );
+    // 2. Enable telemetryOptIn directly (companies.updateTelemetryOptIn stays on Fastify
+    //    so consent revocation clears Fastify's per-process opt-in cache immediately).
+    Connection::open(&shop.config.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE tenants
+             SET settings = json_set(COALESCE(settings, '{}'), '$.telemetryOptIn', json('true'))
+             WHERE id = 't'",
+            [],
+        )
+        .unwrap();
 
     // Now authenticated web vital + task measurement are accepted and retrievable.
     let auth_vital = send(
@@ -1454,14 +1436,14 @@ async fn shell_settings_logos_observability_and_provider_assignments_contract() 
         json!(["cat2", "cat1"])
     );
 
-    // Verify audit chain integrity after telemetry + module toggles.
+    // Verify audit chain integrity after module toggle.
     let chain = send(
         &app,
         signed(&admin_token, get_query("auditLogs.verifyChain", None)),
     )
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
-    assert_eq!(chain["result"]["data"]["checkedCount"], 2, "{chain}");
+    assert_eq!(chain["result"]["data"]["checkedCount"], 1, "{chain}");
 }
 
 #[tokio::test]
