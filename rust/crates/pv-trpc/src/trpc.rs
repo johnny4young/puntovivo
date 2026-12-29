@@ -204,6 +204,61 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
         "promotions.activateExpirySuggestion",
         ProcedureKind::Mutation,
     ),
+    ("passwordPolicy.get", ProcedureKind::Query),
+    ("passwordPolicy.update", ProcedureKind::Mutation),
+    ("registerZones.set", ProcedureKind::Mutation),
+    ("loyalty.forCustomer", ProcedureKind::Query),
+    ("loyalty.settings", ProcedureKind::Query),
+    ("loyalty.updateSettings", ProcedureKind::Mutation),
+    ("loyalty.adjust", ProcedureKind::Mutation),
+    ("identificationTypes.list", ProcedureKind::Query),
+    ("identificationTypes.getById", ProcedureKind::Query),
+    ("identificationTypes.create", ProcedureKind::Mutation),
+    ("identificationTypes.update", ProcedureKind::Mutation),
+    ("identificationTypes.delete", ProcedureKind::Mutation),
+    ("identificationTypes.search", ProcedureKind::Query),
+    ("personTypes.list", ProcedureKind::Query),
+    ("personTypes.getById", ProcedureKind::Query),
+    ("personTypes.create", ProcedureKind::Mutation),
+    ("personTypes.update", ProcedureKind::Mutation),
+    ("personTypes.delete", ProcedureKind::Mutation),
+    ("personTypes.search", ProcedureKind::Query),
+    ("regimeTypes.list", ProcedureKind::Query),
+    ("regimeTypes.getById", ProcedureKind::Query),
+    ("regimeTypes.create", ProcedureKind::Mutation),
+    ("regimeTypes.update", ProcedureKind::Mutation),
+    ("regimeTypes.delete", ProcedureKind::Mutation),
+    ("regimeTypes.search", ProcedureKind::Query),
+    ("clientTypes.list", ProcedureKind::Query),
+    ("clientTypes.getById", ProcedureKind::Query),
+    ("clientTypes.create", ProcedureKind::Mutation),
+    ("clientTypes.update", ProcedureKind::Mutation),
+    ("clientTypes.delete", ProcedureKind::Mutation),
+    ("clientTypes.search", ProcedureKind::Query),
+    ("commercialActivities.list", ProcedureKind::Query),
+    ("commercialActivities.getById", ProcedureKind::Query),
+    ("commercialActivities.create", ProcedureKind::Mutation),
+    ("commercialActivities.update", ProcedureKind::Mutation),
+    ("commercialActivities.delete", ProcedureKind::Mutation),
+    ("commercialActivities.search", ProcedureKind::Query),
+    ("countries.list", ProcedureKind::Query),
+    ("countries.getById", ProcedureKind::Query),
+    ("countries.create", ProcedureKind::Mutation),
+    ("countries.update", ProcedureKind::Mutation),
+    ("countries.delete", ProcedureKind::Mutation),
+    ("countries.search", ProcedureKind::Query),
+    ("departments.list", ProcedureKind::Query),
+    ("departments.getById", ProcedureKind::Query),
+    ("departments.create", ProcedureKind::Mutation),
+    ("departments.update", ProcedureKind::Mutation),
+    ("departments.delete", ProcedureKind::Mutation),
+    ("departments.search", ProcedureKind::Query),
+    ("cities.list", ProcedureKind::Query),
+    ("cities.getById", ProcedureKind::Query),
+    ("cities.create", ProcedureKind::Mutation),
+    ("cities.update", ProcedureKind::Mutation),
+    ("cities.delete", ProcedureKind::Mutation),
+    ("cities.search", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -815,6 +870,333 @@ async fn dispatch_rust_procedure(
         "promotions.activateExpirySuggestion" => {
             procedures::promotions::activate_expiry_suggestion(state, ctx, input).await
         }
+        "passwordPolicy.get" => procedures::password_policy::get(state, ctx).await,
+        "passwordPolicy.update" => procedures::password_policy::update(state, ctx, input).await,
+        "registerZones.set" => procedures::register_zones::set(state, ctx, input).await,
+        "loyalty.forCustomer" => procedures::loyalty::for_customer(state, ctx, input).await,
+        "loyalty.settings" => procedures::loyalty::settings(state, ctx).await,
+        "loyalty.updateSettings" => procedures::loyalty::update_settings(state, ctx, input).await,
+        "loyalty.adjust" => procedures::loyalty::adjust(state, ctx, input).await,
+        "identificationTypes.list" => {
+            procedures::customer_catalogs::list(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::IdentificationTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "identificationTypes.getById" => {
+            procedures::customer_catalogs::get_by_id(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::IdentificationTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "identificationTypes.create" => {
+            procedures::customer_catalogs::create(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::IdentificationTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "identificationTypes.update" => {
+            procedures::customer_catalogs::update(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::IdentificationTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "identificationTypes.delete" => {
+            procedures::customer_catalogs::delete(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::IdentificationTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "identificationTypes.search" => {
+            procedures::customer_catalogs::search(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::IdentificationTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "personTypes.list" => {
+            procedures::customer_catalogs::list(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::PersonTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "personTypes.getById" => {
+            procedures::customer_catalogs::get_by_id(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::PersonTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "personTypes.create" => {
+            procedures::customer_catalogs::create(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::PersonTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "personTypes.update" => {
+            procedures::customer_catalogs::update(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::PersonTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "personTypes.delete" => {
+            procedures::customer_catalogs::delete(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::PersonTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "personTypes.search" => {
+            procedures::customer_catalogs::search(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::PersonTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "regimeTypes.list" => {
+            procedures::customer_catalogs::list(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::RegimeTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "regimeTypes.getById" => {
+            procedures::customer_catalogs::get_by_id(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::RegimeTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "regimeTypes.create" => {
+            procedures::customer_catalogs::create(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::RegimeTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "regimeTypes.update" => {
+            procedures::customer_catalogs::update(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::RegimeTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "regimeTypes.delete" => {
+            procedures::customer_catalogs::delete(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::RegimeTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "regimeTypes.search" => {
+            procedures::customer_catalogs::search(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::RegimeTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "clientTypes.list" => {
+            procedures::customer_catalogs::list(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::ClientTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "clientTypes.getById" => {
+            procedures::customer_catalogs::get_by_id(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::ClientTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "clientTypes.create" => {
+            procedures::customer_catalogs::create(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::ClientTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "clientTypes.update" => {
+            procedures::customer_catalogs::update(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::ClientTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "clientTypes.delete" => {
+            procedures::customer_catalogs::delete(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::ClientTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "clientTypes.search" => {
+            procedures::customer_catalogs::search(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::ClientTypes,
+                path,
+                input,
+            )
+            .await
+        }
+        "commercialActivities.list" => {
+            procedures::customer_catalogs::list(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::CommercialActivities,
+                path,
+                input,
+            )
+            .await
+        }
+        "commercialActivities.getById" => {
+            procedures::customer_catalogs::get_by_id(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::CommercialActivities,
+                path,
+                input,
+            )
+            .await
+        }
+        "commercialActivities.create" => {
+            procedures::customer_catalogs::create(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::CommercialActivities,
+                path,
+                input,
+            )
+            .await
+        }
+        "commercialActivities.update" => {
+            procedures::customer_catalogs::update(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::CommercialActivities,
+                path,
+                input,
+            )
+            .await
+        }
+        "commercialActivities.delete" => {
+            procedures::customer_catalogs::delete(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::CommercialActivities,
+                path,
+                input,
+            )
+            .await
+        }
+        "commercialActivities.search" => {
+            procedures::customer_catalogs::search(
+                state,
+                ctx,
+                pv_db::customer_catalogs::CustomerCatalogKind::CommercialActivities,
+                path,
+                input,
+            )
+            .await
+        }
+        "countries.list" => procedures::geography::countries_list(state, ctx, input).await,
+        "countries.getById" => procedures::geography::countries_get_by_id(state, ctx, input).await,
+        "countries.create" => procedures::geography::countries_create(state, ctx, input).await,
+        "countries.update" => procedures::geography::countries_update(state, ctx, input).await,
+        "countries.delete" => procedures::geography::countries_delete(state, ctx, input).await,
+        "countries.search" => procedures::geography::countries_search(state, ctx, input).await,
+        "departments.list" => procedures::geography::departments_list(state, ctx, input).await,
+        "departments.getById" => {
+            procedures::geography::departments_get_by_id(state, ctx, input).await
+        }
+        "departments.create" => procedures::geography::departments_create(state, ctx, input).await,
+        "departments.update" => procedures::geography::departments_update(state, ctx, input).await,
+        "departments.delete" => procedures::geography::departments_delete(state, ctx, input).await,
+        "departments.search" => procedures::geography::departments_search(state, ctx, input).await,
+        "cities.list" => procedures::geography::cities_list(state, ctx, input).await,
+        "cities.getById" => procedures::geography::cities_get_by_id(state, ctx, input).await,
+        "cities.create" => procedures::geography::cities_create(state, ctx, input).await,
+        "cities.update" => procedures::geography::cities_update(state, ctx, input).await,
+        "cities.delete" => procedures::geography::cities_delete(state, ctx, input).await,
+        "cities.search" => procedures::geography::cities_search(state, ctx, input).await,
         _ => ProcedureOutcome::FallbackToFastify,
     }
 }

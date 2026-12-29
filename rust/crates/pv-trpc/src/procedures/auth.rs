@@ -31,7 +31,26 @@ const REFRESH_RATE_LIMIT_MAX: u32 = 30;
 const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
 const REFRESH_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
 
+/// Mirrors `isE2eBypassEnabled` in `trpc/middleware/procedureRateLimit.ts`.
+fn is_e2e_rate_limit_bypass() -> bool {
+    if std::env::var("PUNTOVIVO_E2E").ok().as_deref() != Some("1") {
+        return false;
+    }
+    let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV")
+        .ok()
+        .or_else(|| std::env::var("NODE_ENV").ok());
+    if runtime_env.as_deref() == Some("production") {
+        return false;
+    }
+    matches!(runtime_env.as_deref(), Some("development") | Some("test"))
+        || std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").is_some()
+        || std::env::var("CI").ok().as_deref() == Some("true")
+}
+
 fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
+    if is_e2e_rate_limit_bypass() {
+        return None;
+    }
     static BUCKETS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
     let mut map = BUCKETS
         .get_or_init(|| Mutex::new(HashMap::new()))
