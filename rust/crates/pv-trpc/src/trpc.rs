@@ -156,6 +156,26 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("whatsNew.publish", ProcedureKind::Mutation),
     ("restaurantSettings.get", ProcedureKind::Query),
     ("restaurantSettings.update", ProcedureKind::Mutation),
+    ("restaurantTables.list", ProcedureKind::Query),
+    ("restaurantTables.listWithDraftStatus", ProcedureKind::Query),
+    ("restaurantTables.listSummary", ProcedureKind::Query),
+    ("restaurantTables.getById", ProcedureKind::Query),
+    ("restaurantTables.create", ProcedureKind::Mutation),
+    ("restaurantTables.update", ProcedureKind::Mutation),
+    ("restaurantTables.archive", ProcedureKind::Mutation),
+    ("productSerials.receive", ProcedureKind::Mutation),
+    ("productSerials.list", ProcedureKind::Query),
+    ("productSerials.hasTrackedProducts", ProcedureKind::Query),
+    ("productSerials.lookup", ProcedureKind::Query),
+    ("transferDestinations.list", ProcedureKind::Query),
+    ("transferDestinations.set", ProcedureKind::Mutation),
+    ("transferDestinations.reorder", ProcedureKind::Mutation),
+    ("transferDestinations.remove", ProcedureKind::Mutation),
+    ("transferDestinations.forCharge", ProcedureKind::Query),
+    ("dataRetention.get", ProcedureKind::Query),
+    ("dataRetention.preview", ProcedureKind::Query),
+    ("dataRetention.update", ProcedureKind::Mutation),
+    ("dataRetention.runNow", ProcedureKind::Mutation),
     ("logos.list", ProcedureKind::Query),
     ("logos.create", ProcedureKind::Mutation),
     ("logos.update", ProcedureKind::Mutation),
@@ -872,6 +892,46 @@ async fn dispatch_rust_procedure(
         "restaurantSettings.update" => {
             procedures::restaurant_settings::update(state, ctx, input).await
         }
+        "restaurantTables.list" => procedures::restaurant_tables::list(state, ctx, input).await,
+        "restaurantTables.listWithDraftStatus" => {
+            procedures::restaurant_tables::list_with_draft_status(state, ctx, input).await
+        }
+        "restaurantTables.listSummary" => {
+            procedures::restaurant_tables::list_summary(state, ctx, input).await
+        }
+        "restaurantTables.getById" => {
+            procedures::restaurant_tables::get_by_id(state, ctx, input).await
+        }
+        "restaurantTables.create" => procedures::restaurant_tables::create(state, ctx, input).await,
+        "restaurantTables.update" => procedures::restaurant_tables::update(state, ctx, input).await,
+        "restaurantTables.archive" => {
+            procedures::restaurant_tables::archive(state, ctx, input).await
+        }
+        "productSerials.receive" => procedures::product_serials::receive(state, ctx, input).await,
+        "productSerials.list" => procedures::product_serials::list(state, ctx, input).await,
+        "productSerials.hasTrackedProducts" => {
+            procedures::product_serials::has_tracked_products(state, ctx).await
+        }
+        "productSerials.lookup" => procedures::product_serials::lookup(state, ctx, input).await,
+        "transferDestinations.list" => {
+            procedures::transfer_destinations::list(state, ctx, input).await
+        }
+        "transferDestinations.set" => {
+            procedures::transfer_destinations::set(state, ctx, input).await
+        }
+        "transferDestinations.reorder" => {
+            procedures::transfer_destinations::reorder(state, ctx, input).await
+        }
+        "transferDestinations.remove" => {
+            procedures::transfer_destinations::remove(state, ctx, input).await
+        }
+        "transferDestinations.forCharge" => {
+            procedures::transfer_destinations::for_charge(state, ctx, input).await
+        }
+        "dataRetention.get" => procedures::data_retention::get(state, ctx).await,
+        "dataRetention.preview" => procedures::data_retention::preview(state, ctx).await,
+        "dataRetention.update" => procedures::data_retention::update(state, ctx, input).await,
+        "dataRetention.runNow" => procedures::data_retention::run_now(state, ctx).await,
         "logos.list" => procedures::logos::list(state, ctx, input).await,
         "logos.create" => procedures::logos::create(state, ctx, input).await,
         "logos.update" => procedures::logos::update(state, ctx, input).await,

@@ -1463,3 +1463,409 @@ async fn shell_settings_logos_observability_and_provider_assignments_contract() 
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
     assert_eq!(chain["result"]["data"]["checkedCount"], 2, "{chain}");
 }
+
+#[tokio::test]
+async fn restaurant_tables_serials_transfer_destinations_and_data_retention_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-paired-s1', 't', 'hub_client', 'Paired S1', 'u', 'u', 1, 's', '2026-01-01', '2026-01-01');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost,
+                               tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active)
+         VALUES ('p-ser', 't', 'Router Pro', 'RTR-1', 150000, 90000, 1, 0, 1, 'standard', 1);
+         INSERT INTO sync_outbox (id, tenant_id, status, entity_type, entity_id, operation,
+                                  conflict_policy, payload, payload_version, attempts, priority,
+                                  created_at, updated_at)
+         VALUES ('so-old', 't', 'synced', 'products', 'p', 'update', 'auto_lww', '{}', 4, 0, 0,
+                 '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let paired_cashier_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "u@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    // 1. restaurantTables gated behind dine-in -> enable dine-in -> CRUD + paired-site guard.
+    let blocked_tables = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("restaurantTables.list", Some(&json!({ "siteId": "s" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        blocked_tables["error"]["data"]["errorCode"],
+        "MODULE_NOT_ACTIVATED"
+    );
+
+    let mut enable_req = command(
+        &admin_token,
+        "modules.setActive",
+        &json!({ "moduleId": "dine-in", "enabled": true }),
+        50,
+    );
+    enable_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let enabled = send(&app, enable_req).await;
+    assert_eq!(enabled["result"]["data"]["enabled"], true, "{enabled}");
+
+    let t1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s", "name": "Mesa 1", "seatCount": 4, "area": "Terraza" }),
+            ),
+        ),
+    )
+    .await;
+    let t1_id = t1["result"]["data"]["id"].as_str().unwrap().to_string();
+    let t2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s2", "name": "Mesa S2", "seatCount": 2 }),
+            ),
+        ),
+    )
+    .await;
+    let t2_id = t2["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    // Paired cashier on site 's' cannot read table on site 's2'.
+    let mut foreign_table_req = signed(
+        &paired_cashier_token,
+        get_query("restaurantTables.getById", Some(&json!({ "id": t2_id }))),
+    );
+    foreign_table_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let foreign_res = send(&app, foreign_table_req).await;
+    assert_eq!(
+        foreign_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{foreign_res}"
+    );
+
+    // Duplicate active name -> CONFLICT; update + archive idempotent.
+    let dup = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s", "name": "Mesa 1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        dup["error"]["data"]["errorCode"],
+        "RESTAURANT_TABLE_NAME_DUPLICATE"
+    );
+
+    let summary = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "restaurantTables.listSummary",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(summary["result"]["data"]["totalItems"], 1, "{summary}");
+    assert_eq!(summary["result"]["data"]["items"][0]["state"], "free");
+
+    let arch1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("restaurantTables.archive", &json!({ "id": t1_id })),
+        ),
+    )
+    .await;
+    assert_eq!(arch1["result"]["data"]["isActive"], false);
+    let arch2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("restaurantTables.archive", &json!({ "id": t1_id })),
+        ),
+    )
+    .await;
+    assert_eq!(arch2["result"]["data"]["isActive"], false);
+
+    // 2. productSerials: strict ISO date rejection, receive, cashier cost masking, lookup.
+    let tracked = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("productSerials.hasTrackedProducts", None),
+        ),
+    )
+    .await;
+    assert_eq!(tracked["result"]["data"]["hasTrackedProducts"], true);
+
+    let bad_date = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "productSerials.receive",
+                &json!({
+                    "siteId": "s",
+                    "productId": "p-ser",
+                    "serialNumbers": ["sn-001"],
+                    "unitCost": 90000,
+                    "warrantyExpiresAt": "2026-02-30"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_date["error"]["data"]["code"], "BAD_REQUEST");
+
+    let rec = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "productSerials.receive",
+                &json!({
+                    "siteId": "s",
+                    "productId": "p-ser",
+                    "serialNumbers": ["sn-001", "sn-002"],
+                    "unitCost": 90000,
+                    "warrantyExpiresAt": "2027-12-31"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(rec["result"]["data"]["count"], 2, "{rec}");
+    assert_eq!(rec["result"]["data"]["items"][0]["serialNumber"], "SN-001");
+
+    let mut cashier_list_req = signed(
+        &paired_cashier_token,
+        get_query(
+            "productSerials.list",
+            Some(&json!({ "siteId": "s", "productId": "p-ser", "sellableOnly": true })),
+        ),
+    );
+    cashier_list_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let cashier_list = send(&app, cashier_list_req).await;
+    assert_eq!(
+        cashier_list["result"]["data"]["items"][0]["unitCost"],
+        Value::Null,
+        "cashier must not see serial unitCost: {cashier_list}"
+    );
+
+    let lookup = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "productSerials.lookup",
+                Some(&json!({ "serialNumber": "sn-001" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        lookup["result"]["data"]["items"][0]["productSku"], "RTR-1",
+        "{lookup}"
+    );
+
+    // 3. transferDestinations: set, duplicate check, reorder, forCharge, remove.
+    let set1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.set",
+                &json!({
+                    "siteId": "s",
+                    "kind": "nequi",
+                    "account": "+57 300 123 4567",
+                    "holderName": "Tienda Test"
+                }),
+            ),
+        ),
+    )
+    .await;
+    let d1_id = set1["result"]["data"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(set1["result"]["data"][0]["account"], "3001234567");
+
+    let set2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.set",
+                &json!({
+                    "siteId": "s",
+                    "kind": "bank_account",
+                    "account": "1234567890",
+                    "bankName": "Bancolombia",
+                    "accountType": "savings"
+                }),
+            ),
+        ),
+    )
+    .await;
+    let d2_id = set2["result"]["data"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let reordered = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.reorder",
+                &json!({ "siteId": "s", "ids": [d2_id, d1_id] }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(reordered["result"]["data"][0]["id"], d2_id);
+
+    let charge = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "transferDestinations.forCharge",
+                Some(&json!({ "siteId": "s", "amount": 25000, "locale": "es" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(charge["result"]["data"]["autoConfirm"], false, "{charge}");
+    assert_eq!(
+        charge["result"]["data"]["destinations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        charge["result"]["data"]["destinations"][0]["qr"]["amountIncluded"],
+        true
+    );
+
+    let removed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.remove",
+                &json!({ "siteId": "s", "id": d2_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(removed["result"]["data"].as_array().unwrap().len(), 1);
+    assert_eq!(removed["result"]["data"][0]["position"], 0);
+
+    // 4. dataRetention: get, preview (sees so-old), update (validates privacy >= op), runNow.
+    let bad_ret = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "dataRetention.update",
+                &json!({
+                    "operationalAuditDays": 500,
+                    "privacyAuditDays": 400,
+                    "aiAuditDays": 90,
+                    "syncedOutboxDays": 14
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_ret["error"]["data"]["code"], "BAD_REQUEST");
+
+    let upd_ret = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "dataRetention.update",
+                &json!({
+                    "operationalAuditDays": 400,
+                    "privacyAuditDays": 500,
+                    "aiAuditDays": 90,
+                    "syncedOutboxDays": 14
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(upd_ret["result"]["data"]["policy"]["syncedOutboxDays"], 14);
+
+    let prev_ret = send(
+        &app,
+        signed(&admin_token, get_query("dataRetention.preview", None)),
+    )
+    .await;
+    assert_eq!(
+        prev_ret["result"]["data"]["syncedOutboxRows"]["count"], 1,
+        "{prev_ret}"
+    );
+
+    let sweep = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("dataRetention.runNow", &json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        sweep["result"]["data"]["deleted"]["syncedOutboxRows"], 1,
+        "{sweep}"
+    );
+
+    // Audit chain intact across all 4 namespaces!
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

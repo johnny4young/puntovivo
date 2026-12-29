@@ -683,6 +683,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "sales.discardDraft"
         | "sales.completeDraft" => Some(("sales", "saleId")),
         "sales.create" => Some(("restaurant_tables", "tableId")),
+        "restaurantTables.getById" | "restaurantTables.update" | "restaurantTables.archive" => {
+            Some(("restaurant_tables", "id"))
+        }
         "cashSessions.movements"
         | "cashSessions.pendingChecks"
         | "cashSessions.dayCloseSummary"
