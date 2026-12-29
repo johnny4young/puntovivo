@@ -3055,6 +3055,11 @@ async fn each_sale_command_with(last_write: &str) -> Vec<(&'static str, Shop, Va
         ),
         ("sales.suspend", json!({ "saleId": "draft" })),
         ("sales.resume", json!({ "saleId": "parked" })),
+        (
+            "sales.create",
+            json!({ "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 }] }),
+        ),
+        ("sales.void", json!({ "id": "sold", "reason": "r" })),
     ] {
         let shop = Shop::new(&format!(
             "UPDATE users SET role = 'admin' WHERE id = 'u';
@@ -3086,7 +3091,7 @@ async fn each_sale_command_with(last_write: &str) -> Vec<(&'static str, Shop, Va
         Connection::open(&shop.config.db_path)
             .unwrap()
             .execute_batch(
-                "DROP TRIGGER last_write; UPDATE sales SET notes = NULL;
+                "DROP TRIGGER last_write; UPDATE sales SET notes = NULL, carried_over_at = NULL;
                  DELETE FROM sale_payments WHERE id = 'late';",
             )
             .unwrap();
@@ -3122,8 +3127,10 @@ async fn a_committed_sale_command_stays_succeeded_when_its_answer_cannot_be_read
 
 #[tokio::test]
 async fn a_committed_sale_command_answers_from_its_stored_result() {
-    // Rust cannot read a sale with a tracked transfer, so Fastify answers for it.
-    let needs_fastify = "INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, confirmation_status)
+    // Rust cannot read a sale with a tracked transfer, so Fastify answers for it. Only
+    // sales.void reads carried_over_at back.
+    let needs_fastify = "UPDATE sales SET carried_over_at = x'00';
+         INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, confirmation_status)
          SELECT 'late', 't', json_extract(NEW.result_ref, '$.' || (SELECT key FROM json_each(NEW.result_ref)) || '.saleId'),
                 'transfer', 1, 'confirmed';";
     for (path, shop, first, retry) in each_sale_command_with(needs_fastify).await {

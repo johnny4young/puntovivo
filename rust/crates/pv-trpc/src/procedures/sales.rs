@@ -29,6 +29,7 @@ use crate::envelope::{
     begin_critical_command, finish_critical_command_err, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::sales_drafts::settle_failed_sale_command;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
 #[derive(Debug, Deserialize)]
@@ -754,8 +755,9 @@ pub async fn create(
                 }
                 Err(err) => {
                     let trpc_err = map_create_sale_error(err);
-                    finish_critical_command_err(&db, &tenant_id, "sales.create", &cmd, &trpc_err);
-                    (ProcedureOutcome::Handled(Err(trpc_err)), None)
+                    let settled =
+                        settle_failed_sale_command(&db, &tenant_id, "sales.create", &cmd, trpc_err);
+                    (settled, None)
                 }
             }
         },
@@ -1047,8 +1049,9 @@ pub async fn void_sale(
                 }
                 Err(err) => {
                     let trpc_err = map_void_sale_error(err);
-                    finish_critical_command_err(&db, &tenant_id, "sales.void", &cmd, &trpc_err);
-                    (ProcedureOutcome::Handled(Err(trpc_err)), None)
+                    let settled =
+                        settle_failed_sale_command(&db, &tenant_id, "sales.void", &cmd, trpc_err);
+                    (settled, None)
                 }
             }
         },
