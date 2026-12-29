@@ -678,7 +678,10 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "sales.create" => Some(("restaurant_tables", "tableId")),
         "cashSessions.movements"
         | "cashSessions.pendingChecks"
-        | "cashSessions.dayCloseSummary" => Some(("cash_sessions", "sessionId")),
+        | "cashSessions.dayCloseSummary"
+        | "cashSessions.explainDifference"
+        | "cashSessions.submitCashierClosingNote" => Some(("cash_sessions", "sessionId")),
+        "cashSessions.receiveHandoff" => Some(("cash_session_handoffs", "handoffId")),
         "purchases.getById" | "purchases.returnPurchase" | "purchases.void" => {
             Some(("purchases", "id"))
         }

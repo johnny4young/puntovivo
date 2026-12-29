@@ -3,6 +3,7 @@
 pub mod audit_logs;
 pub mod auth;
 pub mod bootstrap;
+pub mod cash_session_controls;
 pub mod cash_sessions;
 pub mod catalog;
 pub mod companies;

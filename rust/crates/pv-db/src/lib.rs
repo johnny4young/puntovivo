@@ -7,6 +7,8 @@
 
 pub mod audit;
 pub mod auth;
+pub mod cash_handoffs;
+pub mod cash_session_reports;
 pub mod cash_sessions;
 pub mod catalog;
 pub mod companies;

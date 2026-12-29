@@ -751,7 +751,7 @@ pub fn calculate_cashier_items_per_minute(item_count: f64, duration_ms: f64) -> 
     Some(((item_count / effective_minutes) * 100.0).round() / 100.0)
 }
 
-fn serialize_denominations_json(denominations: &[CashSessionDenomination]) -> String {
+pub(crate) fn serialize_denominations_json(denominations: &[CashSessionDenomination]) -> String {
     let val = serde_json::to_value(denominations).unwrap_or_else(|_| Value::Array(Vec::new()));
     let norm = normalize_js_json(&val);
     serde_json::to_string(&norm).unwrap_or_else(|_| "[]".to_string())
@@ -1187,18 +1187,51 @@ pub fn open_cash_session_tx(
     denominations: &[CashSessionDenomination],
     operation_id: Option<&str>,
 ) -> Result<OpenCashSessionOutcome, OpenCashSessionError> {
+    open_cash_session_with_hook_tx(
+        conn,
+        anchor_key,
+        tenant_id,
+        site_id,
+        cashier_id,
+        role,
+        raw_register_name,
+        raw_opening_float,
+        denominations,
+        operation_id,
+        |_tx, _session_id, _opened_at| Ok::<(), OpenCashSessionError>(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn open_cash_session_with_hook_tx<E, F>(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    site_id: &str,
+    cashier_id: &str,
+    role: Option<&str>,
+    raw_register_name: &str,
+    raw_opening_float: f64,
+    denominations: &[CashSessionDenomination],
+    operation_id: Option<&str>,
+    within_tx: F,
+) -> Result<OpenCashSessionOutcome, E>
+where
+    E: From<OpenCashSessionError> + From<DbError> + From<rusqlite::Error>,
+    F: FnOnce(&rusqlite::Transaction<'_>, &str, &str) -> Result<(), E>,
+{
     let register_name = normalize_register_name(raw_register_name);
     if !raw_opening_float.is_finite() || raw_opening_float < 0.0 {
-        return Err(OpenCashSessionError::OpeningFloatInvalid {
+        return Err(E::from(OpenCashSessionError::OpeningFloatInvalid {
             opening_float: raw_opening_float,
-        });
+        }));
     }
     let counted_total = get_denomination_total(denominations);
     if (counted_total - raw_opening_float).abs() >= CASH_SESSION_EPSILON {
-        return Err(OpenCashSessionError::OpeningFloatMismatch {
+        return Err(E::from(OpenCashSessionError::OpeningFloatMismatch {
             opening_float: raw_opening_float,
             counted_total,
-        });
+        }));
     }
     let opening_float = round_money(raw_opening_float);
 
@@ -1210,9 +1243,9 @@ pub fn open_cash_session_tx(
         )
         .optional()?;
     let Some((site_id_owned, site_name, true)) = site else {
-        return Err(OpenCashSessionError::SiteRequired {
+        return Err(E::from(OpenCashSessionError::SiteRequired {
             site_id: Some(site_id.to_string()),
-        });
+        }));
     };
 
     let now = now_iso_utc();
@@ -1231,10 +1264,10 @@ pub fn open_cash_session_tx(
         )
         .optional()?
     {
-        return Err(OpenCashSessionError::AlreadyOpenForCashier {
+        return Err(E::from(OpenCashSessionError::AlreadyOpenForCashier {
             register_name: existing_reg,
             opened_at: existing_opened,
-        });
+        }));
     }
 
     if let Some((existing_cashier, existing_opened)) = tx
@@ -1247,11 +1280,11 @@ pub fn open_cash_session_tx(
         )
         .optional()?
     {
-        return Err(OpenCashSessionError::AlreadyOpenForRegister {
+        return Err(E::from(OpenCashSessionError::AlreadyOpenForRegister {
             register_name,
             cashier_id: existing_cashier,
             opened_at: existing_opened,
-        });
+        }));
     }
 
     let open_shift: Option<(String, String, String)> = tx
@@ -1276,7 +1309,8 @@ pub fn open_cash_session_tx(
             shift_site_name: shift_site_name.clone(),
             requested_site_id: site_id_owned,
             requested_site_name: site_name,
-        });
+        }
+        .into());
     }
 
     if let Some((break_id, shift_id, started_at)) = tx
@@ -1301,7 +1335,8 @@ pub fn open_cash_session_tx(
             break_id,
             shift_id,
             started_at,
-        });
+        }
+        .into());
     }
 
     let (employee_shift_id, attendance_shift_started, employee_shift_audit_log_id) =
@@ -1402,6 +1437,8 @@ pub fn open_cash_session_tx(
             created_at: Some(&now),
         },
     )?;
+
+    within_tx(&tx, &session_id, &now)?;
 
     let mut handoff_stmt = tx.prepare(
         "SELECT id, from_cashier_id, outgoing_count
@@ -1544,20 +1581,51 @@ pub fn close_cash_session_tx(
     denominations: &[CashSessionDenomination],
     operation_id: Option<&str>,
 ) -> Result<CloseCashSessionOutcome, CloseCashSessionError> {
+    close_cash_session_with_hook_tx(
+        conn,
+        anchor_key,
+        tenant_id,
+        site_id,
+        cashier_id,
+        role,
+        raw_actual_count,
+        denominations,
+        operation_id,
+        |_tx, _session_id, _site_id, _reg, _actual, _closed_at| Ok::<(), CloseCashSessionError>(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn close_cash_session_with_hook_tx<E, F>(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    site_id: &str,
+    cashier_id: &str,
+    role: Option<&str>,
+    raw_actual_count: f64,
+    denominations: &[CashSessionDenomination],
+    operation_id: Option<&str>,
+    within_tx: F,
+) -> Result<CloseCashSessionOutcome, E>
+where
+    E: From<CloseCashSessionError> + From<DbError> + From<rusqlite::Error>,
+    F: FnOnce(&rusqlite::Transaction<'_>, &str, &str, &str, f64, &str) -> Result<(), E>,
+{
     let active_id = get_active_cash_session_id(conn, tenant_id, site_id, cashier_id)?
-        .ok_or(CloseCashSessionError::SessionRequired)?;
+        .ok_or_else(|| E::from(CloseCashSessionError::SessionRequired))?;
 
     if !raw_actual_count.is_finite() || raw_actual_count < 0.0 {
-        return Err(CloseCashSessionError::CountInvalid {
+        return Err(E::from(CloseCashSessionError::CountInvalid {
             actual_count: raw_actual_count,
-        });
+        }));
     }
     let counted_total = get_denomination_total(denominations);
     if (counted_total - raw_actual_count).abs() >= CASH_SESSION_EPSILON {
-        return Err(CloseCashSessionError::CountMismatch {
+        return Err(E::from(CloseCashSessionError::CountMismatch {
             actual_count: raw_actual_count,
             counted_total,
-        });
+        }));
     }
     let actual_count = counted_total;
 
@@ -1567,9 +1635,9 @@ pub fn close_cash_session_tx(
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !assert_cash_session_still_open(&tx, tenant_id, &active_id)? {
-        return Err(CloseCashSessionError::SessionAlreadyClosed {
+        return Err(E::from(CloseCashSessionError::SessionAlreadyClosed {
             session_id: active_id,
-        });
+        }));
     }
 
     let current: Option<(String, String, String, f64, f64, String)> = tx
@@ -1600,14 +1668,14 @@ pub fn close_cash_session_tx(
         opened_at,
     )) = current
     else {
-        return Err(CloseCashSessionError::SessionAlreadyClosed {
+        return Err(E::from(CloseCashSessionError::SessionAlreadyClosed {
             session_id: active_id,
-        });
+        }));
     };
     if status != "open" {
-        return Err(CloseCashSessionError::SessionAlreadyClosed {
+        return Err(E::from(CloseCashSessionError::SessionAlreadyClosed {
             session_id: active_id,
-        });
+        }));
     }
 
     let over_short = get_cash_session_over_short(expected_balance_at_close, actual_count);
@@ -1700,14 +1768,23 @@ pub fn close_cash_session_tx(
         },
     )?;
 
+    within_tx(
+        &tx,
+        &active_id,
+        &session_site_id,
+        &register_name,
+        actual_count,
+        &closed_at,
+    )?;
+
     tx.commit()?;
 
     let hide_target = hides_open_cash_session_target(conn, tenant_id, role)?;
     let record =
         get_cash_session_record(conn, tenant_id, &active_id, hide_target)?.ok_or_else(|| {
-            CloseCashSessionError::LoadFailed {
+            E::from(CloseCashSessionError::LoadFailed {
                 session_id: active_id.clone(),
-            }
+            })
         })?;
     let currency_code = resolve_tenant_locale(conn, tenant_id)
         .map(|l| l.currency)

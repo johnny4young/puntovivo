@@ -72,6 +72,19 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("cashSessions.open", ProcedureKind::Mutation),
     ("cashSessions.close", ProcedureKind::Mutation),
     ("cashSessions.recordMovement", ProcedureKind::Mutation),
+    ("cashSessions.myPace", ProcedureKind::Query),
+    ("cashSessions.mySigner", ProcedureKind::Query),
+    ("cashSessions.myShiftSummary", ProcedureKind::Query),
+    ("cashSessions.pace", ProcedureKind::Query),
+    ("cashSessions.dayCloseSummary", ProcedureKind::Query),
+    ("cashSessions.pendingHandoffs", ProcedureKind::Query),
+    ("cashSessions.startHandoff", ProcedureKind::Mutation),
+    ("cashSessions.receiveHandoff", ProcedureKind::Mutation),
+    ("cashSessions.explainDifference", ProcedureKind::Mutation),
+    (
+        "cashSessions.submitCashierClosingNote",
+        ProcedureKind::Mutation,
+    ),
     ("categories.list", ProcedureKind::Query),
     ("categories.getById", ProcedureKind::Query),
     ("categories.tree", ProcedureKind::Query),
@@ -695,6 +708,32 @@ async fn dispatch_rust_procedure(
         "cashSessions.close" => procedures::cash_sessions::close(state, ctx, input).await,
         "cashSessions.recordMovement" => {
             procedures::cash_sessions::record_movement(state, ctx, input).await
+        }
+        "cashSessions.myPace" => {
+            procedures::cash_session_controls::my_pace(state, ctx, input).await
+        }
+        "cashSessions.mySigner" => procedures::cash_session_controls::my_signer(state, ctx).await,
+        "cashSessions.myShiftSummary" => {
+            procedures::cash_session_controls::my_shift_summary(state, ctx, input).await
+        }
+        "cashSessions.pace" => procedures::cash_session_controls::pace(state, ctx).await,
+        "cashSessions.dayCloseSummary" => {
+            procedures::cash_session_controls::day_close_summary(state, ctx, input).await
+        }
+        "cashSessions.pendingHandoffs" => {
+            procedures::cash_session_controls::pending_handoffs(state, ctx).await
+        }
+        "cashSessions.startHandoff" => {
+            procedures::cash_session_controls::start_handoff(state, ctx, input).await
+        }
+        "cashSessions.receiveHandoff" => {
+            procedures::cash_session_controls::receive_handoff(state, ctx, input).await
+        }
+        "cashSessions.explainDifference" => {
+            procedures::cash_session_controls::explain_difference(state, ctx, input).await
+        }
+        "cashSessions.submitCashierClosingNote" => {
+            procedures::cash_session_controls::submit_cashier_closing_note(state, ctx, input).await
         }
         "categories.list" => procedures::catalog::categories_list(state, ctx, input).await,
         "categories.getById" => procedures::catalog::categories_get_by_id(state, ctx, input).await,
