@@ -1,5 +1,7 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Native desktop shell spike for Puntovivo:
-//! embeds `pv-trpc` (Axum + SQLCipher + 54 native procedures) in the same
+//! embeds `pv-trpc` (Axum + SQLCipher + native tRPC procedures) in the same
 //! OS process and renders `apps/web/dist` inside the platform WebView
 //! (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux) via `tao` + `wry`.
 
@@ -93,9 +95,11 @@ fn main() {
         .and_then(|s| s.parse().ok());
 
     let mut cfg = ServerConfig::from_env();
-    // Default to ephemeral loopback port and 2-connection SQLCipher pool in desktop mode.
-    if std::env::var("PUNTOVIVO_RS_PORT").is_err() {
-        cfg.bind_addr = "127.0.0.1:0".parse().expect("valid loopback addr");
+    let explicit_port = std::env::var("PUNTOVIVO_RS_PORT").is_ok();
+    // Prefer 127.0.0.1:8090 so the bundled web app stays same-origin with its
+    // default API URL, falling back to an ephemeral loopback port if occupied.
+    if !explicit_port {
+        cfg.bind_addr = "127.0.0.1:8090".parse().expect("valid loopback addr");
     }
     if std::env::var("PUNTOVIVO_DB_POOL_SIZE").is_err() {
         cfg.db_pool_size = 2;
@@ -134,6 +138,15 @@ fn main() {
             rt.block_on(async move {
                 let listener = match tokio::net::TcpListener::bind(server_cfg.bind_addr).await {
                     Ok(l) => l,
+                    Err(_) if !explicit_port => {
+                        match tokio::net::TcpListener::bind("127.0.0.1:0").await {
+                            Ok(l) => l,
+                            Err(e) => {
+                                let _ = ready_tx.send(Err(format!("bind failed: {e}")));
+                                return;
+                            }
+                        }
+                    }
                     Err(e) => {
                         let _ = ready_tx.send(Err(format!("bind failed: {e}")));
                         return;
@@ -146,10 +159,14 @@ fn main() {
                         return;
                     }
                 };
-                let origin = format!("http://{local_addr}");
                 let mut runtime_cfg = server_cfg;
-                if !runtime_cfg.cors_origins.iter().any(|o| o == &origin) {
-                    runtime_cfg.cors_origins.push(origin);
+                for origin in [
+                    format!("http://{local_addr}"),
+                    format!("http://localhost:{}", local_addr.port()),
+                ] {
+                    if !runtime_cfg.cors_origins.iter().any(|o| o == &origin) {
+                        runtime_cfg.cors_origins.push(origin);
+                    }
                 }
 
                 let state = match AppState::open(runtime_cfg) {
@@ -186,7 +203,11 @@ fn main() {
         }
     };
 
-    let default_origin = format!("http://{addr}");
+    let default_origin = if addr.ip().is_loopback() {
+        format!("http://localhost:{}", addr.port())
+    } else {
+        format!("http://{addr}")
+    };
     let app_url = match std::env::var("PUNTOVIVO_DESKTOP_URL")
         .ok()
         .filter(|s| !s.is_empty())
@@ -216,9 +237,13 @@ fn main() {
     let proxy_for_load = event_loop.create_proxy();
     let proxy_for_smoke = event_loop.create_proxy();
 
+    // Build hidden first so calling set_visible(true) after WebView creation
+    // issues ShowWindow(SW_SHOW) rather than inheriting SW_HIDE from a hidden
+    // launcher via SW_SHOWDEFAULT, and avoids a white flash before WebView2 attaches.
     let window = WindowBuilder::new()
         .with_title("Puntovivo (Rust Native WebView)")
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
+        .with_visible(false)
         .build(&event_loop)
         .expect("build native window");
 
@@ -244,6 +269,9 @@ fn main() {
         })
         .build(&window)
         .expect("build native platform webview");
+
+    window.set_visible(true);
+    window.set_focus();
 
     if let Some(ms) = smoke_exit_ms {
         std::thread::spawn(move || {
