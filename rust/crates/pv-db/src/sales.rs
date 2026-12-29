@@ -8,6 +8,7 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::companies::{is_dian_flag_on, read_tenant_settings_json};
 use crate::now_iso_utc;
 use crate::sales_void::{VoidedSaleRow, read_sale_row};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -490,17 +491,8 @@ pub fn is_electronic_invoice_fast_unavailable(
     conn: &Connection,
     tenant_id: &str,
 ) -> Result<bool, DbError> {
-    let settings = crate::companies::read_tenant_settings_json(conn, tenant_id)?;
-    let flag = settings
-        .get("fiscal_dian_enabled")
-        .or_else(|| settings.get("fiscalDianEnabled"));
-    let dian_on = match flag {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => s == "true",
-        Some(Value::Number(n)) => n.as_i64() == Some(1),
-        _ => false,
-    };
-    Ok(!dian_on)
+    let settings = read_tenant_settings_json(conn, tenant_id)?;
+    Ok(!settings.as_object().is_some_and(is_dian_flag_on))
 }
 
 #[derive(Debug, Clone, Serialize)]

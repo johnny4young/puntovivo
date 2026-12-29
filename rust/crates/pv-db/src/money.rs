@@ -18,6 +18,24 @@ pub fn round_money(value: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
+const PRICE_OVERRIDE_EPSILON: f64 = 0.005;
+
+/// The slack absorbs IEEE-754 error at the boundary: `800 - 799.995` lands just below 0.005.
+fn is_at_least_half_cent_apart(value: f64, reference: f64) -> bool {
+    let tolerance = 4.0 * f64::EPSILON * value.abs().max(reference.abs()).max(1.0);
+    (value - reference).abs() >= PRICE_OVERRIDE_EPSILON - tolerance
+}
+
+/// Mirrors `isUnitPriceOverride` in `packages/shared/src/price-tier.ts`.
+pub(crate) fn is_unit_price_override(
+    unit_price: f64,
+    reference_unit_price: f64,
+    retail_unit_price: f64,
+) -> bool {
+    is_at_least_half_cent_apart(unit_price, reference_unit_price)
+        && is_at_least_half_cent_apart(unit_price, retail_unit_price)
+}
+
 pub fn payable_decimals(currency_code: Option<&str>) -> u32 {
     match currency_code.map(str::to_ascii_uppercase).as_deref() {
         Some("CLP" | "COP" | "PYG") => 0,
@@ -105,6 +123,16 @@ mod tests {
         assert_eq!(round_money(-1.005), -1.01);
         assert_eq!(round_money(-0.0001), 0.0);
         assert!(!round_money(-0.0001).is_sign_negative());
+    }
+
+    #[test]
+    fn unit_price_override_needs_half_a_cent_from_tier_and_retail() {
+        // 800 - 799.995 is 0.00499999... in IEEE-754 and still counts as half a cent.
+        assert!(is_unit_price_override(799.995, 800.0, 800.0));
+        assert!(!is_unit_price_override(799.996, 800.0, 800.0));
+        assert!(is_unit_price_override(100.005, 100.0, 100.0));
+        assert!(!is_unit_price_override(90.0, 90.0, 100.0));
+        assert!(!is_unit_price_override(100.0, 90.0, 100.0));
     }
 
     #[test]

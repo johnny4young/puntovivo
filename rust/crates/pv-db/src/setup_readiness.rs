@@ -18,6 +18,7 @@ use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::DbError;
+use crate::companies::is_dian_flag_on;
 use crate::locale::resolve_tenant_locale;
 use crate::modules::{VERTICAL_PRESET_IDS, resolve_modules_state};
 
@@ -185,19 +186,6 @@ fn has_populated_settings_value(value: &Value) -> bool {
         Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
         Value::Array(arr) => arr.iter().any(has_populated_settings_value),
         Value::Object(obj) => obj.values().any(has_populated_settings_value),
-    }
-}
-
-fn is_dian_flag_on(settings: &Map<String, Value>) -> bool {
-    let flag = settings
-        .get("fiscal_dian_enabled")
-        .filter(|v| !v.is_null())
-        .or_else(|| settings.get("fiscalDianEnabled"));
-    match flag {
-        Some(Value::Bool(true)) => true,
-        Some(Value::String(s)) if s == "true" => true,
-        Some(Value::Number(n)) if n.as_i64() == Some(1) || n.as_f64() == Some(1.0) => true,
-        _ => false,
     }
 }
 
@@ -1857,15 +1845,5 @@ mod tests {
         assert!(!is_weighted_wedge_scanner_config(Some(
             r#"{"minLength":20,"maxLength":10}"#
         )));
-    }
-
-    #[test]
-    fn dian_flag_falls_through_explicit_null_to_camel_case() {
-        let map = serde_json::from_value::<Map<String, Value>>(serde_json::json!({
-            "fiscal_dian_enabled": null,
-            "fiscalDianEnabled": true
-        }))
-        .unwrap();
-        assert!(is_dian_flag_on(&map));
     }
 }

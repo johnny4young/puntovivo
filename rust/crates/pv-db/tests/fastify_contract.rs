@@ -14,6 +14,7 @@ use pv_db::products_write::{
     CreateProductInput, ProductWriteError, UpdateProductInput, is_create_product_fast_path,
     update_product_fast_path_tx,
 };
+use pv_db::sales::is_electronic_invoice_fast_unavailable;
 use pv_db::sales_create::{
     CreateSaleError, CreateSaleInput, CreateSaleOutcome, create_retail_sale_tx,
     is_retail_fast_path_eligible, is_retail_fast_path_input,
@@ -555,7 +556,7 @@ fn register_incidents_latest_today_breaks_same_ms_ties_by_rowid_desc() {
 }
 
 #[test]
-fn receipt_variable_availability_falls_through_null_fiscal_dian_enabled() {
+fn a_null_dian_flag_falls_through_to_the_camel_case_one() {
     let conn = seeded_shop();
     conn.execute(
         r#"UPDATE tenants SET settings = '{"fiscal_dian_enabled":null,"fiscalDianEnabled":true}' WHERE id = 't'"#,
@@ -564,4 +565,9 @@ fn receipt_variable_availability_falls_through_null_fiscal_dian_enabled() {
     .unwrap();
     let avail = pv_db::receipt_templates::receipt_variable_availability(&conn, "t").unwrap();
     assert_eq!(avail["fiscal"]["cufe"], json!(true));
+    assert!(!is_electronic_invoice_fast_unavailable(&conn, "t").unwrap());
+    assert!(
+        !runs_natively(&conn, json!({})),
+        "Fastify issues the invoice"
+    );
 }

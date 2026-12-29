@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::companies::{is_dian_flag_on, read_tenant_settings_json};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 pub const RECEIPT_TEMPLATE_KINDS: &[&str] = &["sale", "quotation", "fiscal_dee"];
@@ -1001,27 +1002,9 @@ pub fn receipt_variable_availability(conn: &Connection, tenant_id: &str) -> Resu
         })
         .optional()?;
 
-    let raw_settings: Option<String> = conn
-        .prepare_cached("SELECT settings FROM tenants WHERE id = ?1 LIMIT 1")?
-        .query_row(params![tenant_id], |r| r.get(0))
-        .optional()?
-        .flatten();
-
-    let fiscal_enabled = raw_settings
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| {
-            v.get("fiscal_dian_enabled")
-                .filter(|flag| !flag.is_null())
-                .or_else(|| v.get("fiscalDianEnabled"))
-                .cloned()
-        })
-        .is_some_and(|flag| match flag {
-            Value::Bool(b) => b,
-            Value::String(s) => s == "true",
-            Value::Number(n) => n.as_i64() == Some(1),
-            _ => false,
-        });
+    let fiscal_enabled = read_tenant_settings_json(conn, tenant_id)?
+        .as_object()
+        .is_some_and(is_dian_flag_on);
 
     let populated = |opt: Option<&str>| opt.is_some_and(|s| !s.trim().is_empty());
     let (tax_id, address, phone, email) = match company {

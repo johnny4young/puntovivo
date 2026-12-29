@@ -421,3 +421,52 @@ async fn concurrent_decide_with_pin_never_deadlocks_and_enforces_burst_rate_limi
         "burst should trigger rate limit once target hits 5: invalid={invalid_count}, limited={rate_limited_count}"
     );
 }
+
+#[tokio::test]
+async fn every_customer_catalog_operation_is_served_natively() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let token = login(&app, "m@t.co").await;
+
+    for (router, label) in [
+        ("identificationTypes", "Identification Type"),
+        ("personTypes", "Person Type"),
+        ("regimeTypes", "Regime Type"),
+        ("clientTypes", "Client Type"),
+        ("commercialActivities", "Commercial Activity"),
+    ] {
+        let call = |operation: &str, input: Value| {
+            let path = format!("{router}.{operation}");
+            let request = if matches!(operation, "create" | "update" | "delete") {
+                post_mutation(&path, &input)
+            } else {
+                get_query(&path, Some(&input))
+            };
+            send(&app, signed(&token, request))
+        };
+
+        let created = call("create", json!({ "code": "ZZ9", "name": "Prueba" })).await;
+        let id = created["result"]["data"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{router}: {created}"))
+            .to_string();
+        let updated = call("update", json!({ "id": id, "name": "Editado" })).await;
+        assert_eq!(updated["result"]["data"]["name"], "Editado", "{updated}");
+        for operation in ["list", "search"] {
+            let found = call(operation, json!({ "search": "ZZ9", "q": "ZZ9" })).await;
+            assert_eq!(
+                found["result"]["data"]["items"][0]["id"],
+                json!(id),
+                "{found}"
+            );
+        }
+        let deleted = call("delete", json!({ "id": id })).await;
+        assert!(deleted["error"].is_null(), "{deleted}");
+        let missing = call("getById", json!({ "id": id })).await;
+        assert_eq!(
+            missing["error"]["message"],
+            format!("{label} not found"),
+            "{missing}"
+        );
+    }
+}

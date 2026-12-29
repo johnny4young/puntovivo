@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::companies::read_tenant_settings_json;
 use crate::{DbError, now_iso_utc};
 
 /// Switchable register zones in canonical matrix order.
@@ -92,24 +93,9 @@ pub fn set_register_zone_tx(
     enabled: bool,
 ) -> Result<Value, DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let raw: Option<String> = tx
-        .query_row(
-            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
-            params![tenant_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-
-    let parsed = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let business_type = parsed
-        .as_ref()
-        .and_then(|v| v.get("businessType"))
-        .and_then(Value::as_str);
-    let stored =
-        sanitize_register_zone_overrides(parsed.as_ref().and_then(|v| v.get("registerZones")));
+    let settings = read_tenant_settings_json(&tx, tenant_id)?;
+    let business_type = settings.get("businessType").and_then(Value::as_str);
+    let stored = sanitize_register_zone_overrides(settings.get("registerZones"));
     let was_enabled = resolve_register_zone(business_type, &stored, zone_id);
     let follows_profile = default_register_zone_enabled(business_type, zone_id) == enabled;
 

@@ -6,6 +6,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
+use crate::companies::read_tenant_settings_json;
 use crate::money::round_money;
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -173,15 +174,8 @@ pub fn resolve_loyalty_settings(
     conn: &Connection,
     tenant_id: &str,
 ) -> Result<LoyaltySettings, DbError> {
-    let mut stmt = conn.prepare_cached("SELECT settings FROM tenants WHERE id = ?1 LIMIT 1")?;
-    let raw: Option<String> = stmt
-        .query_row(params![tenant_id], |r| r.get(0))
-        .optional()?
-        .flatten();
-    let parsed = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    Ok(parse_loyalty_settings(parsed.as_ref()))
+    let settings = read_tenant_settings_json(conn, tenant_id)?;
+    Ok(parse_loyalty_settings(Some(&settings)))
 }
 
 pub fn write_loyalty_settings_tx(
@@ -190,18 +184,8 @@ pub fn write_loyalty_settings_tx(
     patch: &LoyaltySettingsPatch,
 ) -> Result<LoyaltySettings, DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let raw: Option<String> = tx
-        .query_row(
-            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
-            params![tenant_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let parsed = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let current = parse_loyalty_settings(parsed.as_ref());
+    let settings = read_tenant_settings_json(&tx, tenant_id)?;
+    let current = parse_loyalty_settings(Some(&settings));
 
     if patch.enabled.is_none()
         && patch.points_per_unit.is_none()
@@ -227,8 +211,8 @@ pub fn write_loyalty_settings_tx(
             .unwrap_or(current.value_per_point),
     };
 
-    let mut map: Map<String, Value> = match parsed {
-        Some(Value::Object(m)) => m,
+    let mut map: Map<String, Value> = match settings {
+        Value::Object(m) => m,
         _ => Map::new(),
     };
     map.insert(

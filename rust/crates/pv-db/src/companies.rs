@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -89,6 +89,40 @@ pub(crate) fn read_tenant_settings_json(
         .as_deref()
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .unwrap_or_else(|| json!({})))
+}
+
+/// Mirrors `isDianFlagOn` in `services/fiscal/orchestrator/helpers.ts`.
+pub(crate) fn is_dian_flag_on(settings: &Map<String, Value>) -> bool {
+    let flag = settings
+        .get("fiscal_dian_enabled")
+        .filter(|v| !v.is_null())
+        .or_else(|| settings.get("fiscalDianEnabled"));
+    match flag {
+        Some(Value::Bool(true)) => true,
+        Some(Value::String(s)) if s == "true" => true,
+        Some(Value::Number(n)) if n.as_i64() == Some(1) || n.as_f64() == Some(1.0) => true,
+        _ => false,
+    }
+}
+
+/// True when the DIAN flag or any `fiscal.<country>.enabled` is on.
+pub(crate) fn has_any_fiscal_enabled(settings: &Value) -> bool {
+    if settings.as_object().is_some_and(is_dian_flag_on) {
+        return true;
+    }
+    if let Some(fiscal) = settings.get("fiscal").and_then(Value::as_object) {
+        for val in fiscal.values() {
+            if val
+                .as_object()
+                .and_then(|o| o.get("enabled"))
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn get_current_company(
@@ -688,5 +722,15 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn dian_flag_falls_through_explicit_null_to_camel_case() {
+        let settings = json!({ "fiscal_dian_enabled": null, "fiscalDianEnabled": true });
+        assert!(is_dian_flag_on(settings.as_object().unwrap()));
+        assert!(has_any_fiscal_enabled(&settings));
+        assert!(!has_any_fiscal_enabled(
+            &json!({ "fiscal_dian_enabled": null })
+        ));
     }
 }

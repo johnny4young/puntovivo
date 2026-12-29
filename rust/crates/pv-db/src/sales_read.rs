@@ -9,24 +9,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::DbError;
-use crate::money::round_money;
+use crate::money::{is_unit_price_override, round_money};
 
 fn round_quantity_12(val: f64) -> f64 {
     let factor = 1e12_f64;
     (val * factor).round() / factor
-}
-
-fn is_at_least_half_cent_apart(a: f64, b: f64) -> bool {
-    (a - b).abs() >= 0.005
-}
-
-fn is_unit_price_override(
-    unit_price: f64,
-    reference_unit_price: f64,
-    retail_unit_price: f64,
-) -> bool {
-    is_at_least_half_cent_apart(unit_price, reference_unit_price)
-        && is_at_least_half_cent_apart(unit_price, retail_unit_price)
 }
 
 #[derive(Debug, Clone, Serialize)]

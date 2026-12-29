@@ -21,9 +21,11 @@ use crate::envelope::{
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
-use crate::security::{argon2_slot, dummy_staff_pin_hash_blocking, verify_password_blocking};
+use crate::security::{
+    argon2_slot, dummy_staff_pin_hash_blocking, is_valid_staff_pin, staff_pin_credential,
+    verify_password_blocking,
+};
 
-const STAFF_PIN_DOMAIN: &str = "puntovivo:staff-pin:v1:";
 const PAYMENT_METHODS: &[&str] = &[
     "cash",
     "card",
@@ -102,10 +104,6 @@ fn is_valid_action(action: &str) -> bool {
 
 fn is_valid_currency_code(code: &str) -> bool {
     code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase())
-}
-
-fn is_valid_staff_pin(pin: &str) -> bool {
-    pin.len() == 6 && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn broadcast_operations_invalidated(state: &AppState, tenant_id: &str) {
@@ -978,7 +976,7 @@ pub async fn decide_with_pin(
     };
 
     let slot = argon2_slot().await;
-    let credential = format!("{STAFF_PIN_DOMAIN}{pin}");
+    let credential = staff_pin_credential(&pin);
     let verify_hash = if eligible {
         stored_pin_hash.clone()
     } else {

@@ -17,6 +17,7 @@ use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::cash_sessions::{
     assert_cash_session_still_open, get_active_cash_session_id, insert_cash_movement_in_tx,
 };
+use crate::companies::has_any_fiscal_enabled;
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
@@ -173,37 +174,6 @@ pub fn fallback_cash_contribution(
         return 0.0;
     }
     total
-}
-
-fn is_dian_flag_on(settings: &Value) -> bool {
-    let flag = settings
-        .get("fiscal_dian_enabled")
-        .or_else(|| settings.get("fiscalDianEnabled"));
-    match flag {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => s == "true",
-        Some(Value::Number(n)) => n.as_i64() == Some(1),
-        _ => false,
-    }
-}
-
-fn has_any_fiscal_enabled(settings: &Value) -> bool {
-    if is_dian_flag_on(settings) {
-        return true;
-    }
-    if let Some(fiscal) = settings.get("fiscal").and_then(Value::as_object) {
-        for val in fiscal.values() {
-            if val
-                .as_object()
-                .and_then(|o| o.get("enabled"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Checks BEFORE reserving the idempotency key whether `sales.void` belongs

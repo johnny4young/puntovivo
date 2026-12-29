@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use crate::password_policy::{is_valid_password_expiration_days, normalize_password_policy};
 use crate::{DbError, epoch_ms_to_iso_utc, nanoid_21, now_iso_utc};
 
 pub const REFRESH_FAMILY_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
@@ -1097,10 +1098,6 @@ fn parse_stored_timestamp_ms(value: &str) -> Option<i64> {
     None
 }
 
-fn is_valid_password_expiration_days(val: Option<i64>) -> Option<i64> {
-    val.filter(|&d| (1..=3650).contains(&d))
-}
-
 /// Mirrors `resolvePasswordChangeStateSync` in `services/password-policy.ts`.
 pub fn resolve_password_change_state(
     conn: &Connection,
@@ -1132,7 +1129,7 @@ pub fn resolve_password_change_state(
     let Some((raw_exp_days, raw_require_change, started_at)) = enforcement else {
         return Ok(PasswordChangeState::default());
     };
-    let expiration_days = is_valid_password_expiration_days(raw_exp_days);
+    let expiration_days = raw_exp_days.filter(|&d| is_valid_password_expiration_days(d));
     let require_change_after_admin_set = raw_require_change == Some(1);
     if expiration_days.is_none() && !require_change_after_admin_set {
         return Ok(PasswordChangeState::default());
@@ -1264,57 +1261,14 @@ pub fn project_tenant_settings_for_client(raw_settings: Option<&str>) -> Value {
         }
     }
 
-    if let Some(Value::Object(pp)) = source.get("passwordPolicy") {
-        projected.insert("passwordPolicy".to_string(), normalize_password_policy(pp));
+    if let Some(raw @ Value::Object(_)) = source.get("passwordPolicy") {
+        projected.insert(
+            "passwordPolicy".to_string(),
+            serde_json::json!(normalize_password_policy(Some(raw))),
+        );
     }
 
     Value::Object(projected)
-}
-
-fn normalize_password_policy(raw: &Map<String, Value>) -> Value {
-    let min_length = raw
-        .get("minLength")
-        .and_then(Value::as_i64)
-        .filter(|&v| (4..=64).contains(&v))
-        .unwrap_or(4);
-    let require_uppercase = raw
-        .get("requireUppercase")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let require_lowercase = raw
-        .get("requireLowercase")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let require_number = raw
-        .get("requireNumber")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let require_special = raw
-        .get("requireSpecialChar")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let expiration_days = match raw.get("expirationDays") {
-        Some(Value::Null) => Value::Null,
-        Some(v) => v
-            .as_i64()
-            .filter(|&d| (1..=3650).contains(&d))
-            .map_or(Value::Null, |d| Value::Number(d.into())),
-        None => Value::Null,
-    };
-    let require_change = raw
-        .get("requireChangeAfterAdminSet")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-
-    serde_json::json!({
-        "minLength": min_length,
-        "requireUppercase": require_uppercase,
-        "requireLowercase": require_lowercase,
-        "requireNumber": require_number,
-        "requireSpecialChar": require_special,
-        "expirationDays": expiration_days,
-        "requireChangeAfterAdminSet": require_change,
-    })
 }
 
 #[cfg(test)]

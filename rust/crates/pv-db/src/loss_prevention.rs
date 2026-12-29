@@ -14,7 +14,7 @@ use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::parse_supported_timezone;
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::locale::resolve_tenant_locale;
-use crate::money::round_money;
+use crate::money::{is_unit_price_override, round_money};
 use crate::{DbError, now_iso_utc};
 
 pub const LOSS_PREVENTION_ALERT_KINDS: &[&str] = &[
@@ -529,20 +529,6 @@ pub fn is_time_inside_blocked_window(
     } else {
         local_time >= blocked_from || local_time < blocked_until
     }
-}
-
-fn is_at_least_half_cent_apart(a: f64, b: f64) -> bool {
-    let tolerance = 4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0);
-    (a - b).abs() + tolerance >= 0.005
-}
-
-fn is_unit_price_override(
-    unit_price: f64,
-    reference_unit_price: f64,
-    retail_unit_price: f64,
-) -> bool {
-    is_at_least_half_cent_apart(unit_price, reference_unit_price)
-        && is_at_least_half_cent_apart(unit_price, retail_unit_price)
 }
 
 struct CatalogPriceRow {
@@ -1389,9 +1375,5 @@ mod tests {
         };
         assert_eq!(resolve_tier_unit_price(2, &non_base), 80.0);
         assert_eq!(resolve_tier_unit_price(3, &non_base), 70.0);
-
-        // 800.0 - 799.995 == 0.0049999999999954525 in IEEE-754, still >= half a cent.
-        assert!(is_at_least_half_cent_apart(799.995, 800.0));
-        assert!(!is_at_least_half_cent_apart(799.996, 800.0));
     }
 }

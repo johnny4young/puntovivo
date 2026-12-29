@@ -32,7 +32,7 @@ where
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawUpdatePasswordPolicyInput {
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]
-    min_length: Option<i64>,
+    min_length: Option<usize>,
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]
     require_uppercase: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]

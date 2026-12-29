@@ -116,7 +116,26 @@ struct RawSearchInput {
     is_active: Option<bool>,
 }
 
-pub async fn list(
+pub async fn dispatch(
+    state: &AppState,
+    ctx: &RequestContext,
+    kind: CustomerCatalogKind,
+    operation: &str,
+    procedure: &str,
+    input: Option<Value>,
+) -> ProcedureOutcome {
+    match operation {
+        "list" => list(state, ctx, kind, procedure, input).await,
+        "getById" => get_by_id(state, ctx, kind, procedure, input).await,
+        "create" => create(state, ctx, kind, procedure, input).await,
+        "update" => update(state, ctx, kind, procedure, input).await,
+        "delete" => delete(state, ctx, kind, procedure, input).await,
+        "search" => search(state, ctx, kind, procedure, input).await,
+        _ => ProcedureOutcome::FallbackToFastify,
+    }
+}
+
+async fn list(
     state: &AppState,
     ctx: &RequestContext,
     kind: CustomerCatalogKind,
@@ -177,7 +196,7 @@ pub async fn list(
     }
 }
 
-pub async fn get_by_id(
+async fn get_by_id(
     state: &AppState,
     ctx: &RequestContext,
     kind: CustomerCatalogKind,
@@ -238,7 +257,7 @@ pub async fn get_by_id(
     }
 }
 
-pub async fn create(
+async fn create(
     state: &AppState,
     ctx: &RequestContext,
     kind: CustomerCatalogKind,
@@ -314,7 +333,7 @@ pub async fn create(
     }
 }
 
-pub async fn update(
+async fn update(
     state: &AppState,
     ctx: &RequestContext,
     kind: CustomerCatalogKind,
@@ -401,7 +420,7 @@ pub async fn update(
     }
 }
 
-pub async fn delete(
+async fn delete(
     state: &AppState,
     ctx: &RequestContext,
     kind: CustomerCatalogKind,
@@ -457,7 +476,7 @@ pub async fn delete(
     }
 }
 
-pub async fn search(
+async fn search(
     state: &AppState,
     ctx: &RequestContext,
     kind: CustomerCatalogKind,

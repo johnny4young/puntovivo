@@ -1,15 +1,16 @@
 //! Per-tenant password policy settings and audited updates,
 //! matching `packages/server/src/services/password-policy.ts`.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::companies::read_tenant_settings_json;
 use crate::{DbError, now_iso_utc};
 
-pub const PASSWORD_MIN_LENGTH_FLOOR: i64 = 4;
-pub const PASSWORD_MIN_LENGTH_CEILING: i64 = 64;
+pub const PASSWORD_MIN_LENGTH_FLOOR: usize = 4;
+pub const PASSWORD_MIN_LENGTH_CEILING: usize = 64;
 pub const PASSWORD_EXPIRATION_MIN_DAYS: i64 = 1;
 pub const PASSWORD_EXPIRATION_MAX_DAYS: i64 = 3650;
 pub const PASSWORD_EXPIRATION_STARTED_AT_KEY: &str = "passwordExpirationStartedAt";
@@ -17,7 +18,7 @@ pub const PASSWORD_EXPIRATION_STARTED_AT_KEY: &str = "passwordExpirationStartedA
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordPolicy {
-    pub min_length: i64,
+    pub min_length: usize,
     pub require_uppercase: bool,
     pub require_lowercase: bool,
     pub require_number: bool,
@@ -42,7 +43,7 @@ impl Default for PasswordPolicy {
 
 #[derive(Debug, Clone, Default)]
 pub struct PasswordPolicyPatch {
-    pub min_length: Option<i64>,
+    pub min_length: Option<usize>,
     pub require_uppercase: Option<bool>,
     pub require_lowercase: Option<bool>,
     pub require_number: Option<bool>,
@@ -51,7 +52,7 @@ pub struct PasswordPolicyPatch {
     pub require_change_after_admin_set: Option<bool>,
 }
 
-pub fn is_valid_password_min_length(value: i64) -> bool {
+pub fn is_valid_password_min_length(value: usize) -> bool {
     (PASSWORD_MIN_LENGTH_FLOOR..=PASSWORD_MIN_LENGTH_CEILING).contains(&value)
 }
 
@@ -81,6 +82,7 @@ pub fn normalize_password_policy(raw: Option<&Value>) -> PasswordPolicy {
     let defaults = PasswordPolicy::default();
 
     let min_length = json_strict_int(map.get("minLength"))
+        .and_then(|v| usize::try_from(v).ok())
         .filter(|&v| is_valid_password_min_length(v))
         .unwrap_or(defaults.min_length);
     let require_uppercase = map
@@ -125,17 +127,8 @@ pub fn resolve_password_policy(
     conn: &Connection,
     tenant_id: &str,
 ) -> Result<PasswordPolicy, DbError> {
-    let mut stmt = conn.prepare_cached("SELECT settings FROM tenants WHERE id = ?1 LIMIT 1")?;
-    let raw: Option<String> = stmt
-        .query_row(params![tenant_id], |r| r.get(0))
-        .optional()?
-        .flatten();
-    let parsed = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    Ok(normalize_password_policy(
-        parsed.as_ref().and_then(|v| v.get("passwordPolicy")),
-    ))
+    let settings = read_tenant_settings_json(conn, tenant_id)?;
+    Ok(normalize_password_policy(settings.get("passwordPolicy")))
 }
 
 pub fn update_password_policy_tx(
@@ -146,23 +139,10 @@ pub fn update_password_policy_tx(
     patch: &PasswordPolicyPatch,
 ) -> Result<PasswordPolicy, DbError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let raw: Option<String> = tx
-        .query_row(
-            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
-            params![tenant_id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-
-    let mut settings_map: Map<String, Value> = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| match v {
-            Value::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let mut settings_map: Map<String, Value> = match read_tenant_settings_json(&tx, tenant_id)? {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
 
     let before = normalize_password_policy(settings_map.get("passwordPolicy"));
     let mut merged = serde_json::to_value(&before).unwrap_or_else(|_| json!({}));

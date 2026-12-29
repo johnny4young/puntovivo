@@ -20,10 +20,11 @@ use crate::audit::normalize_js_json;
 use crate::cash_sessions::{
     assert_cash_session_still_open, get_active_cash_session_id, insert_cash_movement_in_tx,
 };
+use crate::companies::has_any_fiscal_enabled;
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
 use crate::locale::resolve_tenant_locale;
 use crate::modules::is_module_active_for_tenant;
-use crate::money::{resolve_payable_total, round_money, round_payable};
+use crate::money::{is_unit_price_override, resolve_payable_total, round_money, round_payable};
 use crate::sales_read::{
     COMMAND_RESULT_REF_KEY, GetSaleRecordOutcome, SaleRecord, get_sale_record,
 };
@@ -33,7 +34,6 @@ use crate::{DbError, nanoid_21, now_iso_utc};
 const QUANTITY_EPSILON: f64 = 1e-6;
 const FRACTION_EPSILON: f64 = 1e-9;
 const PAYMENT_SUM_EPSILON: f64 = 0.005;
-const PRICE_OVERRIDE_EPSILON: f64 = 0.005;
 const MAX_CHECKOUT_DURATION_MS: i64 = 4 * 60 * 60 * 1_000;
 
 /// Mirrors `resolveTenantCurrency` in `packages/server/src/lib/currency.ts`.
@@ -102,12 +102,6 @@ pub(crate) fn has_any_loss_prevention_rule_enabled(
         return Ok(true);
     };
     Ok(json_contains_enabled_true(&policy))
-}
-
-fn is_price_override(unit_price: f64, reference_price: f64) -> bool {
-    let scale = unit_price.abs().max(reference_price.abs()).max(1.0);
-    let tolerance = PRICE_OVERRIDE_EPSILON - 4.0 * f64::EPSILON * scale;
-    (unit_price - reference_price).abs() >= tolerance
 }
 
 /// Catalog price of a unit for a customer tier; mirrors the shared `resolveTierUnitPrice`.
@@ -373,37 +367,6 @@ pub fn is_retail_fast_path_input(input: &CreateSaleInput) -> bool {
     true
 }
 
-fn is_dian_flag_on(settings: &Value) -> bool {
-    let flag = settings
-        .get("fiscal_dian_enabled")
-        .or_else(|| settings.get("fiscalDianEnabled"));
-    match flag {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::String(s)) => s == "true",
-        Some(Value::Number(n)) => n.as_i64() == Some(1),
-        _ => false,
-    }
-}
-
-fn has_any_fiscal_enabled(settings: &Value) -> bool {
-    if is_dian_flag_on(settings) {
-        return true;
-    }
-    if let Some(fiscal) = settings.get("fiscal").and_then(Value::as_object) {
-        for val in fiscal.values() {
-            if val
-                .as_object()
-                .and_then(|o| o.get("enabled"))
-                .and_then(Value::as_bool)
-                == Some(true)
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Checks tenant settings & product metadata BEFORE reserving the idempotency
 /// key so vertical/complex checkouts fall back cleanly to Fastify with zero
 /// side effects.
@@ -595,9 +558,7 @@ pub fn is_retail_fast_path_eligible(
                 )
             };
             let ref_price = price_for(applied_tier);
-            if is_price_override(item.unit_price, ref_price)
-                && is_price_override(item.unit_price, price_for(1))
-            {
+            if is_unit_price_override(item.unit_price, ref_price, price_for(1)) {
                 return Ok(false);
             }
         }
@@ -2114,14 +2075,6 @@ mod tests {
         let c3 = allocate_inventory_value_cents(1000 - c1 - c2, 1.0, 1.0).unwrap();
         assert_eq!((c1, c2, c3), (333, 334, 333));
         assert_eq!(c1 + c2 + c3, 1000);
-    }
-
-    #[test]
-    fn price_override_matches_ts_floating_point_tolerance() {
-        // |799.995 - 800.0| = 0.0049999999999954525 -> must still trigger override.
-        assert!(is_price_override(799.995, 800.0));
-        assert!(!is_price_override(799.996, 800.0));
-        assert!(is_price_override(100.005, 100.0));
     }
 
     #[test]

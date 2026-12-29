@@ -22,6 +22,18 @@ pub enum CustomerCatalogKind {
 }
 
 impl CustomerCatalogKind {
+    /// Maps a tRPC router name (`identificationTypes`, ...) to its catalog.
+    pub fn from_router(router: &str) -> Option<Self> {
+        Some(match router {
+            "identificationTypes" => Self::IdentificationTypes,
+            "personTypes" => Self::PersonTypes,
+            "regimeTypes" => Self::RegimeTypes,
+            "clientTypes" => Self::ClientTypes,
+            "commercialActivities" => Self::CommercialActivities,
+            _ => return None,
+        })
+    }
+
     pub fn singular_name(self) -> &'static str {
         match self {
             Self::IdentificationTypes => "Identification Type",
