@@ -592,3 +592,199 @@ pub fn delete_provider_tx(
     tx.commit()?;
     Ok(())
 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCategoryAssignmentItem {
+    pub id: String,
+    pub category_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub parent_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCategoryAssignmentsResponse {
+    pub items: Vec<ProviderCategoryAssignmentItem>,
+    pub provider_id: String,
+    pub category_ids: Vec<String>,
+}
+
+pub fn list_provider_category_assignments(
+    conn: &Connection,
+    tenant_id: &str,
+    provider_id: &str,
+) -> Result<ProviderCategoryAssignmentsResponse, ProviderWriteError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM providers WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![provider_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(ProviderWriteError::NotFound);
+    }
+
+    let mut stmt = conn.prepare_cached(
+        "SELECT cxp.id, cxp.category_id, c.name, c.description, c.parent_id,
+                cxp.created_at, cxp.updated_at
+         FROM category_x_provider cxp
+         INNER JOIN categories c ON cxp.category_id = c.id
+         WHERE cxp.tenant_id = ?1 AND cxp.provider_id = ?2
+         ORDER BY c.name ASC",
+    )?;
+    let items: Vec<ProviderCategoryAssignmentItem> = stmt
+        .query_map(params![tenant_id, provider_id], |r| {
+            Ok(ProviderCategoryAssignmentItem {
+                id: r.get(0)?,
+                category_id: r.get(1)?,
+                name: r.get(2)?,
+                description: r.get(3)?,
+                parent_id: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let category_ids = items.iter().map(|item| item.category_id.clone()).collect();
+    Ok(ProviderCategoryAssignmentsResponse {
+        items,
+        provider_id: provider_id.to_string(),
+        category_ids,
+    })
+}
+
+pub fn replace_provider_category_assignments_tx(
+    conn: &mut Connection,
+    tenant_id: &str,
+    provider_id: &str,
+    raw_category_ids: &[String],
+    device_id: Option<&str>,
+    operation_id: Option<&str>,
+    idempotency_key: Option<&str>,
+) -> Result<Vec<String>, ProviderWriteError> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM providers WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![provider_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(ProviderWriteError::NotFound);
+    }
+
+    let mut seen = std::collections::HashSet::with_capacity(raw_category_ids.len());
+    let mut unique_ids = Vec::with_capacity(raw_category_ids.len());
+    for cid in raw_category_ids {
+        if seen.insert(cid.as_str()) {
+            unique_ids.push(cid.clone());
+        }
+    }
+
+    let now = now_iso_utc();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    if !unique_ids.is_empty() {
+        let placeholders = std::iter::repeat_n("?", unique_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut vals = Vec::with_capacity(unique_ids.len() + 1);
+        vals.push(SqlValue::Text(tenant_id.to_string()));
+        for cid in &unique_ids {
+            vals.push(SqlValue::Text(cid.clone()));
+        }
+        let available: i64 = tx.query_row(
+            &format!(
+                "SELECT count(*) FROM categories WHERE tenant_id = ? AND id IN ({placeholders})"
+            ),
+            params_from_iter(vals.iter()),
+            |r| r.get(0),
+        )?;
+        if available as usize != unique_ids.len() {
+            return Err(ProviderWriteError::BadRequest {
+                error_code: None,
+                message: "One or more selected categories were not found".to_string(),
+                details: None,
+            });
+        }
+    }
+
+    let existing: Vec<(String, String)> = {
+        let mut stmt = tx.prepare_cached(
+            "SELECT id, category_id FROM category_x_provider
+             WHERE tenant_id = ?1 AND provider_id = ?2",
+        )?;
+        stmt.query_map(params![tenant_id, provider_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let existing_cat_ids: std::collections::HashSet<&str> =
+        existing.iter().map(|(_, cid)| cid.as_str()).collect();
+    let next_cat_ids: std::collections::HashSet<&str> =
+        unique_ids.iter().map(String::as_str).collect();
+
+    for (assignment_id, category_id) in &existing {
+        if !next_cat_ids.contains(category_id.as_str()) {
+            tx.execute(
+                "DELETE FROM category_x_provider WHERE id = ?1",
+                params![assignment_id],
+            )?;
+            enqueue_sync_in_tx(
+                &tx,
+                &EnqueueSyncArgs {
+                    tenant_id,
+                    entity_type: "category_x_provider",
+                    entity_id: assignment_id,
+                    operation: "delete",
+                    data: &json!({
+                        "id": assignment_id,
+                        "providerId": provider_id,
+                        "categoryId": category_id,
+                    }),
+                    device_id,
+                    idempotency_key,
+                    operation_id,
+                },
+            )?;
+        }
+    }
+
+    for category_id in &unique_ids {
+        if !existing_cat_ids.contains(category_id.as_str()) {
+            let assignment_id = nanoid_21();
+            tx.execute(
+                "INSERT INTO category_x_provider (
+                    id, tenant_id, provider_id, category_id, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![assignment_id, tenant_id, provider_id, category_id, now],
+            )?;
+            enqueue_sync_in_tx(
+                &tx,
+                &EnqueueSyncArgs {
+                    tenant_id,
+                    entity_type: "category_x_provider",
+                    entity_id: &assignment_id,
+                    operation: "create",
+                    data: &json!({
+                        "id": assignment_id,
+                        "providerId": provider_id,
+                        "categoryId": category_id,
+                    }),
+                    device_id,
+                    idempotency_key,
+                    operation_id,
+                },
+            )?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(unique_ids)
+}

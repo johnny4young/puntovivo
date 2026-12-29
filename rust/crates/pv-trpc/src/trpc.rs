@@ -147,14 +147,37 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.upsert", ProcedureKind::Mutation),
     ("companies.setLogo", ProcedureKind::Mutation),
     ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
+    ("companies.updateTelemetryOptIn", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
     ("discountSettings.update", ProcedureKind::Mutation),
+    ("surfaces.list", ProcedureKind::Query),
+    ("whatsNew.listUnseen", ProcedureKind::Query),
+    ("whatsNew.markSeen", ProcedureKind::Mutation),
+    ("whatsNew.publish", ProcedureKind::Mutation),
+    ("restaurantSettings.get", ProcedureKind::Query),
+    ("restaurantSettings.update", ProcedureKind::Mutation),
+    ("logos.list", ProcedureKind::Query),
+    ("logos.create", ProcedureKind::Mutation),
+    ("logos.update", ProcedureKind::Mutation),
+    ("logos.delete", ProcedureKind::Mutation),
+    ("observability.reportWebVital", ProcedureKind::Mutation),
+    ("observability.recentWebVitals", ProcedureKind::Query),
+    (
+        "observability.reportTaskMeasurement",
+        ProcedureKind::Mutation,
+    ),
+    ("observability.recentTaskMeasurements", ProcedureKind::Query),
     ("providers.list", ProcedureKind::Query),
     ("providers.getById", ProcedureKind::Query),
     ("providers.search", ProcedureKind::Query),
     ("providers.create", ProcedureKind::Mutation),
     ("providers.update", ProcedureKind::Mutation),
     ("providers.delete", ProcedureKind::Mutation),
+    ("providers.listCategoryAssignments", ProcedureKind::Query),
+    (
+        "providers.replaceCategoryAssignments",
+        ProcedureKind::Mutation,
+    ),
     ("purchases.list", ProcedureKind::Query),
     ("purchases.getById", ProcedureKind::Query),
     ("purchases.create", ProcedureKind::Mutation),
@@ -645,6 +668,7 @@ async fn dispatch_rust_procedure(
 ) -> ProcedureOutcome {
     // Same order as `tenantProcedure`: settle identity before reading the input.
     if path != "health.check"
+        && path != "observability.reportWebVital"
         && !path.starts_with("auth.")
         && let Err(err) = require_tenant(&state.db, ctx, path, None)
     {
@@ -833,9 +857,36 @@ async fn dispatch_rust_procedure(
         "companies.updatePriceIncludesTax" => {
             procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
         }
+        "companies.updateTelemetryOptIn" => {
+            procedures::companies::companies_update_telemetry_opt_in(state, ctx, input).await
+        }
         "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
         "discountSettings.update" => {
             procedures::companies::discount_settings_update(state, ctx, input).await
+        }
+        "surfaces.list" => procedures::surfaces::list(state, ctx).await,
+        "whatsNew.listUnseen" => procedures::whats_new::list_unseen(state, ctx).await,
+        "whatsNew.markSeen" => procedures::whats_new::mark_seen(state, ctx, input).await,
+        "whatsNew.publish" => procedures::whats_new::publish(state, ctx, input).await,
+        "restaurantSettings.get" => procedures::restaurant_settings::get(state, ctx).await,
+        "restaurantSettings.update" => {
+            procedures::restaurant_settings::update(state, ctx, input).await
+        }
+        "logos.list" => procedures::logos::list(state, ctx, input).await,
+        "logos.create" => procedures::logos::create(state, ctx, input).await,
+        "logos.update" => procedures::logos::update(state, ctx, input).await,
+        "logos.delete" => procedures::logos::delete(state, ctx, input).await,
+        "observability.reportWebVital" => {
+            procedures::observability::report_web_vital_handler(state, ctx, input).await
+        }
+        "observability.recentWebVitals" => {
+            procedures::observability::recent_web_vitals_handler(state, ctx, input).await
+        }
+        "observability.reportTaskMeasurement" => {
+            procedures::observability::report_task_measurement_handler(state, ctx, input).await
+        }
+        "observability.recentTaskMeasurements" => {
+            procedures::observability::recent_task_measurements_handler(state, ctx, input).await
         }
         "providers.list" => procedures::providers::providers_list(state, ctx, input).await,
         "providers.getById" => procedures::providers::providers_get_by_id(state, ctx, input).await,
@@ -843,6 +894,12 @@ async fn dispatch_rust_procedure(
         "providers.create" => procedures::providers::providers_create(state, ctx, input).await,
         "providers.update" => procedures::providers::providers_update(state, ctx, input).await,
         "providers.delete" => procedures::providers::providers_delete(state, ctx, input).await,
+        "providers.listCategoryAssignments" => {
+            procedures::providers::providers_list_category_assignments(state, ctx, input).await
+        }
+        "providers.replaceCategoryAssignments" => {
+            procedures::providers::providers_replace_category_assignments(state, ctx, input).await
+        }
         "purchases.list" => procedures::purchasing::purchases_list(state, ctx, input).await,
         "purchases.getById" => procedures::purchasing::purchases_get_by_id(state, ctx, input).await,
         "purchases.create" => procedures::purchasing::purchases_create(state, ctx, input).await,

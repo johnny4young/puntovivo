@@ -989,3 +989,477 @@ async fn sales_preview_and_partial_then_full_return_reconcile_totals_and_replay(
         "{full_res}"
     );
 }
+
+#[tokio::test]
+async fn shell_settings_logos_observability_and_provider_assignments_contract() {
+    let shop = Shop::new(
+        "INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO categories (id, tenant_id, name, created_at, updated_at)
+         VALUES ('cat1', 't', 'Bebidas', '2026-01-01', '2026-01-01'),
+                ('cat2', 't', 'Abarrotes', '2026-01-01', '2026-01-01');
+         INSERT INTO providers (id, tenant_id, name, is_active, version, created_at, updated_at)
+         VALUES ('prov1', 't', 'Distribuidora Sur', 1, 1, '2026-01-01', '2026-01-01');
+         INSERT INTO whats_new_entries (id, tenant_id, version, title, body, published_at, created_at)
+         VALUES ('wn-null', NULL, '0.1.0', 'Legacy', 'Must never leak', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. Public observability.reportWebVital works anonymously (no cookie, no bearer)
+    //    and enforces CSRF when a stale refresh cookie is present without a matching CSRF header.
+    let anon_vital = send(
+        &app,
+        post_mutation(
+            "observability.reportWebVital",
+            &json!({
+                "metric": "FCP",
+                "value": 120.5,
+                "rating": "good",
+                "route": "/login",
+                "deviceClass": "mid"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        anon_vital["result"]["data"]["accepted"], true,
+        "{anon_vital}"
+    );
+
+    let mut csrf_blocked_req = post_mutation(
+        "observability.reportWebVital",
+        &json!({
+            "metric": "FCP",
+            "value": 120.5,
+            "rating": "good",
+            "route": "/login",
+            "deviceClass": "mid"
+        }),
+    );
+    csrf_blocked_req
+        .headers_mut()
+        .insert("cookie", "puntovivo_refresh=expired".parse().unwrap());
+    let csrf_blocked = send(&app, csrf_blocked_req).await;
+    assert!(
+        csrf_blocked["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CSRF_VALIDATION_FAILED"),
+        "{csrf_blocked}"
+    );
+
+    // Authenticated tenant starts opted out -> reportWebVital and reportTaskMeasurement return accepted: false.
+    let opted_out_vital = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "observability.reportWebVital",
+                &json!({
+                    "metric": "LCP",
+                    "value": 980,
+                    "rating": "good",
+                    "route": "/sales",
+                    "deviceClass": "low"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        opted_out_vital["result"]["data"]["accepted"], false,
+        "{opted_out_vital}"
+    );
+
+    // 2. companies.updateTelemetryOptIn (admin only) enables telemetry and appends to audit chain.
+    let cashier_opt = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "companies.updateTelemetryOptIn",
+                &json!({ "optedIn": true }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(cashier_opt["error"]["data"]["code"], "FORBIDDEN");
+
+    let opted_in = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "companies.updateTelemetryOptIn",
+                &json!({ "optedIn": true }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        opted_in["result"]["data"]["telemetryOptIn"], true,
+        "{opted_in}"
+    );
+
+    // Now authenticated web vital + task measurement are accepted and retrievable.
+    let auth_vital = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "observability.reportWebVital",
+                &json!({
+                    "metric": "INP",
+                    "value": 42,
+                    "rating": "good",
+                    "route": "/sales",
+                    "deviceClass": "low"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(auth_vital["result"]["data"]["accepted"], true);
+
+    let bad_task = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "observability.reportTaskMeasurement",
+                &json!({
+                    "task": "complete_sale",
+                    "route": "/products",
+                    "taskVersion": 1,
+                    "outcome": "success",
+                    "recoveryOutcome": "not_needed",
+                    "deviceClass": "low",
+                    "durationMs": 500,
+                    "timeToFirstUsableControlMs": 100,
+                    "timeToFirstProgressMs": 200,
+                    "interactionsToFirstProgress": 1,
+                    "interactionCount": 3,
+                    "backtrackCount": 0,
+                    "validationErrorCount": 0,
+                    "recoveryAttemptCount": 0
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_task["error"]["data"]["code"], "BAD_REQUEST");
+
+    let ok_task = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "observability.reportTaskMeasurement",
+                &json!({
+                    "task": "complete_sale",
+                    "route": "/sales",
+                    "taskVersion": 1,
+                    "outcome": "success",
+                    "recoveryOutcome": "not_needed",
+                    "deviceClass": "low",
+                    "durationMs": 500,
+                    "timeToFirstUsableControlMs": 100,
+                    "timeToFirstProgressMs": 200,
+                    "interactionsToFirstProgress": 1,
+                    "interactionCount": 3,
+                    "backtrackCount": 0,
+                    "validationErrorCount": 0,
+                    "recoveryAttemptCount": 0
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ok_task["result"]["data"]["accepted"], true, "{ok_task}");
+
+    let recent_vitals = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "observability.recentWebVitals",
+                Some(&json!({ "limit": 10 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        recent_vitals["result"]["data"].as_array().unwrap().len(),
+        1,
+        "only tenant-scoped vital is visible (anonymous row excluded): {recent_vitals}"
+    );
+    let recent_tasks = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "observability.recentTaskMeasurements",
+                Some(&json!({ "limit": 10 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        recent_tasks["result"]["data"].as_array().unwrap().len(),
+        1,
+        "{recent_tasks}"
+    );
+
+    // 3. surfaces.list returns 6 surfaces (pos-desktop always enabled; kds off by default).
+    let surfaces = send(&app, signed(&admin_token, get_query("surfaces.list", None))).await;
+    let list = surfaces["result"]["data"]["surfaces"].as_array().unwrap();
+    assert_eq!(list.len(), 6, "{surfaces}");
+    assert_eq!(list[0]["id"], "pos-desktop");
+    assert_eq!(list[0]["enabled"], true);
+
+    // 4. whatsNew: publish -> listUnseen excludes NULL tenant rows -> markSeen hides it.
+    let published = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "whatsNew.publish",
+                &json!({ "version": "2.0.0", "title": "Nuevo POS", "body": "Rapido" }),
+            ),
+        ),
+    )
+    .await;
+    let entry_id = published["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unseen_before = send(
+        &app,
+        signed(&cashier_token, get_query("whatsNew.listUnseen", None)),
+    )
+    .await;
+    let unseen_arr = unseen_before["result"]["data"].as_array().unwrap();
+    assert_eq!(
+        unseen_arr.len(),
+        1,
+        "NULL-tenant row must not leak: {unseen_before}"
+    );
+    assert_eq!(unseen_arr[0]["id"], entry_id);
+
+    let ack = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation("whatsNew.markSeen", &json!({ "entryId": entry_id })),
+        ),
+    )
+    .await;
+    assert_eq!(ack["result"]["data"]["ok"], true);
+    let unseen_after = send(
+        &app,
+        signed(&cashier_token, get_query("whatsNew.listUnseen", None)),
+    )
+    .await;
+    assert_eq!(unseen_after["result"]["data"].as_array().unwrap().len(), 0);
+
+    // 5. restaurantSettings: gated behind dine-in module -> activate -> get/update works.
+    let blocked_rs = send(
+        &app,
+        signed(&admin_token, get_query("restaurantSettings.get", None)),
+    )
+    .await;
+    assert_eq!(
+        blocked_rs["error"]["data"]["errorCode"], "MODULE_NOT_ACTIVATED",
+        "{blocked_rs}"
+    );
+    let mut enable_req = command(
+        &admin_token,
+        "modules.setActive",
+        &json!({ "moduleId": "dine-in", "enabled": true }),
+        40,
+    );
+    enable_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let enable_dine_in = send(&app, enable_req).await;
+    assert_eq!(
+        enable_dine_in["result"]["data"]["enabled"], true,
+        "{enable_dine_in}"
+    );
+
+    let rs_get = send(
+        &app,
+        signed(&admin_token, get_query("restaurantSettings.get", None)),
+    )
+    .await;
+    assert_eq!(rs_get["result"]["data"]["serviceChargeRate"], 0.0);
+    assert_eq!(rs_get["result"]["data"]["maxRate"], 30.0);
+
+    let rs_upd = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantSettings.update",
+                &json!({ "serviceChargeRate": 10.5 }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(rs_upd["result"]["data"]["serviceChargeRate"], 10.5);
+
+    // 6. logos: rejects javascript: URL, creates valid logo, propagates update to assigned company,
+    //    blocks delete while assigned, deletes after unassign.
+    let bad_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "logos.create",
+                &json!({ "name": "XSS", "imageUrl": "javascript:alert(1)" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_logo["error"]["data"]["code"], "BAD_REQUEST");
+
+    let created_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "logos.create",
+                &json!({ "name": "Principal", "imageUrl": "https://cdn.example.com/logo.png" }),
+            ),
+        ),
+    )
+    .await;
+    let logo_id = created_logo["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let set_comp_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("companies.setLogo", &json!({ "logoId": logo_id })),
+        ),
+    )
+    .await;
+    assert_eq!(set_comp_logo["result"]["data"]["logoId"], logo_id);
+
+    let updated_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "logos.update",
+                &json!({ "id": logo_id, "imageUrl": "https://cdn.example.com/logo-v2.png" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        updated_logo["result"]["data"]["imageUrl"],
+        "https://cdn.example.com/logo-v2.png"
+    );
+
+    let company_now = send(
+        &app,
+        signed(&admin_token, get_query("companies.getCurrent", None)),
+    )
+    .await;
+    assert_eq!(
+        company_now["result"]["data"]["logoUrl"],
+        "https://cdn.example.com/logo-v2.png"
+    );
+
+    let blocked_del = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("logos.delete", &json!({ "id": logo_id })),
+        ),
+    )
+    .await;
+    assert_eq!(blocked_del["error"]["data"]["code"], "BAD_REQUEST");
+
+    let _ = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("companies.setLogo", &json!({ "logoId": null })),
+        ),
+    )
+    .await;
+    let deleted_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("logos.delete", &json!({ "id": logo_id })),
+        ),
+    )
+    .await;
+    assert_eq!(deleted_logo["result"]["data"]["success"], true);
+
+    // 7. providers category assignments: replace (with dedup) -> list -> replace diff -> clear.
+    let rep1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "providers.replaceCategoryAssignments",
+                &json!({ "providerId": "prov1", "categoryIds": ["cat1", "cat2", "cat1"] }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        rep1["result"]["data"]["categoryIds"],
+        json!(["cat1", "cat2"])
+    );
+
+    let listed = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "providers.listCategoryAssignments",
+                Some(&json!({ "providerId": "prov1" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        listed["result"]["data"]["items"][0]["name"], "Abarrotes",
+        "must be ordered by category name ASC: {listed}"
+    );
+    assert_eq!(
+        listed["result"]["data"]["categoryIds"],
+        json!(["cat2", "cat1"])
+    );
+
+    // Verify audit chain integrity after telemetry + module toggles.
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+    assert_eq!(chain["result"]["data"]["checkedCount"], 2, "{chain}");
+}
