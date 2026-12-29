@@ -6,9 +6,10 @@ use pv_db::DbPool;
 use pv_db::idempotency::{
     CommandActorIdentity, CommandIdentity, DeviceClaimStatus, IdempotencyLookup,
     IdempotencyReservation, assert_current_identity, complete_idempotency_key,
-    fail_idempotency_key, hash_command_request, mark_operation_completed, record_operation_effect,
-    record_operation_error, record_operation_start, refine_idempotency_result_ref,
-    reserve_idempotency_key, validate_and_claim_device,
+    fail_idempotency_key, hash_command_request, mark_operation_completed,
+    read_completed_result_ref, record_operation_effect, record_operation_error,
+    record_operation_start, refine_idempotency_result_ref, reserve_idempotency_key,
+    validate_and_claim_device,
 };
 use pv_db::modules::is_module_active_for_tenant;
 use pv_db::now_epoch_ms;
@@ -302,19 +303,28 @@ pub fn finish_critical_command_ok(
     });
 }
 
+/// Settles a command that returned an error. If its transaction had already committed, the
+/// operation is journaled as succeeded and its stored result is handed back.
 pub fn finish_critical_command_err(
     db: &DbPool,
     tenant_id: &str,
     operation_kind: &str,
     cmd: &ActiveCommand,
     err: &TrpcError,
-) {
+) -> Option<Value> {
     // Whoever took the lease over shares this journal entry and will settle it.
     if err.error_code.as_deref() == Some(COMMAND_IN_PROGRESS) {
-        return;
+        return None;
     }
-    let _ = db.with_conn(|conn| -> Result<(), pv_db::DbError> {
+    db.with_conn(|conn| -> Result<Option<Value>, pv_db::DbError> {
         let lookup = cmd.lookup(tenant_id, operation_kind);
+        if let Ok(Some(result_ref)) =
+            read_completed_result_ref(conn, &lookup, &cmd.reservation_id, &cmd.request_hash)
+        {
+            tracing::error!(error = %err.message, operation_kind, "command failed after its commit");
+            let _ = mark_operation_completed(conn, &cmd.operation_event_id, "succeeded");
+            return Ok(Some(result_ref));
+        }
         let _ = fail_idempotency_key(conn, &lookup, &cmd.reservation_id, &cmd.request_hash);
         let code = err.error_code.as_deref().unwrap_or(err.code.as_str());
         let recoverable = code == COMMAND_DATABASE_BUSY;
@@ -326,8 +336,10 @@ pub fn finish_critical_command_err(
             recoverable,
         );
         let _ = mark_operation_completed(conn, &cmd.operation_event_id, "failed");
-        Ok(())
-    });
+        Ok(None)
+    })
+    .ok()
+    .flatten()
 }
 
 /// Releases an in-flight idempotency reservation and marks the operation row failed

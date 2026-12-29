@@ -3035,3 +3035,105 @@ async fn split_cash_sales_hold_the_received_amount_to_the_payable_unit() {
         assert_eq!(sold["result"]["data"]["change"], 200.0, "{path}: {sold}");
     }
 }
+
+/// Runs each sale command on its own shop with `last_write` added to its transaction, then
+/// undoes that write and retries. Yields the shop and both responses.
+async fn each_sale_command_with(last_write: &str) -> Vec<(&'static str, Shop, Value, Value)> {
+    let mut runs = Vec::new();
+    for (path, input) in [
+        (
+            "sales.returnSale",
+            json!({ "id": "sold", "reason": "r", "items": [{ "saleItemId": "si-sold", "quantity": 1 }] }),
+        ),
+        (
+            "sales.completeDraft",
+            json!({ "saleId": "draft", "paymentMethod": "cash", "amountReceived": 2000 }),
+        ),
+        (
+            "sales.getForReprint",
+            json!({ "saleId": "sold", "reason": "customer_request" }),
+        ),
+        ("sales.suspend", json!({ "saleId": "draft" })),
+        ("sales.resume", json!({ "saleId": "parked" })),
+    ] {
+        let shop = Shop::new(&format!(
+            "UPDATE users SET role = 'admin' WHERE id = 'u';
+             UPDATE cash_sessions SET expected_balance = 5000;
+             INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                                resumed_by, resumed_device_id, suspended_at, suspended_by, subtotal,
+                                tax_amount, discount_amount, total, currency_code, payment_method,
+                                payment_status)
+             VALUES ('sold', 't', 'cs', 'V-1', 'completed', 'u', NULL, NULL, NULL, NULL,
+                     2000, 0, 0, 2000, 'COP', 'cash', 'paid'),
+                    ('draft', 't', 'cs', 'D-1', 'draft', 'u', 'u', 'd', NULL, NULL,
+                     2000, 0, 0, 2000, 'COP', 'cash', 'pending'),
+                    ('parked', 't', 'cs', 'D-2', 'draft', 'u', NULL, NULL,
+                     '2026-01-01T00:00:00.000Z', 'u', 2000, 0, 0, 2000, 'COP', 'cash', 'pending');
+             INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                     unit_price, catalog_unit_price1, catalog_unit_price2,
+                                     catalog_unit_price3, tax_rate, tax_kind, tax_amount,
+                                     cost_at_sale, total, tracks_stock_snapshot)
+             SELECT 'si-' || id, id, 'p', 'un', 1, 2, 1000, 1000, 1000, 1000, 0, 'iva', 0, 500, 2000, 1
+             FROM sales;
+             INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount)
+             VALUES ('sp', 't', 'sold', 'cash', 2000);
+             CREATE TRIGGER last_write AFTER UPDATE OF status ON idempotency_keys
+             WHEN NEW.status = 'succeeded' BEGIN {last_write} END;"
+        ));
+        let app = shop.router();
+        let token = login_on_seeded_device(&app).await;
+        let first = send(&app, command(&token, path, &input, 1)).await;
+        Connection::open(&shop.config.db_path)
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER last_write; UPDATE sales SET notes = NULL;
+                 DELETE FROM sale_payments WHERE id = 'late';",
+            )
+            .unwrap();
+        let retry = send(&app, command(&token, path, &input, 1)).await;
+        runs.push((path, shop, first, retry));
+    }
+    runs
+}
+
+fn journal(shop: &Shop) -> (String, i64) {
+    Connection::open(&shop.config.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT status, (SELECT COUNT(*) FROM operation_errors) FROM operation_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_committed_sale_command_stays_succeeded_when_its_answer_cannot_be_read() {
+    let unreadable = "UPDATE sales SET notes = x'00';";
+    for (path, shop, first, retry) in each_sale_command_with(unreadable).await {
+        assert_eq!(
+            first["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+            "{path}: {first}"
+        );
+        assert_eq!(journal(&shop), ("succeeded".to_string(), 0), "{path}");
+        assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
+    }
+}
+
+#[tokio::test]
+async fn a_committed_sale_command_answers_from_its_stored_result() {
+    // Rust cannot read a sale with a tracked transfer, so Fastify answers for it.
+    let needs_fastify = "INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, confirmation_status)
+         SELECT 'late', 't', json_extract(NEW.result_ref, '$.' || (SELECT key FROM json_each(NEW.result_ref)) || '.saleId'),
+                'transfer', 1, 'confirmed';";
+    for (path, shop, first, retry) in each_sale_command_with(needs_fastify).await {
+        assert!(
+            first["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("No procedure found")),
+            "{path}: {first}"
+        );
+        assert_eq!(journal(&shop), ("succeeded".to_string(), 0), "{path}");
+        assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
+    }
+}

@@ -24,7 +24,9 @@ use crate::envelope::{
     begin_critical_command, finish_critical_command_err, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::sales_drafts::require_site_for_complete_draft;
+use crate::procedures::sales_drafts::{
+    require_site_for_complete_draft, settle_failed_sale_command,
+};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
 fn map_sale_return_err(err: SaleReturnError) -> TrpcError {
@@ -680,14 +682,14 @@ pub async fn return_sale(
                 }
                 Err(err) => {
                     let trpc_err = map_sale_return_err(err);
-                    finish_critical_command_err(
+                    let settled = settle_failed_sale_command(
                         &db,
                         &tenant_id,
                         "sales.returnSale",
                         &cmd,
-                        &trpc_err,
+                        trpc_err,
                     );
-                    (ProcedureOutcome::Handled(Err(trpc_err)), None)
+                    (settled, None)
                 }
             }
         },

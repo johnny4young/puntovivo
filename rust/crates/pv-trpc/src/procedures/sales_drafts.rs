@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, abort_critical_command_for_fallback,
+    ActiveCommand, CriticalCommandGate, JournalEffect, abort_critical_command_for_fallback,
     begin_critical_command, finish_critical_command_err, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
@@ -126,6 +126,20 @@ fn replay_sale_command(db: &DbPool, tenant_id: &str, cached: Value) -> Procedure
         Ok(Some(resolved)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(resolved))),
         Ok(None) => ProcedureOutcome::FallbackToFastify,
         Err(err) => ProcedureOutcome::Handled(Err(TrpcError::from(err))),
+    }
+}
+
+/// Settles a failed sale command, answering from its stored result if it had committed.
+pub(super) fn settle_failed_sale_command(
+    db: &DbPool,
+    tenant_id: &str,
+    operation_kind: &str,
+    cmd: &ActiveCommand,
+    err: TrpcError,
+) -> ProcedureOutcome {
+    match finish_critical_command_err(db, tenant_id, operation_kind, cmd, &err) {
+        Some(committed) => replay_sale_command(db, tenant_id, committed),
+        None => ProcedureOutcome::Handled(Err(err)),
     }
 }
 
@@ -343,7 +357,9 @@ pub async fn get_for_reprint(
                 finish_critical_command_ok(&db, &tenant_id, "sales.getForReprint", &cmd, &val, &[]);
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(err) => ProcedureOutcome::Handled(Err(err)),
+            Err(err) => {
+                settle_failed_sale_command(&db, &tenant_id, "sales.getForReprint", &cmd, err)
+            }
         }
     })
     .await;
@@ -666,7 +682,7 @@ pub async fn resume(
                 finish_critical_command_ok(&db, &tenant_id, "sales.resume", &cmd, &val, &[]);
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(err) => ProcedureOutcome::Handled(Err(err)),
+            Err(err) => settle_failed_sale_command(&db, &tenant_id, "sales.resume", &cmd, err),
         }
     })
     .await;
@@ -841,7 +857,7 @@ pub async fn suspend(
                 finish_critical_command_ok(&db, &tenant_id, "sales.suspend", &cmd, &val, &[]);
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(err) => ProcedureOutcome::Handled(Err(err)),
+            Err(err) => settle_failed_sale_command(&db, &tenant_id, "sales.suspend", &cmd, err),
         }
     })
     .await;
@@ -1613,14 +1629,14 @@ pub async fn complete_draft(
                 }
                 Err(err) => {
                     let trpc_err = map_draft_lifecycle_err(err);
-                    finish_critical_command_err(
+                    let settled = settle_failed_sale_command(
                         &db,
                         &tenant_id,
                         "sales.completeDraft",
                         &cmd,
-                        &trpc_err,
+                        trpc_err,
                     );
-                    (ProcedureOutcome::Handled(Err(trpc_err)), None)
+                    (settled, None)
                 }
             }
         },
