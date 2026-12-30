@@ -5070,3 +5070,245 @@ async fn auth_recovery_staff_switch_and_device_registration_contract() {
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn products_variants_bundles_and_purchase_documents_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-paired-s1', 't', 'hub_client', 'Paired S1', 'm', 'm', 1, 's', '2026-01-01', '2026-01-01');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+         VALUES ('p-shirt', 't', 'Camisa', 'CAM-1', 50000, 20000, 1, 1),
+                ('p-combo', 't', 'Combo Desayuno', 'CMB-1', 15000, 0, 0, 1),
+                ('p-comp1', 't', 'Cafe', 'CAF-1', 5000, 2000, 1, 1),
+                ('p-comp2', 't', 'Pan', 'PAN-1', 3000, 1000, 1, 1);
+         INSERT INTO providers (id, tenant_id, name) VALUES ('prov1', 't', 'Proveedor Uno');
+         INSERT INTO purchases (id, tenant_id, purchase_number, provider_id, site_id, status,
+                                subtotal, total, created_by, created_at, updated_at)
+         VALUES ('pur-s1', 't', 'CMP-1', 'prov1', 's', 'completed', 10000, 10000, 'm', '2026-06-15', '2026-06-15'),
+                ('pur-s2', 't', 'CMP-2', 'prov1', 's2', 'completed', 10000, 10000, 'm', '2026-06-15', '2026-06-15');",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. createVariantMatrix + getVariantMatrix (and cashier cost masking).
+    let created = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "products.createVariantMatrix",
+                &json!({
+                    "parentProductId": "p-shirt",
+                    "axes": [
+                        { "name": "Talla", "values": ["M", "L"] },
+                        { "name": "Color", "values": ["Rojo", "Azul"] }
+                    ]
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        created["result"]["data"]["variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4,
+        "{created}"
+    );
+    assert_eq!(
+        created["result"]["data"]["variants"][0]["sku"],
+        "CAM-1-M-ROJO"
+    );
+
+    let matrix_admin = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "products.getVariantMatrix",
+                Some(&json!({ "parentProductId": "p-shirt" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        matrix_admin["result"]["data"]["variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4,
+        "{matrix_admin}"
+    );
+    assert_eq!(
+        matrix_admin["result"]["data"]["variants"][0]["cost"],
+        20000.0
+    );
+
+    let matrix_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "products.getVariantMatrix",
+                Some(&json!({ "parentProductId": "p-shirt" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        matrix_cashier["result"]["data"]["variants"][0]["cost"],
+        Value::Null,
+        "cashier must have cost masked: {matrix_cashier}"
+    );
+
+    // 2. setBundleComponents + getBundleComponents (and cashier cost masking).
+    let set_bundle = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "products.setBundleComponents",
+                &json!({
+                    "productId": "p-combo",
+                    "components": [
+                        { "componentProductId": "p-comp1", "quantity": 1 },
+                        { "componentProductId": "p-comp2", "quantity": 2 }
+                    ]
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        set_bundle["result"]["data"].as_array().unwrap().len(),
+        2,
+        "{set_bundle}"
+    );
+    assert_eq!(set_bundle["result"]["data"][0]["componentName"], "Cafe");
+    assert_eq!(set_bundle["result"]["data"][0]["unitCost"], 2000.0);
+
+    let bundle_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "products.getBundleComponents",
+                Some(&json!({ "productId": "p-combo" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        bundle_cashier["result"]["data"][0]["unitCost"],
+        Value::Null,
+        "{bundle_cashier}"
+    );
+
+    // 3. purchases.{setDocument,attachDocument,getDocument} + paired-site record guard + integrity check.
+    let set_doc = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "purchases.setDocument",
+                &json!({
+                    "purchaseId": "pur-s1",
+                    "documentType": "invoice",
+                    "documentNumber": "FAC-001"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        set_doc["result"]["data"]["documentNumber"], "FAC-001",
+        "{set_doc}"
+    );
+
+    // Valid minimal PDF header base64 ("%PDF-1.7\ntest")
+    let pdf_b64 = "JVBERi0xLjcKdGVzdA==";
+    let attached = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "purchases.attachDocument",
+                &json!({
+                    "purchaseId": "pur-s1",
+                    "fileName": "factura.pdf",
+                    "mimeType": "application/pdf",
+                    "documentBase64": format!("data:application/pdf;base64,{pdf_b64}")
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(attached["result"]["data"]["sizeBytes"], 13, "{attached}");
+
+    // Duplicate attach -> CONFLICT.
+    let dup_attach = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "purchases.attachDocument",
+                &json!({
+                    "purchaseId": "pur-s1",
+                    "mimeType": "application/pdf",
+                    "documentBase64": pdf_b64
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        dup_attach["error"]["data"]["code"], "CONFLICT",
+        "{dup_attach}"
+    );
+
+    let fetched = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "purchases.getDocument",
+                Some(&json!({ "purchaseId": "pur-s1" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        fetched["result"]["data"]["documentBase64"], pdf_b64,
+        "{fetched}"
+    );
+    assert_eq!(fetched["result"]["data"]["fileName"], "factura.pdf");
+
+    // Paired terminal on site 's' cannot access purchase document on site 's2'.
+    let mut paired_req = signed(
+        &admin_token,
+        get_query(
+            "purchases.getDocument",
+            Some(&json!({ "purchaseId": "pur-s2" })),
+        ),
+    );
+    paired_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let paired_res = send(&app, paired_req).await;
+    assert_eq!(
+        paired_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{paired_res}"
+    );
+
+    // Audit chain stays valid across variant matrix, bundle, and purchase doc mutations.
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

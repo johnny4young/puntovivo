@@ -109,6 +109,10 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("products.delete", ProcedureKind::Mutation),
     ("products.categoryCounts", ProcedureKind::Query),
     ("products.topSelling", ProcedureKind::Query),
+    ("products.getVariantMatrix", ProcedureKind::Query),
+    ("products.getBundleComponents", ProcedureKind::Query),
+    ("products.createVariantMatrix", ProcedureKind::Mutation),
+    ("products.setBundleComponents", ProcedureKind::Mutation),
     ("customers.list", ProcedureKind::Query),
     ("customers.getById", ProcedureKind::Query),
     ("customers.search", ProcedureKind::Query),
@@ -247,6 +251,9 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("purchases.createFromOrder", ProcedureKind::Mutation),
     ("purchases.returnPurchase", ProcedureKind::Mutation),
     ("purchases.void", ProcedureKind::Mutation),
+    ("purchases.getDocument", ProcedureKind::Query),
+    ("purchases.setDocument", ProcedureKind::Mutation),
+    ("purchases.attachDocument", ProcedureKind::Mutation),
     ("orders.list", ProcedureKind::Query),
     ("orders.getById", ProcedureKind::Query),
     ("orders.create", ProcedureKind::Mutation),
@@ -903,6 +910,18 @@ async fn dispatch_rust_procedure(
             procedures::catalog::products_category_counts(state, ctx).await
         }
         "products.topSelling" => procedures::catalog::products_top_selling(state, ctx, input).await,
+        "products.getVariantMatrix" => {
+            procedures::products::get_variant_matrix_handler(state, ctx, input).await
+        }
+        "products.getBundleComponents" => {
+            procedures::products::get_bundle_components_handler(state, ctx, input).await
+        }
+        "products.createVariantMatrix" => {
+            procedures::products::create_variant_matrix_handler(state, ctx, input).await
+        }
+        "products.setBundleComponents" => {
+            procedures::products::set_bundle_components_handler(state, ctx, input).await
+        }
         "customers.list" => procedures::customers::list(state, ctx, input).await,
         "customers.getById" => procedures::customers::get_by_id(state, ctx, input).await,
         "customers.search" => procedures::customers::search(state, ctx, input).await,
@@ -1164,6 +1183,15 @@ async fn dispatch_rust_procedure(
             procedures::purchasing::purchases_return_purchase(state, ctx, input).await
         }
         "purchases.void" => procedures::purchasing::purchases_void(state, ctx, input).await,
+        "purchases.getDocument" => {
+            procedures::purchasing::purchases_get_document(state, ctx, input).await
+        }
+        "purchases.setDocument" => {
+            procedures::purchasing::purchases_set_document(state, ctx, input).await
+        }
+        "purchases.attachDocument" => {
+            procedures::purchasing::purchases_attach_document(state, ctx, input).await
+        }
         "orders.list" => procedures::purchasing::orders_list(state, ctx, input).await,
         "orders.getById" => procedures::purchasing::orders_get_by_id(state, ctx, input).await,
         "orders.create" => procedures::purchasing::orders_create(state, ctx, input).await,

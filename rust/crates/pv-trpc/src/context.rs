@@ -698,6 +698,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "purchases.getById" | "purchases.returnPurchase" | "purchases.void" => {
             Some(("purchases", "id"))
         }
+        "purchases.getDocument" | "purchases.setDocument" | "purchases.attachDocument" => {
+            Some(("purchases", "purchaseId"))
+        }
         "providerPayables.createInvoice" => Some(("purchases", "purchaseId")),
         "orders.getById" | "orders.void" | "orders.submitDraft" => Some(("orders", "id")),
         "purchases.createFromOrder" => Some(("orders", "orderId")),

@@ -3,6 +3,11 @@
 //! - `orders.{list,getById,create,submitDraft,void}`
 
 use pv_db::idempotency::mark_operation_completed;
+use pv_db::js_string_len;
+use pv_db::purchase_documents::{
+    PURCHASE_DOCUMENT_MAX_BYTES, PurchaseDocumentError, attach_purchase_document_tx,
+    decode_and_verify_purchase_document, get_purchase_document, set_purchase_document_tx,
+};
 use pv_db::purchasing::{
     ListOrdersInput, ListPurchasesInput, get_order_record, get_purchase_record, list_orders,
     list_purchases,
@@ -1690,6 +1695,287 @@ pub async fn purchases_void(
 
     match res {
         Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+fn map_purchase_doc_err(err: PurchaseDocumentError) -> TrpcError {
+    match err {
+        PurchaseDocumentError::NotFound(msg) => TrpcError::new(TrpcCode::NotFound, msg),
+        PurchaseDocumentError::BadRequest(msg) => TrpcError::new(TrpcCode::BadRequest, msg),
+        PurchaseDocumentError::Conflict(msg) => TrpcError::new(TrpcCode::Conflict, msg),
+        PurchaseDocumentError::IntegrityFailed(msg) => {
+            TrpcError::new(TrpcCode::InternalServerError, msg)
+        }
+        PurchaseDocumentError::Db(e) => TrpcError::from(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetPurchaseDocumentInput {
+    purchase_id: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    document_type: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    document_number: Option<String>,
+}
+
+pub async fn purchases_set_document(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_manager_or_admin(state, ctx, "purchases.setDocument") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let parsed: SetPurchaseDocumentInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid setDocument input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Purchase ID is required",
+            )
+            .with_zod_field_error("purchaseId", "Purchase ID is required")));
+        }
+    };
+    if parsed.purchase_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Purchase ID is required",
+        )
+        .with_zod_field_error("purchaseId", "Purchase ID is required")));
+    }
+    let (doc_type, doc_number) = match validate_optional_purchase_doc(
+        parsed.document_type.as_deref(),
+        parsed.document_number,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db
+            .with_conn(|conn| {
+                set_purchase_document_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    &parsed.purchase_id,
+                    doc_type.as_deref(),
+                    doc_number.as_deref(),
+                )
+            })
+            .map_err(map_purchase_doc_err)?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachPurchaseDocumentInput {
+    purchase_id: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    file_name: Option<String>,
+    mime_type: String,
+    document_base64: String,
+}
+
+pub async fn purchases_attach_document(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_manager_or_admin(state, ctx, "purchases.attachDocument") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let parsed: AttachPurchaseDocumentInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid attachDocument input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "attachDocument input is required",
+            )));
+        }
+    };
+    if parsed.purchase_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Purchase ID is required",
+        )
+        .with_zod_field_error("purchaseId", "Purchase ID is required")));
+    }
+    let file_name = match parsed.file_name {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            let len = js_string_len(&trimmed);
+            if !(1..=240).contains(&len) {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "fileName must be between 1 and 240 characters",
+                )
+                .with_zod_field_error(
+                    "fileName",
+                    "fileName must be between 1 and 240 characters",
+                )));
+            }
+            Some(trimmed)
+        }
+    };
+    if !matches!(
+        parsed.mime_type.as_str(),
+        "application/pdf" | "image/jpeg" | "image/png" | "image/webp"
+    ) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Unsupported purchase document MIME type",
+        )
+        .with_zod_field_error("mimeType", "Unsupported purchase document MIME type")));
+    }
+    let max_b64_len = ((PURCHASE_DOCUMENT_MAX_BYTES as f64) * 1.4).ceil() as usize + 32 * 1024;
+    if parsed.document_base64.is_empty() || js_string_len(&parsed.document_base64) > max_b64_len {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Document payload size is out of bounds",
+        )
+        .with_zod_field_error("documentBase64", "Document payload size is out of bounds")));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let (payload, payload_hash) =
+            decode_and_verify_purchase_document(&parsed.document_base64, &parsed.mime_type)
+                .map_err(map_purchase_doc_err)?;
+        let out = db
+            .with_conn(|conn| {
+                attach_purchase_document_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    &parsed.purchase_id,
+                    file_name.as_deref(),
+                    &parsed.mime_type,
+                    &payload,
+                    &payload_hash,
+                )
+            })
+            .map_err(map_purchase_doc_err)?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetPurchaseDocumentInput {
+    purchase_id: String,
+}
+
+pub async fn purchases_get_document(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (_user, tenant_id) = match require_manager_or_admin(state, ctx, "purchases.getDocument") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let parsed: GetPurchaseDocumentInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid getDocument input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Purchase ID is required",
+            )
+            .with_zod_field_error("purchaseId", "Purchase ID is required")));
+        }
+    };
+    if parsed.purchase_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Purchase ID is required",
+        )
+        .with_zod_field_error("purchaseId", "Purchase ID is required")));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let doc = db
+            .with_conn(|conn| get_purchase_document(conn, &tenant_id, &parsed.purchase_id))
+            .map_err(map_purchase_doc_err)?;
+        let val = serde_json::to_value(doc)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
