@@ -807,8 +807,9 @@ pub fn confine_to_paired_site(
 
         if let Some((table_kind, input_key)) = record_site_guard_for_path(path)
             && let Some(record_id) = map.get(input_key).and_then(Value::as_str)
+            && !record_id.trim().is_empty()
             && let Some(owner_site) = db.with_conn(|conn| {
-                resolve_record_site_for_paired_guard(conn, tenant_id, table_kind, record_id)
+                resolve_record_site_for_paired_guard(conn, tenant_id, table_kind, record_id.trim())
             })?
             && owner_site != paired_site
         {
@@ -819,7 +820,12 @@ pub fn confine_to_paired_site(
         if path == "providerPayables.createInvoice"
             && let Some(ids) = map.get("purchaseIds").and_then(Value::as_array)
         {
-            for pid in ids.iter().filter_map(Value::as_str) {
+            for pid in ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if let Some(owner_site) = db.with_conn(|conn| {
                     resolve_record_site_for_paired_guard(conn, tenant_id, "purchases", pid)
                 })? && owner_site != paired_site

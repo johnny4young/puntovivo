@@ -3,9 +3,7 @@
 
 use std::collections::HashSet;
 
-use pv_db::inventory_lots::{
-    LotCommandMeta, ensure_tenant_site_exists, parse_strict_iso_instant_ms,
-};
+use pv_db::inventory_lots::{LotCommandMeta, ensure_tenant_site_exists, is_valid_iso_date_field};
 use pv_db::inventory_transformations::{
     ExecInputLine, ExecLotAllocationInput, ExecOutputLine, ExecOutputLotSpec, ExecWasteLine,
     ExecuteTransformationInput, InventoryTransformationsError, RecipeBodyInput,
@@ -50,6 +48,10 @@ fn map_err(err: InventoryTransformationsError) -> TrpcError {
             }
             e
         }
+        InventoryTransformationsError::Forbidden {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code),
         InventoryTransformationsError::Conflict {
             error_code,
             message,
@@ -197,7 +199,7 @@ fn default_page() -> i64 {
 }
 
 fn default_per_page() -> i64 {
-    20
+    50
 }
 
 #[derive(Debug, Deserialize)]
@@ -387,6 +389,19 @@ pub async fn list_recipes(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let req_site = raw_input
+        .as_ref()
+        .and_then(|v| v.get("siteId"))
+        .and_then(Value::as_str);
+    let (_, tenant_id) = match require_manager_or_admin(
+        state,
+        ctx,
+        "inventoryTransformations.listRecipes",
+        req_site,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
     let parsed: ListRecipesInput = match raw_input {
         Some(Value::Null) | None => ListRecipesInput {
             site_id: None,
@@ -426,15 +441,6 @@ pub async fn list_recipes(
             "Search query too long",
         )));
     }
-    let (_, tenant_id) = match require_manager_or_admin(
-        state,
-        ctx,
-        "inventoryTransformations.listRecipes",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -809,10 +815,19 @@ pub async fn list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let req_site = raw_input
+        .as_ref()
+        .and_then(|v| v.get("siteId"))
+        .and_then(Value::as_str);
+    let (_, tenant_id) =
+        match require_manager_or_admin(state, ctx, "inventoryTransformations.list", req_site) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
     let parsed: ListTransformationsInput = match raw_input {
         Some(Value::Null) | None => ListTransformationsInput {
             page: 1,
-            per_page: 20,
+            per_page: 50,
             site_id: None,
             recipe_id: None,
             status: None,
@@ -827,7 +842,7 @@ pub async fn list(
             }
         },
     };
-    if parsed.page < 1 || !(1..=100).contains(&parsed.per_page) {
+    if parsed.page < 1 || !(1..=200).contains(&parsed.per_page) {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid pagination parameters",
@@ -849,16 +864,6 @@ pub async fn list(
             "Invalid transformation status",
         )));
     }
-
-    let (_, tenant_id) = match require_manager_or_admin(
-        state,
-        ctx,
-        "inventoryTransformations.list",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -1163,10 +1168,8 @@ fn validate_execute_input(raw: ExecuteRaw) -> Result<ExecuteTransformationInput,
                 if lnum.is_empty() || lnum.chars().count() > 120 {
                     return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid lot number"));
                 }
-                if l.expires_at
-                    .as_deref()
-                    .is_some_and(|e| parse_strict_iso_instant_ms(e).is_none())
-                {
+                let lexp = l.expires_at.map(|e| e.trim().to_string());
+                if lexp.as_deref().is_some_and(|e| !is_valid_iso_date_field(e)) {
                     return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid lot expiry"));
                 }
                 let lnotes = l.notes.map(|n| n.trim().to_string());
@@ -1175,7 +1178,7 @@ fn validate_execute_input(raw: ExecuteRaw) -> Result<ExecuteTransformationInput,
                 }
                 Some(ExecOutputLotSpec {
                     lot_number: lnum,
-                    expires_at: l.expires_at,
+                    expires_at: lexp,
                     notes: lnotes,
                 })
             }

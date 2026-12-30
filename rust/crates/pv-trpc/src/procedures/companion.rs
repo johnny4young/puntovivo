@@ -111,6 +111,11 @@ pub async fn snapshot(
                 CompanionError::InvalidDate(d) => {
                     TrpcError::new(TrpcCode::BadRequest, format!("Invalid date: {d}"))
                 }
+                CompanionError::InvalidTimezone => TrpcError::new(
+                    TrpcCode::PreconditionFailed,
+                    "Tenant business timezone is unsupported",
+                )
+                .with_error_code("TENANT_TIMEZONE_INVALID"),
                 CompanionError::DayCloseIntegrity { signoff_id, date } => TrpcError::new(
                     TrpcCode::InternalServerError,
                     "The signed day-close snapshot failed schema or hash verification",

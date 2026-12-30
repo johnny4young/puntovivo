@@ -52,6 +52,10 @@ pub enum InventoryLotsError {
         message: String,
         details: Option<Value>,
     },
+    Forbidden {
+        error_code: &'static str,
+        message: String,
+    },
     Conflict {
         error_code: &'static str,
         message: String,
@@ -118,10 +122,9 @@ impl From<InventoryWriteError> for InventoryLotsError {
             InventoryWriteError::Forbidden {
                 error_code,
                 message,
-            } => Self::BadRequest {
+            } => Self::Forbidden {
                 error_code,
                 message,
-                details: None,
             },
             InventoryWriteError::Conflict {
                 error_code,
@@ -152,17 +155,107 @@ pub(crate) fn is_iso_date_only(value: &str) -> bool {
         && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
 }
 
-/// Strictly parses either `YYYY-MM-DD` (UTC midnight) or an RFC3339 timestamp into epoch ms.
-/// Rejects impossible calendar dates (e.g. `2026-02-30`).
-pub fn parse_strict_iso_instant_ms(value: &str) -> Option<i64> {
-    if value.len() == 10 && value.as_bytes()[4] == b'-' && value.as_bytes()[7] == b'-' {
-        let d = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
-        return d
-            .and_hms_opt(0, 0, 0)
-            .map(|dt| dt.and_utc().timestamp_millis());
+fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
     }
-    let dt = DateTime::parse_from_rfc3339(value).ok()?;
-    Some(dt.timestamp_millis())
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
+fn parse_strict_iso_parts(value: &str) -> Option<(i64, bool, bool)> {
+    let b = value.as_bytes();
+    if b.len() == 10 && b[4] == b'-' && b[7] == b'-' {
+        let year = parse_ascii_digits(&b[0..4])? as i32;
+        let month = parse_ascii_digits(&b[5..7])?;
+        let day = parse_ascii_digits(&b[8..10])?;
+        let d = NaiveDate::from_ymd_opt(year, month, day)?;
+        let ms = d.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis();
+        return Some((ms, true, false));
+    }
+    // Mirrors ISO_TIMESTAMP_PATTERN in packages/shared/src/iso-date.ts:
+    // YYYY-MM-DDTHH:mm[:ss[.d{1,9}]][Z|±HH:MM] with uppercase T/Z and second <= 59.
+    if b.len() < 16 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' {
+        return None;
+    }
+    let year = parse_ascii_digits(&b[0..4])? as i32;
+    let month = parse_ascii_digits(&b[5..7])?;
+    let day = parse_ascii_digits(&b[8..10])?;
+    let hour = parse_ascii_digits(&b[11..13])?;
+    let minute = parse_ascii_digits(&b[14..16])?;
+    let d = NaiveDate::from_ymd_opt(year, month, day)?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    let mut idx = 16;
+    let mut has_seconds = false;
+    let mut second = 0_u32;
+    let mut nanos = 0_u32;
+    if idx < b.len() && b[idx] == b':' {
+        if idx + 3 > b.len() {
+            return None;
+        }
+        second = parse_ascii_digits(&b[idx + 1..idx + 3])?;
+        if second > 59 {
+            return None;
+        }
+        has_seconds = true;
+        idx += 3;
+        if idx < b.len() && b[idx] == b'.' {
+            idx += 1;
+            let frac_start = idx;
+            while idx < b.len() && b[idx].is_ascii_digit() {
+                idx += 1;
+            }
+            let frac_len = idx - frac_start;
+            if frac_len == 0 || frac_len > 9 {
+                return None;
+            }
+            let mut val = parse_ascii_digits(&b[frac_start..idx])?;
+            for _ in frac_len..9 {
+                val *= 10;
+            }
+            nanos = val;
+        }
+    }
+    let mut has_offset = false;
+    let offset_secs: i32 = if idx == b.len() {
+        0
+    } else if b[idx] == b'Z' && idx + 1 == b.len() {
+        has_offset = true;
+        0
+    } else if (b[idx] == b'+' || b[idx] == b'-') && idx + 6 == b.len() && b[idx + 3] == b':' {
+        let sign = if b[idx] == b'+' { 1 } else { -1 };
+        let oh = parse_ascii_digits(&b[idx + 1..idx + 3])?;
+        let om = parse_ascii_digits(&b[idx + 4..idx + 6])?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        has_offset = true;
+        sign * (oh as i32 * 3600 + om as i32 * 60)
+    } else {
+        return None;
+    };
+    let naive = d.and_hms_nano_opt(hour, minute, second, nanos)?;
+    let offset = chrono::FixedOffset::east_opt(offset_secs)?;
+    let dt = naive.and_local_timezone(offset).single()?;
+    Some((dt.timestamp_millis(), false, has_seconds && has_offset))
+}
+
+/// Strictly parses either `YYYY-MM-DD` (UTC midnight) or an ISO timestamp matching
+/// `parseStrictIsoInstant` in `packages/shared/src/iso-date.ts`.
+pub fn parse_strict_iso_instant_ms(value: &str) -> Option<i64> {
+    parse_strict_iso_parts(value).map(|(ms, _, _)| ms)
+}
+
+/// Validates input strings for `isoDateField()` in `trpc/schemas/common.ts`:
+/// either `YYYY-MM-DD` or an uppercase-`T` ISO timestamp with seconds and explicit offset.
+pub fn is_valid_iso_date_field(value: &str) -> bool {
+    parse_strict_iso_parts(value)
+        .is_some_and(|(_, is_date_only, has_sec_and_off)| is_date_only || has_sec_and_off)
 }
 
 /// Mirrors `isLotExpiredAt` in `services/inventory-lots/expiry.ts` (fail-closed).
@@ -274,13 +367,20 @@ pub fn resolve_expiry_discount_tiers(
         let Some(obj) = entry.as_object() else {
             continue;
         };
-        let Some(max_days) = obj.get("maxDays").and_then(Value::as_i64) else {
+        let json_whole_i64 = |v: &Value| -> Option<i64> {
+            v.as_i64().or_else(|| {
+                v.as_f64()
+                    .filter(|f| f.is_finite() && f.fract() == 0.0)
+                    .filter(|f| *f >= i64::MIN as f64 && *f <= i64::MAX as f64)
+                    .map(|f| f as i64)
+            })
+        };
+        let Some(max_days) = obj.get("maxDays").and_then(json_whole_i64) else {
             continue;
         };
-        let Some(pct) = obj.get("pct").and_then(Value::as_i64) else {
+        let Some(pct) = obj.get("pct").and_then(json_whole_i64) else {
             continue;
         };
-        // Reject floats like 7.5 that serde_json does not return as_i64 (already safe).
         if !(1..=TIER_MAX_DAYS_LIMIT).contains(&max_days) || !(1..=99).contains(&pct) {
             continue;
         }
@@ -1317,6 +1417,7 @@ fn find_active_recall_overlays_for_lot(
     let Some((product_id, sanitary_reg)) = lot_info else {
         return Ok(Vec::new());
     };
+    let sanitary_reg = sanitary_reg.filter(|s| !s.is_empty());
     let mut stmt = tx.prepare(
         "SELECT id, reason
          FROM pharmacy_recalls
@@ -3051,5 +3152,31 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn strict_iso_instant_matches_shared_ts_parser() {
+        // Reject space separator, lowercase t/z, and leap second :60 (fail closed as expired).
+        assert!(parse_strict_iso_instant_ms("2026-12-31 10:00:00Z").is_none());
+        assert!(parse_strict_iso_instant_ms("2026-12-31t10:00:00z").is_none());
+        assert!(parse_strict_iso_instant_ms("2026-12-31T23:59:60Z").is_none());
+        // Accept legacy zone-less timestamps and HH:mm without seconds (anchored to UTC).
+        assert!(parse_strict_iso_instant_ms("2026-12-31T10:00:00").is_some());
+        assert!(parse_strict_iso_instant_ms("2026-12-31T10:00Z").is_some());
+        assert!(!is_lot_expired_at(
+            Some("2026-12-31T10:00:00"),
+            "2026-06-01T00:00:00.000Z",
+            Some("2026-06-01")
+        ));
+        // Input schema validator (`isoDateField`) requires date-only or full timestamp with offset.
+        assert!(is_valid_iso_date_field("2026-12-31"));
+        assert!(is_valid_iso_date_field("2026-12-31T10:00:00Z"));
+        assert!(is_valid_iso_date_field("2026-12-31T10:00:00.123-05:00"));
+        assert!(!is_valid_iso_date_field("2026-12-31 10:00:00Z"));
+        assert!(!is_valid_iso_date_field("2026-12-31t10:00:00z"));
+        assert!(!is_valid_iso_date_field("2026-12-31T23:59:60Z"));
+        assert!(!is_valid_iso_date_field("2026-12-31T10:00:00"));
+        assert!(!is_valid_iso_date_field("2026-12-31T10:00Z"));
+        assert!(!is_valid_iso_date_field("2026-02-30"));
     }
 }

@@ -39,10 +39,7 @@ impl From<rusqlite::Error> for BusinessClockError {
 
 /// Returns `YYYY-MM-DD` for `utc` in the given IANA timezone.
 pub fn calendar_day_in_timezone(utc: DateTime<Utc>, timezone: &str) -> Option<String> {
-    if timezone.starts_with('+') || timezone.starts_with('-') {
-        return None;
-    }
-    let tz = chrono_tz::Tz::from_str_insensitive(timezone).ok()?;
+    let tz = crate::dashboard::parse_supported_timezone(timezone)?;
     Some(utc.with_timezone(&tz).format("%Y-%m-%d").to_string())
 }
 
@@ -436,13 +433,10 @@ pub struct UpdateTenantLocaleInput {
     pub first_day_of_week_override: Option<Option<i64>>,
 }
 
-/// Resolves an IANA time zone name (case-insensitive) to its canonical spelling,
-/// rejecting bare numeric offsets like `+05:00` or `-05:00`.
+/// Resolves an IANA time zone name (case-insensitive, including ICU aliases)
+/// to its canonical spelling, rejecting bare numeric offsets like `+05:00` or `-05:00`.
 pub fn canonical_time_zone(tz: &str) -> Option<String> {
-    if tz.starts_with('+') || tz.starts_with('-') {
-        return None;
-    }
-    let parsed = chrono_tz::Tz::from_str_insensitive(tz).ok()?;
+    let parsed = crate::dashboard::parse_supported_timezone(tz)?;
     let name = parsed.name();
     // Match JS Intl.DateTimeFormat canonicalization for UTC aliases.
     if name == "Etc/UTC" || name == "Etc/GMT" {

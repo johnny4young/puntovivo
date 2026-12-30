@@ -48,6 +48,10 @@ pub enum InventoryTransformationsError {
         message: String,
         details: Option<Value>,
     },
+    Forbidden {
+        error_code: &'static str,
+        message: String,
+    },
     Conflict {
         error_code: &'static str,
         message: String,
@@ -113,6 +117,13 @@ impl From<InventoryLotsError> for InventoryTransformationsError {
                 message,
                 details,
             },
+            InventoryLotsError::Forbidden {
+                error_code,
+                message,
+            } => Self::Forbidden {
+                error_code,
+                message,
+            },
             InventoryLotsError::Conflict {
                 error_code,
                 message,
@@ -154,10 +165,9 @@ impl From<InventoryWriteError> for InventoryTransformationsError {
             InventoryWriteError::Forbidden {
                 error_code,
                 message,
-            } => Self::BadRequest {
+            } => Self::Forbidden {
                 error_code,
                 message,
-                details: None,
             },
             InventoryWriteError::Conflict {
                 error_code,
@@ -214,7 +224,7 @@ fn round_transformation_money(value: f64) -> Result<f64, InventoryTransformation
 
 /// Largest-remainder cent allocation matching `allocateCentsByWeights` in `lib/money.ts`.
 pub fn allocate_cents_by_weights(total_cents: i64, weights: &[f64]) -> Option<Vec<i64>> {
-    if total_cents.abs() > 9_007_199_254_740_991
+    if total_cents.unsigned_abs() > 9_007_199_254_740_991
         || weights.iter().any(|w| !w.is_finite() || *w < 0.0)
     {
         return None;
@@ -551,9 +561,107 @@ pub fn list_transformation_recipes(
 
     let has_more = (candidates.len() as i64) > clamped_limit;
     candidates.truncate(clamped_limit as usize);
-    for rec in &mut candidates {
-        rec.inputs = load_recipe_inputs(conn, tenant_id, &rec.id)?;
-        rec.outputs = load_recipe_outputs(conn, tenant_id, &rec.id)?;
+    if !candidates.is_empty() {
+        let placeholders = (0..candidates.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut bind_params: Vec<rusqlite::types::Value> = Vec::with_capacity(candidates.len() + 1);
+        bind_params.push(rusqlite::types::Value::Text(tenant_id.to_string()));
+        for rec in &candidates {
+            bind_params.push(rusqlite::types::Value::Text(rec.id.clone()));
+        }
+
+        let inputs_sql = format!(
+            "SELECT ri.recipe_id, ri.id, ri.product_id, p.name, p.sku, p.tracks_lots,
+                    p.tracks_serials, p.tracks_stock, p.catalog_type, ri.base_quantity,
+                    ri.position, uxp.unit_id, u.name, u.abbreviation
+             FROM inventory_transformation_recipe_inputs ri
+             INNER JOIN products p ON p.id = ri.product_id AND p.tenant_id = ?1
+             LEFT JOIN unit_x_product uxp ON uxp.product_id = ri.product_id AND uxp.is_base = 1
+             LEFT JOIN units u ON u.id = uxp.unit_id AND u.tenant_id = ?1
+             WHERE ri.tenant_id = ?1 AND ri.recipe_id IN ({placeholders})
+             ORDER BY ri.recipe_id ASC, ri.position ASC"
+        );
+        let mut inputs_by_recipe: HashMap<String, Vec<RecipeInputLineRecord>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(&inputs_sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(bind_params.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    RecipeInputLineRecord {
+                        id: r.get(1)?,
+                        product_id: r.get(2)?,
+                        product_name: r.get(3)?,
+                        product_sku: r.get(4)?,
+                        tracks_lots: r.get::<_, i64>(5)? != 0,
+                        tracks_serials: r.get::<_, i64>(6)? != 0,
+                        tracks_stock: r.get::<_, i64>(7)? != 0,
+                        catalog_type: r.get(8)?,
+                        base_quantity: r.get(9)?,
+                        position: r.get(10)?,
+                        unit_id: r.get(11)?,
+                        unit_name: r.get(12)?,
+                        unit_abbreviation: r.get(13)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (rid, item) = row?;
+                inputs_by_recipe.entry(rid).or_default().push(item);
+            }
+        }
+
+        let outputs_sql = format!(
+            "SELECT ro.recipe_id, ro.id, ro.product_id, p.name, p.sku, p.tracks_lots,
+                    p.tracks_serials, p.tracks_stock, p.catalog_type, ro.expected_base_quantity,
+                    ro.allocation_weight, ro.role, ro.position, uxp.unit_id, u.name, u.abbreviation
+             FROM inventory_transformation_recipe_outputs ro
+             INNER JOIN products p ON p.id = ro.product_id AND p.tenant_id = ?1
+             LEFT JOIN unit_x_product uxp ON uxp.product_id = ro.product_id AND uxp.is_base = 1
+             LEFT JOIN units u ON u.id = uxp.unit_id AND u.tenant_id = ?1
+             WHERE ro.tenant_id = ?1 AND ro.recipe_id IN ({placeholders})
+             ORDER BY ro.recipe_id ASC, ro.position ASC"
+        );
+        let mut outputs_by_recipe: HashMap<String, Vec<RecipeOutputLineRecord>> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(&outputs_sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(bind_params.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    RecipeOutputLineRecord {
+                        id: r.get(1)?,
+                        product_id: r.get(2)?,
+                        product_name: r.get(3)?,
+                        product_sku: r.get(4)?,
+                        tracks_lots: r.get::<_, i64>(5)? != 0,
+                        tracks_serials: r.get::<_, i64>(6)? != 0,
+                        tracks_stock: r.get::<_, i64>(7)? != 0,
+                        catalog_type: r.get(8)?,
+                        expected_base_quantity: r.get(9)?,
+                        allocation_weight: r.get(10)?,
+                        role: r.get(11)?,
+                        position: r.get(12)?,
+                        unit_id: r.get(13)?,
+                        unit_name: r.get(14)?,
+                        unit_abbreviation: r.get(15)?,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (rid, item) = row?;
+                outputs_by_recipe.entry(rid).or_default().push(item);
+            }
+        }
+
+        for rec in &mut candidates {
+            if let Some(items) = inputs_by_recipe.remove(&rec.id) {
+                rec.inputs = items;
+            }
+            if let Some(items) = outputs_by_recipe.remove(&rec.id) {
+                rec.outputs = items;
+            }
+        }
     }
     Ok(ListTransformationRecipesOutput {
         items: candidates,
@@ -3242,5 +3350,6 @@ mod tests {
         assert_eq!(res, vec![34, 33, 33]);
         let res2 = allocate_cents_by_weights(1000, &[1.0, 3.0]).unwrap();
         assert_eq!(res2, vec![250, 750]);
+        assert_eq!(allocate_cents_by_weights(i64::MIN, &[1.0]), None);
     }
 }

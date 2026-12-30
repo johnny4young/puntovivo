@@ -412,6 +412,12 @@ pub fn create_pairing_code_in_tx(
     })
 }
 
+#[derive(Debug, Clone)]
+pub enum ConsumePairingCodeOutcome {
+    Claimed(PairingCodeClaimed),
+    Expired,
+}
+
 pub fn consume_pairing_code_in_tx(
     tx: &Transaction<'_>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -419,7 +425,7 @@ pub fn consume_pairing_code_in_tx(
     code: &str,
     device_id: &str,
     actor_user_id: &str,
-) -> Result<PairingCodeClaimed, AuthorityError> {
+) -> Result<ConsumePairingCodeOutcome, AuthorityError> {
     let now = Utc::now();
     let now_ms = now.timestamp_millis();
     let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -448,7 +454,8 @@ pub fn consume_pairing_code_in_tx(
              WHERE tenant_id = ?2 AND id = ?3",
             params![now_iso, tenant_id, code_id],
         )?;
-        return Err(AuthorityError::PairingCodeExpired);
+        // Return Ok(Expired) so the caller commits the status transition before reporting CONFLICT.
+        return Ok(ConsumePairingCodeOutcome::Expired);
     }
 
     assert_active_authority_site(tx, tenant_id, &site_id)?;
@@ -526,10 +533,10 @@ pub fn consume_pairing_code_in_tx(
         },
     )?;
 
-    Ok(PairingCodeClaimed {
+    Ok(ConsumePairingCodeOutcome::Claimed(PairingCodeClaimed {
         device_id: device_id.to_string(),
         site_id,
-    })
+    }))
 }
 
 pub fn revoke_authority_device_in_tx(

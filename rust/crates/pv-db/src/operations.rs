@@ -82,7 +82,7 @@ impl From<BusinessClockError> for OperationsError {
         match value {
             BusinessClockError::InvalidTimezone => Self::InvalidTimezone,
             BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => {
-                Self::Conflict("OPERATIONS_CLOCK_CHANGED")
+                Self::Conflict("STALE_VERSION")
             }
             BusinessClockError::Db(e) => Self::Db(e),
         }
@@ -304,10 +304,8 @@ pub fn compute_day_curve(
     site_id: Option<&str>,
 ) -> Result<DayCurve, OperationsError> {
     let clock = resolve_tenant_business_clock(conn, tenant_id, Utc::now())?;
-    let tz: Tz = clock
-        .timezone
-        .parse()
-        .map_err(|_| OperationsError::InvalidTimezone)?;
+    let tz: Tz = crate::dashboard::parse_supported_timezone(&clock.timezone)
+        .ok_or(OperationsError::InvalidTimezone)?;
     compute_day_curve_in(conn, tenant_id, date, tz, site_id)
 }
 
@@ -716,10 +714,8 @@ pub fn compute_operations_today(
 ) -> Result<OperationsToday, OperationsError> {
     let now = Utc::now();
     let clock = resolve_tenant_business_clock(conn, tenant_id, now)?;
-    let tz: Tz = clock
-        .timezone
-        .parse()
-        .map_err(|_| OperationsError::InvalidTimezone)?;
+    let tz: Tz = crate::dashboard::parse_supported_timezone(&clock.timezone)
+        .ok_or(OperationsError::InvalidTimezone)?;
     let comparison_date = add_calendar_days(&clock.business_date, -7)
         .ok_or_else(|| OperationsError::InvalidDate(clock.business_date.clone()))?;
     let today_day = NaiveDate::parse_from_str(&clock.business_date, "%Y-%m-%d")
@@ -1254,10 +1250,8 @@ pub fn compute_morning_recap(
 ) -> Result<MorningRecap, OperationsError> {
     let now = Utc::now();
     let clock = resolve_tenant_business_clock(conn, tenant_id, now)?;
-    let tz: Tz = clock
-        .timezone
-        .parse()
-        .map_err(|_| OperationsError::InvalidTimezone)?;
+    let tz: Tz = crate::dashboard::parse_supported_timezone(&clock.timezone)
+        .ok_or(OperationsError::InvalidTimezone)?;
     let date = add_calendar_days(&clock.business_date, -1)
         .ok_or_else(|| OperationsError::InvalidDate(clock.business_date.clone()))?;
     let yday = NaiveDate::parse_from_str(&date, "%Y-%m-%d")

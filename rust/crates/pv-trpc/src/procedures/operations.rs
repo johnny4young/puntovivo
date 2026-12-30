@@ -29,9 +29,9 @@ fn map_err(err: OperationsError) -> TrpcError {
         OperationsError::Conflict(msg) => TrpcError::new(TrpcCode::Conflict, msg),
         OperationsError::DayCloseIntegrity { signoff_id, date } => TrpcError::new(
             TrpcCode::InternalServerError,
-            "Day-close signoff integrity check failed",
+            "The signed day-close snapshot failed schema or hash verification",
         )
-        .with_error_code("DAY_CLOSE_INTEGRITY_FAILED")
+        .with_error_code("DAY_CLOSE_SIGNOFF_INTEGRITY_FAILED")
         .with_details(json!({ "signoffId": signoff_id, "date": date })),
         OperationsError::Db(e) => TrpcError::from(e),
     }
@@ -258,7 +258,7 @@ pub async fn acknowledge_alert(
             )));
         }
     };
-    if parsed.alert_id.is_empty() || parsed.alert_id.chars().count() > 64 {
+    if parsed.alert_id.is_empty() || pv_db::js_string_len(&parsed.alert_id) > 64 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid alertId",
@@ -318,7 +318,7 @@ pub async fn retry_alert_delivery(
             )));
         }
     };
-    if parsed.delivery_id.is_empty() || parsed.delivery_id.chars().count() > 64 {
+    if parsed.delivery_id.is_empty() || pv_db::js_string_len(&parsed.delivery_id) > 64 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid deliveryId",

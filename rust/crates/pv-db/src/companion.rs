@@ -64,6 +64,7 @@ pub struct CompanionSnapshot {
 #[derive(Debug)]
 pub enum CompanionError {
     InvalidDate(String),
+    InvalidTimezone,
     DayCloseIntegrity { signoff_id: String, date: String },
     Db(DbError),
 }
@@ -212,10 +213,8 @@ pub fn get_companion_snapshot(
     let locale = resolve_tenant_locale(conn, tenant_id)?;
     let day = NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map_err(|_| CompanionError::InvalidDate(date.to_string()))?;
-    let tz: Tz = locale
-        .timezone
-        .parse()
-        .unwrap_or(chrono_tz::America::Bogota);
+    let tz: Tz = crate::dashboard::parse_supported_timezone(&locale.timezone)
+        .ok_or(CompanionError::InvalidTimezone)?;
     let window = resolve_utc_day_window(day, tz)
         .ok_or_else(|| CompanionError::InvalidDate(date.to_string()))?;
     let start_iso = window.start_iso;

@@ -1,8 +1,8 @@
 //! Authority Node procedures (`authority.{status,createPairingCode,consumePairingCode,revokeDevice}`).
 
 use pv_db::authority::{
-    AuthorityError, AuthorityRuntimeSummary, consume_pairing_code_in_tx, create_pairing_code_in_tx,
-    get_authority_topology, revoke_authority_device_in_tx,
+    AuthorityError, AuthorityRuntimeSummary, ConsumePairingCodeOutcome, consume_pairing_code_in_tx,
+    create_pairing_code_in_tx, get_authority_topology, revoke_authority_device_in_tx,
 };
 use pv_db::js_string_len;
 use pv_db::modules::is_module_active_for_tenant;
@@ -328,7 +328,7 @@ pub async fn consume_pairing_code(
     let db = state.db.clone();
     let device_id = parsed.device_id;
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
-        let out = db
+        let outcome = db
             .with_immediate_tx(|tx| {
                 consume_pairing_code_in_tx(
                     tx,
@@ -340,6 +340,12 @@ pub async fn consume_pairing_code(
                 )
             })
             .map_err(map_err)?;
+        let out = match outcome {
+            ConsumePairingCodeOutcome::Claimed(claimed) => claimed,
+            ConsumePairingCodeOutcome::Expired => {
+                return Err(map_err(AuthorityError::PairingCodeExpired));
+            }
+        };
         let val = serde_json::to_value(out)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))

@@ -1277,12 +1277,8 @@ pub fn dispose_customer_personal_data_in_tx(
     }
 
     let now = now_iso_utc();
-    tx.execute(
-        "DELETE FROM pharmacy_customer_allergies WHERE tenant_id = ?1 AND customer_id = ?2",
-        params![tenant_id, customer_id],
-    )?;
-
-    // Scrub any unchained customer/allergy audit rows.
+    // Scrub any unchained customer/allergy audit rows before deleting the allergies
+    // so resource_id matching still sees every allergy row belonging to the customer.
     tx.execute(
         "UPDATE audit_logs
          SET before = NULL, after = NULL, metadata = NULL, redacted_at = ?1
@@ -1290,9 +1286,18 @@ pub fn dispose_customer_personal_data_in_tx(
            AND (
              (resource_type = 'customer' AND resource_id = ?3)
              OR (resource_type = 'pharmacy_customer_allergy'
-                 AND (json_extract(after, '$.customerId') = ?3 OR json_extract(before, '$.customerId') = ?3))
+                 AND (
+                   resource_id IN (SELECT id FROM pharmacy_customer_allergies WHERE tenant_id = ?2 AND customer_id = ?3)
+                   OR json_extract(after, '$.customerId') = ?3
+                   OR json_extract(before, '$.customerId') = ?3
+                 ))
            )",
         params![now, tenant_id, customer_id],
+    )?;
+
+    tx.execute(
+        "DELETE FROM pharmacy_customer_allergies WHERE tenant_id = ?1 AND customer_id = ?2",
+        params![tenant_id, customer_id],
     )?;
 
     tx.execute(

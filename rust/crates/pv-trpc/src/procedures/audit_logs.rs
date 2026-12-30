@@ -40,21 +40,20 @@ fn is_rate_limit_bypassed() -> bool {
         || std::env::var("VITEST_WORKER_ID").is_ok()
 }
 
-fn check_verify_rate_limit(
-    db_fingerprint: &str,
-    tenant_id: &str,
-    user_id: &str,
+fn check_verify_rate_limit_in(
+    map: &mut HashMap<String, RateBucket>,
+    key: String,
+    now: i64,
 ) -> Result<(), TrpcError> {
-    if is_rate_limit_bypassed() {
-        return Ok(());
-    }
-    let key =
-        format!("auditLogs.verifyChain|db={db_fingerprint}|tenant={tenant_id}|user={user_id}");
-    let now = now_epoch_ms();
-    let mut map = verify_buckets().lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, b| b.expires_at_ms > now);
-    if map.len() >= 4096 && !map.contains_key(&key) {
-        map.clear();
+    if map.len() >= 4096
+        && !map.contains_key(&key)
+        && let Some(evict_key) = map
+            .iter()
+            .min_by_key(|(_, b)| b.expires_at_ms)
+            .map(|(k, _)| k.clone())
+    {
+        map.remove(&evict_key);
     }
     let entry = map.entry(key).or_insert(RateBucket {
         count: 0,
@@ -67,12 +66,27 @@ fn check_verify_rate_limit(
     if entry.count >= 3 {
         return Err(TrpcError::new(
             TrpcCode::TooManyRequests,
-            "Too many requests, please try again later",
+            "Too many requests. Please slow down and try again shortly.",
         )
-        .with_error_code("RATE_LIMIT_EXCEEDED"));
+        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED"));
     }
     entry.count += 1;
     Ok(())
+}
+
+fn check_verify_rate_limit(
+    db_fingerprint: &str,
+    tenant_id: &str,
+    user_id: &str,
+) -> Result<(), TrpcError> {
+    if is_rate_limit_bypassed() {
+        return Ok(());
+    }
+    let key =
+        format!("auditLogs.verifyChain|db={db_fingerprint}|tenant={tenant_id}|user={user_id}");
+    let now = now_epoch_ms();
+    let mut map = verify_buckets().lock().unwrap_or_else(|e| e.into_inner());
+    check_verify_rate_limit_in(&mut map, key, now)
 }
 
 fn require_admin(
@@ -327,5 +341,40 @@ pub async fn sensitive_summary(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_chain_rate_limit_uses_auth_code_and_evicts_single_bucket_at_cap() {
+        let mut map = HashMap::new();
+        let now = 10_000;
+        let victim = "auditLogs.verifyChain|db=d1|tenant=t1|user=u1".to_string();
+        for _ in 0..3 {
+            assert!(check_verify_rate_limit_in(&mut map, victim.clone(), now + 500).is_ok());
+        }
+        let err = check_verify_rate_limit_in(&mut map, victim.clone(), now + 500).unwrap_err();
+        assert_eq!(err.error_code.as_deref(), Some("AUTH_RATE_LIMIT_EXCEEDED"));
+
+        // Fill up to 4096 with an older bucket at `now` that should be evicted first.
+        for i in 0..4095 {
+            let k = format!("auditLogs.verifyChain|db=d1|tenant=t-other|user=u-{i}");
+            let ts = if i == 0 { now } else { now + 1000 };
+            assert!(check_verify_rate_limit_in(&mut map, k, ts).is_ok());
+        }
+        assert_eq!(map.len(), 4096);
+        assert!(
+            check_verify_rate_limit_in(
+                &mut map,
+                "auditLogs.verifyChain|db=d1|tenant=t-new|user=u-new".to_string(),
+                now + 1000,
+            )
+            .is_ok()
+        );
+        // Active throttled bucket must survive cap eviction instead of a global map clear.
+        assert!(check_verify_rate_limit_in(&mut map, victim, now + 1000).is_err());
     }
 }

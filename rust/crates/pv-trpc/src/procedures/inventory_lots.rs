@@ -4,8 +4,8 @@
 use pv_db::inventory_lots::{
     AdjustUntouchedUnitCostInput, InventoryLotsError, LotCommandMeta, ReceiveLotCommandInput,
     ReceiveLotCommandOutcome, adjust_untouched_lot_unit_cost, create_expiry_suggestion,
-    dismiss_suggestion, ensure_tenant_site_exists, list_active_suggestions, list_expiring_lots,
-    list_lots_for_product, needs_fne_fastify_fallback, parse_strict_iso_instant_ms,
+    dismiss_suggestion, ensure_tenant_site_exists, is_valid_iso_date_field,
+    list_active_suggestions, list_expiring_lots, list_lots_for_product, needs_fne_fastify_fallback,
     receive_lot_command,
 };
 use serde::Deserialize;
@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, begin_critical_command_async, finish_critical_command_err,
-    finish_critical_command_err_async, finish_critical_command_ok,
+    CriticalCommandGate, JournalEffect, abort_critical_command_for_fallback,
+    begin_critical_command_async, finish_critical_command_err, finish_critical_command_err_async,
+    finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
@@ -44,6 +45,10 @@ fn map_err(err: InventoryLotsError) -> TrpcError {
             }
             e
         }
+        InventoryLotsError::Forbidden {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code),
         InventoryLotsError::Conflict {
             error_code,
             message,
@@ -183,17 +188,28 @@ pub async fn receive(
         };
 
     // Check FNE controlled-medicine fallback before reserving idempotency key.
-    if let Some(ref preview) = parsed_preview {
+    if let Some(ref preview) = parsed_preview
+        && !preview.site_id.is_empty()
+        && !preview.product_id.is_empty()
+    {
         let db = state.db.clone();
         let tid = tenant_id.clone();
         let sid = preview.site_id.clone();
         let pid = preview.product_id.clone();
         let fallback_check = tokio::task::spawn_blocking(move || {
-            db.with_conn(|conn| needs_fne_fastify_fallback(conn, &tid, &sid, &pid))
+            db.with_conn(|conn| needs_fne_fastify_fallback(conn, &tid, &sid, &pid).map_err(map_err))
         })
         .await;
-        if let Ok(Ok(true)) = fallback_check {
-            return ProcedureOutcome::FallbackToFastify;
+        match fallback_check {
+            Ok(Ok(true)) => return ProcedureOutcome::FallbackToFastify,
+            Ok(Ok(false)) => {}
+            Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                )));
+            }
         }
     }
 
@@ -249,6 +265,7 @@ pub async fn receive(
     };
 
     let lot_number = parsed.lot_number.trim().to_string();
+    let expires_at = parsed.expires_at.map(|e| e.trim().to_string());
     let notes = parsed.notes.map(|n| n.trim().to_string());
     let validation_err: Option<TrpcError> = if parsed.site_id.is_empty() {
         Some(
@@ -280,10 +297,9 @@ pub async fn receive(
             TrpcError::new(TrpcCode::BadRequest, "Notes too long")
                 .with_zod_field_error("notes", "Notes must be 500 characters or less"),
         )
-    } else if parsed
-        .expires_at
+    } else if expires_at
         .as_deref()
-        .is_some_and(|e| parse_strict_iso_instant_ms(e).is_none())
+        .is_some_and(|e| !is_valid_iso_date_field(e))
     {
         Some(
             TrpcError::new(TrpcCode::BadRequest, "Invalid expiry date")
@@ -309,7 +325,7 @@ pub async fn receive(
         site_id: parsed.site_id,
         product_id: parsed.product_id,
         lot_number,
-        expires_at: parsed.expires_at,
+        expires_at,
         quantity: parsed.quantity,
         unit_cost: parsed.unit_cost,
         notes,
@@ -317,7 +333,7 @@ pub async fn receive(
 
     let anchor = state.audit_anchor.clone();
     let db = state.db.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
         let exec = db.with_conn(|conn| -> Result<ReceiveLotCommandOutcome, TrpcError> {
             ensure_site_sync(conn, &tenant_id, &cmd_input.site_id)?;
             let meta = LotCommandMeta {
@@ -340,8 +356,15 @@ pub async fn receive(
         });
         match exec {
             Ok(ReceiveLotCommandOutcome::Executed(lot)) => {
-                let val = serde_json::to_value(&lot)
-                    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+                let val = match serde_json::to_value(&lot) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return ProcedureOutcome::Handled(Err(TrpcError::new(
+                            TrpcCode::InternalServerError,
+                            e.to_string(),
+                        )));
+                    }
+                };
                 finish_critical_command_ok(
                     &db,
                     &tenant_id,
@@ -355,26 +378,22 @@ pub async fn receive(
                         effect_data: None,
                     }],
                 );
-                Ok(ProcedureOutput::ok(val))
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
             Ok(ReceiveLotCommandOutcome::FallbackToFastify) => {
-                let err = TrpcError::new(
-                    TrpcCode::Conflict,
-                    "Controlled medicine FNE authorization changed; retry request",
-                );
-                finish_critical_command_err(&db, &tenant_id, "inventoryLots.receive", &cmd, &err);
-                Err(err)
+                abort_critical_command_for_fallback(&db, &tenant_id, "inventoryLots.receive", &cmd);
+                ProcedureOutcome::FallbackToFastify
             }
             Err(err) => {
                 finish_critical_command_err(&db, &tenant_id, "inventoryLots.receive", &cmd, &err);
-                Err(err)
+                ProcedureOutcome::Handled(Err(err))
             }
         }
     })
     .await;
 
     match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Ok(outcome) => outcome,
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -580,6 +599,15 @@ pub async fn list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let req_site = raw_input
+        .as_ref()
+        .and_then(|v| v.get("siteId"))
+        .and_then(Value::as_str);
+    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "inventoryLots.list", req_site)
+    {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
     let parsed: ListLotsInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -603,11 +631,6 @@ pub async fn list(
             "Site and product are required",
         )));
     }
-    let (_, tenant_id) =
-        match require_manager_or_admin(state, ctx, "inventoryLots.list", Some(&parsed.site_id)) {
-            Ok(pair) => pair,
-            Err(err) => return ProcedureOutcome::Handled(Err(err)),
-        };
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -639,6 +662,15 @@ pub async fn expiring(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let req_site = raw_input
+        .as_ref()
+        .and_then(|v| v.get("siteId"))
+        .and_then(Value::as_str);
+    let (_, tenant_id) =
+        match require_manager_or_admin(state, ctx, "inventoryLots.expiring", req_site) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
     let parsed: ExpiringLotsInput = match raw_input {
         Some(Value::Null) | None => ExpiringLotsInput {
             within_days: 30,
@@ -666,15 +698,6 @@ pub async fn expiring(
             "siteId cannot be empty",
         )));
     }
-    let (_, tenant_id) = match require_manager_or_admin(
-        state,
-        ctx,
-        "inventoryLots.expiring",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
