@@ -100,6 +100,15 @@ pub fn zoned_wall_time_to_iso(date: &str, time: &str, time_zone: &str) -> Option
     )
 }
 
+/// Converts local calendar day `YYYY-MM-DD` in `time_zone` to the UTC ISO-8601
+/// start instant of that day, including DST spring-forward days that skip 00:00.
+pub fn zoned_day_start_to_iso(date: &str, time_zone: &str) -> Option<String> {
+    let d = parse_canonical_date(date)?;
+    let tz = parse_supported_timezone(time_zone)?;
+    let start = crate::dashboard::local_day_start_to_utc(d, tz)?;
+    Some(start.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
 pub fn is_yyyy_mm_dd_format(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     bytes.len() == 10
@@ -787,7 +796,7 @@ fn split_interval(
             break;
         };
         let Some(next_midnight) =
-            zoned_wall_time_to_iso(&next_day, "00:00", time_zone).and_then(|s| parse_iso_ms(&s))
+            zoned_day_start_to_iso(&next_day, time_zone).and_then(|s| parse_iso_ms(&s))
         else {
             break;
         };
@@ -1086,13 +1095,12 @@ pub fn estimate_operational_shift_cost(
     }
     let mut windows: Vec<SegmentWindow<'_>> = Vec::new();
     for c in contracts {
-        let Some(c_start_iso) = zoned_wall_time_to_iso(&c.effective_from, "00:00", &c.time_zone)
-        else {
+        let Some(c_start_iso) = zoned_day_start_to_iso(&c.effective_from, &c.time_zone) else {
             reasons.insert("invalid_contract_boundary");
             continue;
         };
         let c_end_iso = match c.effective_until.as_deref() {
-            Some(until) => match zoned_wall_time_to_iso(until, "00:00", &c.time_zone) {
+            Some(until) => match zoned_day_start_to_iso(until, &c.time_zone) {
                 Some(iso) => iso,
                 None => {
                     reasons.insert("invalid_contract_boundary");
@@ -1293,5 +1301,39 @@ mod tests {
         assert_eq!(alloc.premiums[0].code, "co_night_overtime");
         assert_eq!(alloc.premiums[0].multiplier, 1.75);
         assert_eq!(alloc.premiums[0].seconds, 3600);
+    }
+
+    #[test]
+    fn chile_midnight_dst_spring_forward_preserves_saturday_and_overnight_shifts() {
+        assert_eq!(
+            zoned_day_start_to_iso("2026-09-06", "America/Santiago").as_deref(),
+            Some("2026-09-06T04:00:00.000Z")
+        );
+        assert!(zoned_day_start_to_iso("2026-02-30", "America/Santiago").is_none());
+
+        let shifts = vec![
+            OvertimeShiftInput {
+                id: "sat".to_string(),
+                user_id: "u1".to_string(),
+                started_at: "2026-09-05T13:00:00.000Z".to_string(),
+                ended_at: "2026-09-05T21:00:00.000Z".to_string(),
+                breaks: vec![],
+            },
+            OvertimeShiftInput {
+                id: "overnight".to_string(),
+                user_id: "u2".to_string(),
+                started_at: "2026-09-06T02:00:00.000Z".to_string(),
+                ended_at: "2026-09-06T06:00:00.000Z".to_string(),
+                breaks: vec![],
+            },
+        ];
+        let res = calculate_overtime("CL", "America/Santiago", 1, &shifts);
+        let sat = res.get("sat").unwrap();
+        assert_eq!(sat.regular_seconds, 8 * 3600);
+        assert_eq!(sat.overtime_seconds, 0);
+
+        let overnight = res.get("overnight").unwrap();
+        assert_eq!(overnight.regular_seconds, 4 * 3600);
+        assert_eq!(overnight.overtime_seconds, 0);
     }
 }

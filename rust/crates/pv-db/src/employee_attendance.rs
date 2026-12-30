@@ -25,7 +25,7 @@ use crate::labor_policy::{
     aggregate_operational_cost_totals, calculate_overtime, calendar_date_in_tz, duration_seconds,
     estimate_operational_shift_cost, is_overtime_country, labor_week_start_date,
     manager_can_target, parse_iso_ms, profiles_in_range, visible_roles_for_actor,
-    zoned_wall_time_to_iso,
+    zoned_day_start_to_iso, zoned_wall_time_to_iso,
 };
 use crate::locale::{
     BusinessClockError, assert_tenant_business_clock_current, resolve_tenant_business_clock,
@@ -614,14 +614,13 @@ pub fn build_employee_attendance_report(
 
     let locale = resolve_tenant_locale(conn, tenant_id)?;
     let generated_at = now_iso_utc();
-    let Some(from_iso) = zoned_wall_time_to_iso(&filter.from_date, "00:00", &locale.timezone)
-    else {
+    let Some(from_iso) = zoned_day_start_to_iso(&filter.from_date, &locale.timezone) else {
         return Err(AttendanceError::BadRequest {
             error_code: "EMPLOYEE_SHIFT_ATTENDANCE_RANGE_INVALID",
             message: "The attendance date range is invalid.".to_string(),
         });
     };
-    let Some(to_iso) = zoned_wall_time_to_iso(&filter.to_date, "00:00", &locale.timezone) else {
+    let Some(to_iso) = zoned_day_start_to_iso(&filter.to_date, &locale.timezone) else {
         return Err(AttendanceError::BadRequest {
             error_code: "EMPLOYEE_SHIFT_ATTENDANCE_RANGE_INVALID",
             message: "The attendance date range is invalid.".to_string(),
@@ -667,9 +666,9 @@ pub fn build_employee_attendance_report(
         .unwrap_or_else(|| filter.to_date.clone());
 
     let overtime_by_shift = if supported && !visible_user_ids.is_empty() {
-        let calc_from_iso = zoned_wall_time_to_iso(&calc_from_date, "00:00", &locale.timezone)
+        let calc_from_iso = zoned_day_start_to_iso(&calc_from_date, &locale.timezone)
             .unwrap_or_else(|| from_iso.clone());
-        let calc_to_iso = zoned_wall_time_to_iso(&calc_to_date, "00:00", &locale.timezone)
+        let calc_to_iso = zoned_day_start_to_iso(&calc_to_date, &locale.timezone)
             .unwrap_or_else(|| to_iso.clone());
         let calc_rows = load_effective_attendance_rows(
             conn,
@@ -1762,15 +1761,13 @@ pub fn list_operational_labor_cost(
     filter: &AttendanceReportFilter,
 ) -> Result<OperationalLaborCostResponse, AttendanceError> {
     let attendance = build_employee_attendance_report(conn, tenant_id, "admin", filter, None)?;
-    let Some(win_start) = zoned_wall_time_to_iso(&filter.from_date, "00:00", &attendance.time_zone)
-    else {
+    let Some(win_start) = zoned_day_start_to_iso(&filter.from_date, &attendance.time_zone) else {
         return Err(AttendanceError::BadRequest {
             error_code: "EMPLOYEE_SHIFT_ATTENDANCE_RANGE_INVALID",
             message: "The attendance date range is invalid.".to_string(),
         });
     };
-    let Some(win_end) = zoned_wall_time_to_iso(&filter.to_date, "00:00", &attendance.time_zone)
-    else {
+    let Some(win_end) = zoned_day_start_to_iso(&filter.to_date, &attendance.time_zone) else {
         return Err(AttendanceError::BadRequest {
             error_code: "EMPLOYEE_SHIFT_ATTENDANCE_RANGE_INVALID",
             message: "The attendance date range is invalid.".to_string(),
