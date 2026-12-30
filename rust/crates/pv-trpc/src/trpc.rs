@@ -416,6 +416,13 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("inventoryTransformations.getById", ProcedureKind::Query),
     ("inventoryTransformations.execute", ProcedureKind::Mutation),
     ("inventoryTransformations.void", ProcedureKind::Mutation),
+    ("operations.needsAttention", ProcedureKind::Query),
+    ("operations.today", ProcedureKind::Query),
+    ("operations.dayCurve", ProcedureKind::Query),
+    ("operations.morningRecap", ProcedureKind::Query),
+    ("operations.alertsOverview", ProcedureKind::Query),
+    ("operations.acknowledgeAlert", ProcedureKind::Mutation),
+    ("operations.retryAlertDelivery", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1077,6 +1084,17 @@ async fn dispatch_rust_procedure(
         }
         "inventoryTransformations.void" => {
             procedures::inventory_transformations::void_transformation(state, ctx, input).await
+        }
+        "operations.needsAttention" => procedures::operations::needs_attention(state, ctx).await,
+        "operations.today" => procedures::operations::today(state, ctx).await,
+        "operations.dayCurve" => procedures::operations::day_curve(state, ctx, input).await,
+        "operations.morningRecap" => procedures::operations::morning_recap(state, ctx).await,
+        "operations.alertsOverview" => procedures::operations::alerts_overview(state, ctx).await,
+        "operations.acknowledgeAlert" => {
+            procedures::operations::acknowledge_alert(state, ctx, input).await
+        }
+        "operations.retryAlertDelivery" => {
+            procedures::operations::retry_alert_delivery(state, ctx, input).await
         }
         "logos.list" => procedures::logos::list(state, ctx, input).await,
         "logos.create" => procedures::logos::create(state, ctx, input).await,

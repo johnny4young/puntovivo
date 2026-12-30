@@ -38,6 +38,7 @@ pub mod manager_approvals;
 pub mod modules;
 pub mod money;
 pub mod observability;
+pub mod operations;
 pub mod password_policy;
 pub mod payment_settings;
 pub mod product_serials;

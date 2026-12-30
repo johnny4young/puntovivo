@@ -3818,3 +3818,167 @@ async fn inventory_lots_and_transformations_contract() {
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn operations_center_and_alerts_contract() {
+    let shop = Shop::new(
+        "INSERT INTO webhook_subscriptions (
+            id, tenant_id, name, destination_url, event_types, enabled, created_at, updated_at
+         ) VALUES (
+            'sub-ops-1', 't', 'Ops Alert Hook', 'https://hooks.example.com/ops',
+            '[\"operational_alert.opened\",\"operational_alert.acknowledged\"]', 1,
+            '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'
+         );
+         INSERT INTO operational_alerts (
+            id, tenant_id, area, severity, status, sequence, count,
+            first_observed_at, last_observed_at, created_at, updated_at
+         ) VALUES (
+            'alert-1', 't', 'fiscal', 'danger', 'open', 1, 2,
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z',
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z'
+         );
+         INSERT INTO operational_alert_deliveries (
+            id, tenant_id, alert_id, subscription_id, transition, alert_sequence,
+            status, payload, payload_version, attempts, last_error, response_status,
+            priority, created_at, updated_at
+         ) VALUES (
+            'del-dlq-1', 't', 'alert-1', 'sub-ops-1', 'opened', 1,
+            'dead_letter', '{\"alertId\":\"alert-1\"}', 1, 3,
+            '{\"errorCode\":\"HTTP_502\"}', 502, 200,
+            '2026-06-15T10:01:00.000Z', '2026-06-15T10:06:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. needsAttention + role gating
+    let na = send(
+        &app,
+        signed(&admin_token, get_query("operations.needsAttention", None)),
+    )
+    .await;
+    assert_eq!(na["result"]["data"]["totalCount"], 0, "{na}");
+
+    let na_cashier = send(
+        &app,
+        signed(&cashier_token, get_query("operations.needsAttention", None)),
+    )
+    .await;
+    assert_eq!(na_cashier["error"]["data"]["code"], "FORBIDDEN");
+
+    // 2. today + dayCurve + morningRecap
+    let today = send(
+        &app,
+        signed(&admin_token, get_query("operations.today", None)),
+    )
+    .await;
+    assert!(
+        today["result"]["data"]["businessDate"].is_string(),
+        "{today}"
+    );
+    assert!(today["result"]["data"]["hourly"].is_array());
+    assert!(today["result"]["data"]["receivablesSummary"].is_object());
+
+    let curve = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "operations.dayCurve",
+                Some(&json!({ "date": "2026-06-15" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(curve["result"]["data"]["date"], "2026-06-15", "{curve}");
+    assert_eq!(
+        curve["result"]["data"]["hourly"].as_array().unwrap().len(),
+        24
+    );
+
+    let recap = send(
+        &app,
+        signed(&admin_token, get_query("operations.morningRecap", None)),
+    )
+    .await;
+    assert!(recap["result"]["data"]["date"].is_string(), "{recap}");
+    assert!(recap["result"]["data"]["yesterday"]["hourly"].is_array());
+
+    // 3. alertsOverview -> acknowledgeAlert (fresh + deduped) -> retryAlertDelivery
+    let ov = send(
+        &app,
+        signed(&admin_token, get_query("operations.alertsOverview", None)),
+    )
+    .await;
+    assert_eq!(ov["result"]["data"]["provisioned"], true, "{ov}");
+    assert_eq!(ov["result"]["data"]["alerts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ov["result"]["data"]["deliveries"][0]["lastErrorCode"],
+        "HTTP_502"
+    );
+
+    let ack1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.acknowledgeAlert",
+                &json!({ "alertId": "alert-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ack1["result"]["data"]["status"], "acknowledged", "{ack1}");
+    assert_eq!(ack1["result"]["data"]["deduped"], false);
+
+    let ack2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.acknowledgeAlert",
+                &json!({ "alertId": "alert-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ack2["result"]["data"]["deduped"], true, "{ack2}");
+
+    let retry = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.retryAlertDelivery",
+                &json!({ "deliveryId": "del-dlq-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(retry["result"]["data"]["status"], "queued", "{retry}");
+
+    // Retrying a non-dead_letter delivery returns CONFLICT
+    let retry_again = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.retryAlertDelivery",
+                &json!({ "deliveryId": "del-dlq-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        retry_again["error"]["data"]["code"], "CONFLICT",
+        "{retry_again}"
+    );
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

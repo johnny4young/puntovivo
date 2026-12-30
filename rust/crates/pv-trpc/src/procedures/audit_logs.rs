@@ -40,11 +40,16 @@ fn is_rate_limit_bypassed() -> bool {
         || std::env::var("VITEST_WORKER_ID").is_ok()
 }
 
-fn check_verify_rate_limit(tenant_id: &str, user_id: &str) -> Result<(), TrpcError> {
+fn check_verify_rate_limit(
+    db_fingerprint: &str,
+    tenant_id: &str,
+    user_id: &str,
+) -> Result<(), TrpcError> {
     if is_rate_limit_bypassed() {
         return Ok(());
     }
-    let key = format!("auditLogs.verifyChain|tenant={tenant_id}|user={user_id}");
+    let key =
+        format!("auditLogs.verifyChain|db={db_fingerprint}|tenant={tenant_id}|user={user_id}");
     let now = now_epoch_ms();
     let mut map = verify_buckets().lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, b| b.expires_at_ms > now);
@@ -118,7 +123,8 @@ pub async fn verify_chain(state: &AppState, ctx: &RequestContext) -> ProcedureOu
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    if let Err(err) = check_verify_rate_limit(&tenant_id, &user.id) {
+    if let Err(err) = check_verify_rate_limit(state.db.db_path_fingerprint(), &tenant_id, &user.id)
+    {
         return ProcedureOutcome::Handled(Err(err));
     }
 
