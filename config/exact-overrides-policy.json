@@ -66,11 +66,11 @@
       "category": "security-floor",
       "reviewedOn": "2026-12-30",
       "reviewBy": "2027-01-23",
-      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-x3pc-7mcg-p4r2, GHSA-69rp-mmxg-f33g and GHSA-p9q2-3w37-w9wr, across archiver, exceljs, Sentry and the lint and packaging tools; minimatch 11.0.25 is the first release with the GHSA-p9q2-3w37-w9wr fix, and its bundled brace-expansion keeps the GHSA-6jwq-xf8q-xcwh fix, so its own floor, not the brace-expansion one, covers that copy. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors. Accepted residuals: GHSA-ph72-6qx5-m2gq needs glob 15 and only affects includeChildMatches false, which no owner uses; the glob 14.0.9 default entry bundles minimatch 11.0.10 and older brace-expansion and path-scurry copies still affected by GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2, GHSA-6jwq-xf8q-xcwh, GHSA-86h8-372j-hxmj, GHSA-69rp-mmxg-f33g and GHSA-p9q2-3w37-w9wr, with no fixed 14.x release.",
+      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553, GHSA-c2rc-mfgr-7g6v, GHSA-ph72-6qx5-m2gq and GHSA-w4g8-mp59-hhc3, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-x3pc-7mcg-p4r2, GHSA-69rp-mmxg-f33g, GHSA-p9q2-3w37-w9wr and GHSA-j45f-28x4-x885, across archiver, exceljs, Sentry and the lint and packaging tools; glob 15.0.15 requires minimatch 11.0.27 or later, and minimatch bundles its own brace-expansion, so its floor, not the brace-expansion one, covers that copy. glob 15 removes the stream APIs and requires Node 20 or 22 and later; every consumer only uses the glob, globSync, escape, Ignore, minimatch and Minimatch entry points that survive the new majors. glob stays on 15.0.15 because from 15.0.16 Ignore.ignored calls isDirectory on the path, and the upload filter of @sentry/bundler-plugins passes an object without it. Accepted residuals: GHSA-c239-qjhw-c3qg, fixed only in 15.0.20, needs includeChildMatches false, which no owner uses; and the glob 15.0.15 default entry bundles minimatch 11.0.27, still affected by GHSA-j45f-28x4-x885, slow compilation of very long untrusted patterns, which no owner builds.",
       "removalCriteria": "Remove a selector once every owner declares a patched glob or minimatch range and the full dependency audit plus the web, server and desktop gates pass without it.",
       "pins": {
-        "glob@>=9.0.0 <14.0.9": "14.0.9",
-        "minimatch@<11.0.25": "11.0.25"
+        "glob@>=9.0.0 <15.0.15": "15.0.15",
+        "minimatch@<11.0.31": "11.0.31"
       }
     },
     {
