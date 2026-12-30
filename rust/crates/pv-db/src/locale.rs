@@ -1,11 +1,124 @@
 //! Tenant locale resolver and country/currency catalogs mirroring
 //! `packages/server/src/services/tenant-locale.ts` and `trpc/routers/tenantLocale.ts`.
 
+use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::DbError;
+
+#[derive(Debug, Clone)]
+pub struct TenantBusinessClock {
+    pub now_iso: String,
+    pub business_date: String,
+    pub timezone: String,
+    pub country_code: String,
+    pub locale_version: i64,
+}
+
+#[derive(Debug)]
+pub enum BusinessClockError {
+    InvalidTimezone,
+    StaleLocale,
+    StaleBusinessDate,
+    Db(DbError),
+}
+
+impl From<DbError> for BusinessClockError {
+    fn from(value: DbError) -> Self {
+        Self::Db(value)
+    }
+}
+
+impl From<rusqlite::Error> for BusinessClockError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Db(DbError::Sqlite(value))
+    }
+}
+
+/// Returns `YYYY-MM-DD` for `utc` in the given IANA timezone.
+pub fn calendar_day_in_timezone(utc: DateTime<Utc>, timezone: &str) -> Option<String> {
+    if timezone.starts_with('+') || timezone.starts_with('-') {
+        return None;
+    }
+    let tz = chrono_tz::Tz::from_str_insensitive(timezone).ok()?;
+    Some(utc.with_timezone(&tz).format("%Y-%m-%d").to_string())
+}
+
+/// Adds a signed number of calendar days to an ISO `YYYY-MM-DD` date.
+pub fn add_calendar_days(date_ymd: &str, days: i64) -> Option<String> {
+    let parsed = NaiveDate::parse_from_str(date_ymd, "%Y-%m-%d").ok()?;
+    let shifted = if days >= 0 {
+        parsed.checked_add_days(Days::new(days as u64))?
+    } else {
+        parsed.checked_sub_days(Days::new(days.unsigned_abs()))?
+    };
+    Some(shifted.format("%Y-%m-%d").to_string())
+}
+
+/// Mirrors `resolveTenantBusinessClock` in `services/pharmacy/business-clock.ts`.
+pub fn resolve_tenant_business_clock(
+    conn: &Connection,
+    tenant_id: &str,
+    now: DateTime<Utc>,
+) -> Result<TenantBusinessClock, BusinessClockError> {
+    let locale = resolve_tenant_locale(conn, tenant_id)?;
+    let Some(business_date) = calendar_day_in_timezone(now, &locale.timezone) else {
+        return Err(BusinessClockError::InvalidTimezone);
+    };
+    Ok(TenantBusinessClock {
+        now_iso: now.to_rfc3339_opts(SecondsFormat::Millis, true),
+        business_date,
+        timezone: locale.timezone,
+        country_code: locale.country_code,
+        locale_version: locale.version,
+    })
+}
+
+/// Mirrors `assertTenantBusinessClockCurrent` in `services/pharmacy/business-clock.ts`.
+pub fn assert_tenant_business_clock_current(
+    conn: &Connection,
+    tenant_id: &str,
+    clock: &TenantBusinessClock,
+    now: DateTime<Utc>,
+) -> Result<(), BusinessClockError> {
+    let row: Option<(i64, String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT tls.version, tls.country_code, tls.timezone_override, cc.default_timezone
+             FROM tenant_locale_settings tls
+             LEFT JOIN country_catalog cc ON cc.code = tls.country_code
+             WHERE tls.tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+
+    let fallback = fallback_locale();
+    let (current_version, current_country, current_tz) = match row {
+        Some((version, country, tz_override, Some(default_tz))) => {
+            (version, country, tz_override.unwrap_or(default_tz))
+        }
+        Some((version, _, _, None)) => (version, fallback.country_code, fallback.timezone),
+        None => (0, fallback.country_code, fallback.timezone),
+    };
+
+    if current_version != clock.locale_version
+        || current_country != clock.country_code
+        || current_tz != clock.timezone
+    {
+        return Err(BusinessClockError::StaleLocale);
+    }
+
+    let Some(current_business_date) = calendar_day_in_timezone(now, &current_tz) else {
+        return Err(BusinessClockError::InvalidTimezone);
+    };
+    if current_business_date != clock.business_date {
+        return Err(BusinessClockError::StaleBusinessDate);
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

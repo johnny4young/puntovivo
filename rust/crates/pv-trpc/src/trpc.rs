@@ -392,6 +392,30 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("managerApprovals.request", ProcedureKind::Mutation),
     ("managerApprovals.decideWithPin", ProcedureKind::Mutation),
     ("managerApprovals.cancel", ProcedureKind::Mutation),
+    ("inventoryLots.receive", ProcedureKind::Mutation),
+    (
+        "inventoryLots.adjustUntouchedUnitCost",
+        ProcedureKind::Mutation,
+    ),
+    ("inventoryLots.list", ProcedureKind::Query),
+    ("inventoryLots.expiring", ProcedureKind::Query),
+    ("inventoryLots.suggestDiscount", ProcedureKind::Mutation),
+    ("inventoryLots.dismissSuggestion", ProcedureKind::Mutation),
+    ("inventoryLots.activeSuggestions", ProcedureKind::Query),
+    ("inventoryTransformations.listRecipes", ProcedureKind::Query),
+    ("inventoryTransformations.getRecipe", ProcedureKind::Query),
+    (
+        "inventoryTransformations.createRecipe",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "inventoryTransformations.updateRecipe",
+        ProcedureKind::Mutation,
+    ),
+    ("inventoryTransformations.list", ProcedureKind::Query),
+    ("inventoryTransformations.getById", ProcedureKind::Query),
+    ("inventoryTransformations.execute", ProcedureKind::Mutation),
+    ("inventoryTransformations.void", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1015,6 +1039,45 @@ async fn dispatch_rust_procedure(
             procedures::customers::dispose_personal_data(state, ctx, input).await
         }
         "customers.delete" => procedures::customers::delete_customer(state, ctx, input).await,
+        "inventoryLots.receive" => procedures::inventory_lots::receive(state, ctx, input).await,
+        "inventoryLots.adjustUntouchedUnitCost" => {
+            procedures::inventory_lots::adjust_untouched_unit_cost(state, ctx, input).await
+        }
+        "inventoryLots.list" => procedures::inventory_lots::list(state, ctx, input).await,
+        "inventoryLots.expiring" => procedures::inventory_lots::expiring(state, ctx, input).await,
+        "inventoryLots.suggestDiscount" => {
+            procedures::inventory_lots::suggest_discount(state, ctx, input).await
+        }
+        "inventoryLots.dismissSuggestion" => {
+            procedures::inventory_lots::dismiss(state, ctx, input).await
+        }
+        "inventoryLots.activeSuggestions" => {
+            procedures::inventory_lots::active_suggestions(state, ctx, input).await
+        }
+        "inventoryTransformations.listRecipes" => {
+            procedures::inventory_transformations::list_recipes(state, ctx, input).await
+        }
+        "inventoryTransformations.getRecipe" => {
+            procedures::inventory_transformations::get_recipe(state, ctx, input).await
+        }
+        "inventoryTransformations.createRecipe" => {
+            procedures::inventory_transformations::create_recipe(state, ctx, input).await
+        }
+        "inventoryTransformations.updateRecipe" => {
+            procedures::inventory_transformations::update_recipe(state, ctx, input).await
+        }
+        "inventoryTransformations.list" => {
+            procedures::inventory_transformations::list(state, ctx, input).await
+        }
+        "inventoryTransformations.getById" => {
+            procedures::inventory_transformations::get_by_id(state, ctx, input).await
+        }
+        "inventoryTransformations.execute" => {
+            procedures::inventory_transformations::execute(state, ctx, input).await
+        }
+        "inventoryTransformations.void" => {
+            procedures::inventory_transformations::void_transformation(state, ctx, input).await
+        }
         "logos.list" => procedures::logos::list(state, ctx, input).await,
         "logos.create" => procedures::logos::create(state, ctx, input).await,
         "logos.update" => procedures::logos::update(state, ctx, input).await,

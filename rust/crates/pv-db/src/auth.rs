@@ -1086,6 +1086,15 @@ pub fn resolve_record_site_for_paired_guard(
         "fiscal_numbering_resolutions" => {
             "SELECT site_id FROM fiscal_numbering_resolutions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "inventory_lots" => {
+            "SELECT site_id FROM inventory_lots WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "inventory_transformations" => {
+            "SELECT site_id FROM inventory_transformations WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "inventory_transformation_recipes" => {
+            "SELECT site_id FROM inventory_transformation_recipes WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn

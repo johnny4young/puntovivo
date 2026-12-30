@@ -3491,3 +3491,330 @@ async fn employee_shifts_authority_payment_settings_companion_and_customer_priva
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn inventory_lots_and_transformations_contract() {
+    let shop = Shop::new(
+        "INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, initial_cost, tax_rate,
+            tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active,
+            version, sync_status, sync_version, created_at, updated_at
+         ) VALUES
+         ('p-lot-in', 't', 'Lomo Entero', 'LOMO-1', 40000, 20000, 20000, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+         ('p-lot-out', 't', 'Corte Medallon', 'MED-1', 55000, 0, 0, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+         ('p-byprod', 't', 'Recorte', 'REC-1', 12000, 0, 0, 0,
+          1, 0, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+         ('p-untouched', 't', 'Yogurt', 'YOG-1', 8000, 4000, 4000, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO devices (
+            id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+            identity_version, paired_site_id, is_active, created_at, updated_at
+         ) VALUES (
+            'dev-ops', 't', 'desktop', 'Ops PC', 'm', 'm', 1, NULL, 1,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-ops".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+    let admin_cmd = |path: &str, input: Value, idx: u8| {
+        let mut req = command(&admin_token, path, &input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-ops".parse().unwrap());
+        req
+    };
+
+    let exp5 = (chrono::Utc::now() + chrono::Duration::days(5))
+        .format("%Y-%m-%d")
+        .to_string();
+    let exp20 = (chrono::Utc::now() + chrono::Duration::days(20))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // 1. Receive lot + blend cost
+    let r1 = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-lot-in",
+                "lotNumber": "LOT-RAW-1",
+                "expiresAt": exp20,
+                "quantity": 10,
+                "unitCost": 20000
+            }),
+            1,
+        ),
+    )
+    .await;
+    let raw_lot_id = r1["result"]["data"]["lotId"].as_str().unwrap().to_string();
+    assert_eq!(r1["result"]["data"]["created"], true, "{r1}");
+
+    let r1b = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-lot-in",
+                "lotNumber": "LOT-RAW-1",
+                "expiresAt": exp20,
+                "quantity": 10,
+                "unitCost": 22000
+            }),
+            2,
+        ),
+    )
+    .await;
+    assert_eq!(r1b["result"]["data"]["created"], false, "{r1b}");
+    assert_eq!(r1b["result"]["data"]["unitCost"], 21000.0);
+
+    // 2. Receive untouched lot + adjustUntouchedUnitCost + suggestDiscount + activeSuggestions + dismiss
+    let ru = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-untouched",
+                "lotNumber": "LOT-YOG-1",
+                "expiresAt": exp5,
+                "quantity": 10,
+                "unitCost": 4000
+            }),
+            3,
+        ),
+    )
+    .await;
+    let yog_lot_id = ru["result"]["data"]["lotId"].as_str().unwrap().to_string();
+    let val_ver = ru["result"]["data"]["valuationVersion"].as_i64().unwrap();
+
+    let adj = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.adjustUntouchedUnitCost",
+            json!({
+                "lotId": yog_lot_id,
+                "newUnitCost": 4500,
+                "expectedVersion": val_ver,
+                "reason": "Corrected supplier invoice"
+            }),
+            4,
+        ),
+    )
+    .await;
+    assert_eq!(adj["result"]["data"]["unitCost"], 4500.0, "{adj}");
+    assert_eq!(adj["result"]["data"]["deltaCents"], 500000);
+
+    let list_lots = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryLots.list",
+                Some(&json!({ "siteId": "s", "productId": "p-untouched" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        list_lots["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let exp_lots = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("inventoryLots.expiring", Some(&json!({ "withinDays": 30 }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        exp_lots["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{exp_lots}"
+    );
+
+    let sug = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "inventoryLots.suggestDiscount",
+                &json!({ "lotId": yog_lot_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(sug["result"]["data"]["discountPct"], 30, "{sug}");
+    let sug_id = sug["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    // Cashiers can read activeSuggestions
+    let active_sugs = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("inventoryLots.activeSuggestions", None),
+        ),
+    )
+    .await;
+    assert_eq!(
+        active_sugs["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let dismissed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "inventoryLots.dismissSuggestion",
+                &json!({ "suggestionId": sug_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(dismissed["result"]["data"]["dismissed"], true);
+
+    // 3. inventoryTransformations: createRecipe -> updateRecipe -> listRecipes -> getRecipe -> execute -> list -> getById -> void
+    let rec = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.createRecipe",
+            json!({
+                "siteId": "s",
+                "name": "Desposte Lomo",
+                "kind": "cut",
+                "inputs": [{ "productId": "p-lot-in", "baseQuantity": 5 }],
+                "outputs": [
+                    { "productId": "p-lot-out", "expectedBaseQuantity": 4, "allocationWeight": 80, "role": "primary" },
+                    { "productId": "p-byprod", "expectedBaseQuantity": 0.5, "allocationWeight": 20, "role": "byproduct" }
+                ]
+            }),
+            5,
+        ),
+    )
+    .await;
+    let rec_id = rec["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(rec["result"]["data"]["version"], 0, "{rec}");
+
+    let rec_upd = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.updateRecipe",
+            json!({
+                "id": rec_id,
+                "version": 0,
+                "siteId": "s",
+                "name": "Desposte Lomo v2",
+                "kind": "cut",
+                "inputs": [{ "productId": "p-lot-in", "baseQuantity": 5 }],
+                "outputs": [
+                    { "productId": "p-lot-out", "expectedBaseQuantity": 4, "allocationWeight": 80, "role": "primary" },
+                    { "productId": "p-byprod", "expectedBaseQuantity": 0.5, "allocationWeight": 20, "role": "byproduct" }
+                ]
+            }),
+            6,
+        ),
+    )
+    .await;
+    assert_eq!(rec_upd["result"]["data"]["version"], 1, "{rec_upd}");
+    let rec_in_id = rec_upd["result"]["data"]["inputs"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rec_out0_id = rec_upd["result"]["data"]["outputs"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rec_out1_id = rec_upd["result"]["data"]["outputs"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let exec = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.execute",
+            json!({
+                "recipeId": rec_id,
+                "siteId": "s",
+                "inputs": [{
+                    "recipeInputId": rec_in_id,
+                    "baseQuantity": 5,
+                    "lotAllocations": [{ "lotId": raw_lot_id, "baseQuantity": 5 }]
+                }],
+                "outputs": [
+                    { "recipeOutputId": rec_out0_id, "baseQuantity": 4, "lot": { "lotNumber": "LOT-MED-1", "expiresAt": exp20 } },
+                    { "recipeOutputId": rec_out1_id, "baseQuantity": 0.5 }
+                ],
+                "waste": [{
+                    "recipeInputId": rec_in_id,
+                    "lotId": raw_lot_id,
+                    "baseQuantity": 0.5,
+                    "reason": "Trimming waste"
+                }]
+            }),
+            7,
+        ),
+    )
+    .await;
+    assert_eq!(exec["result"]["data"]["status"], "completed", "{exec}");
+    assert_eq!(exec["result"]["data"]["totalInputCost"], 105000.0);
+    let tx_id = exec["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let tx_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryTransformations.list",
+                Some(&json!({ "page": 1, "perPage": 20 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(tx_list["result"]["data"]["totalItems"], 1);
+
+    let voided = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.void",
+            json!({ "id": tx_id, "reason": "Operator mistyped output weight" }),
+            8,
+        ),
+    )
+    .await;
+    assert_eq!(voided["result"]["data"]["status"], "voided", "{voided}");
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

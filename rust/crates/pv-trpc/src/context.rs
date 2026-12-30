@@ -702,7 +702,16 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "orders.getById" | "orders.void" | "orders.submitDraft" => Some(("orders", "id")),
         "purchases.createFromOrder" => Some(("orders", "orderId")),
         "inventory.getMovement" => Some(("inventory_movements", "id")),
-        "promotions.activateExpirySuggestion" => Some(("price_suggestions", "suggestionId")),
+        "inventoryLots.adjustUntouchedUnitCost" | "inventoryLots.suggestDiscount" => {
+            Some(("inventory_lots", "lotId"))
+        }
+        "inventoryLots.dismissSuggestion" | "promotions.activateExpirySuggestion" => {
+            Some(("price_suggestions", "suggestionId"))
+        }
+        "inventoryTransformations.getRecipe" => Some(("inventory_transformation_recipes", "id")),
+        "inventoryTransformations.getById" | "inventoryTransformations.void" => {
+            Some(("inventory_transformations", "id"))
+        }
         "promotions.update" | "promotions.transition" => Some(("promotions", "id")),
         "sequentials.delete" => Some(("sequentials", "id")),
         "registerIncidents.resolve" => Some(("register_incidents", "id")),
@@ -722,6 +731,10 @@ fn is_optional_site_filter_path(path: &str) -> bool {
         "fiscalNumbering.list"
             | "fiscalNumbering.usage"
             | "inventory.listMovements"
+            | "inventoryLots.activeSuggestions"
+            | "inventoryLots.expiring"
+            | "inventoryTransformations.list"
+            | "inventoryTransformations.listRecipes"
             | "managerApprovals.queue"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"

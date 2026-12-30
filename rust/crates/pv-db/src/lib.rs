@@ -27,6 +27,8 @@ pub mod geography;
 pub mod health;
 pub mod idempotency;
 pub mod inventory;
+pub mod inventory_lots;
+pub mod inventory_transformations;
 pub mod inventory_write;
 pub mod locale;
 pub mod logos;
