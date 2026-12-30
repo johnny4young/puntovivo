@@ -4718,3 +4718,355 @@ async fn review_regressions_parity_security_and_isolation() {
         "{bad_tz_comp}"
     );
 }
+
+#[tokio::test]
+async fn auth_recovery_staff_switch_and_device_registration_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. registerDevice: web registration -> idempotent update -> cashier refused hub_client binding without pairing code.
+    let reg_web = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "auth.registerDevice",
+                &json!({ "kind": "web", "name": "Caja Principal", "siteId": "s" }),
+            ),
+        ),
+    )
+    .await;
+    let admin_dev_id = reg_web["result"]["data"]["deviceId"]
+        .as_str()
+        .expect("deviceId")
+        .to_string();
+    let reg_idem = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "auth.registerDevice",
+                &json!({ "kind": "web", "name": "Caja Principal 2", "deviceId": admin_dev_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        reg_idem["result"]["data"]["deviceId"], admin_dev_id,
+        "{reg_idem}"
+    );
+
+    let refused_hub = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "auth.registerDevice",
+                &json!({ "kind": "hub_client", "name": "Caja Satelite", "siteId": "s" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        refused_hub["error"]["data"]["errorCode"], "DEVICE_SITE_AUTHORIZATION_REQUIRED",
+        "{refused_hub}"
+    );
+
+    // Enable operations-center so admin can create a pairing code, then cashier pairs via registerDevice.
+    let mut enable_ops = command(
+        &admin_token,
+        "modules.setActive",
+        &json!({ "moduleId": "operations-center", "enabled": true }),
+        81,
+    );
+    enable_ops
+        .headers_mut()
+        .insert("x-device-id", admin_dev_id.parse().unwrap());
+    let enabled = send(&app, enable_ops).await;
+    assert_eq!(enabled["result"]["data"]["enabled"], true, "{enabled}");
+
+    let pcode_res = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.createPairingCode",
+                &json!({ "siteId": "s", "deviceName": "Caja Satelite" }),
+            ),
+        ),
+    )
+    .await;
+    let pcode = pcode_res["result"]["data"]["code"]
+        .as_str()
+        .expect("pairing code")
+        .to_string();
+    let paired_reg = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "auth.registerDevice",
+                &json!({
+                    "kind": "hub_client",
+                    "name": "Caja Satelite",
+                    "pairingCode": pcode,
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert!(
+        paired_reg["result"]["data"]["deviceId"].is_string(),
+        "{paired_reg}"
+    );
+
+    // 2. Staff PIN enrollment + switchStaff (with active resumed draft parked atomically).
+    let mut set_pin_req = command(
+        &admin_token,
+        "users.setStaffPin",
+        &json!({ "id": "u", "pin": "123456" }),
+        83,
+    );
+    set_pin_req
+        .headers_mut()
+        .insert("x-device-id", admin_dev_id.parse().unwrap());
+    let set_pin = send(&app, set_pin_req).await;
+    assert_eq!(set_pin["result"]["data"]["hasPin"], true, "{set_pin}");
+
+    let direct = rusqlite::Connection::open(&shop.config.db_path).unwrap();
+    direct
+        .execute(
+            "INSERT INTO sales (
+                id, tenant_id, created_by, sale_number, status,
+                subtotal, tax_amount, discount_amount, total, currency_code,
+                payment_method, resumed_by, resumed_device_id,
+                created_at, updated_at
+             ) VALUES (
+                'draft-switch-1', 't', 'm', 'DRF-SW-1', 'draft',
+                1000, 0, 0, 1000, 'COP', 'cash', 'm', ?1,
+                '2026-06-15T10:00:00.000Z', '2026-06-15T10:00:00.000Z'
+             )",
+            [&admin_dev_id],
+        )
+        .unwrap();
+
+    let mut switch_req = signed(
+        &admin_token,
+        post_mutation(
+            "auth.switchStaff",
+            &json!({ "targetUserId": "u", "pin": "123456" }),
+        ),
+    );
+    switch_req
+        .headers_mut()
+        .insert("x-device-id", admin_dev_id.parse().unwrap());
+    let switched = send(&app, switch_req).await;
+    assert_eq!(switched["result"]["data"]["user"]["id"], "u", "{switched}");
+    assert!(
+        switched["result"]["data"]["sessionExpiresAt"].is_string(),
+        "{switched}"
+    );
+    let parked_at: Option<String> = direct
+        .query_row(
+            "SELECT suspended_at FROM sales WHERE id = 'draft-switch-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        parked_at.is_some(),
+        "switchStaff must park active resumed draft"
+    );
+
+    // 3. Recovery codes: status -> generate -> confirm -> policy -> recoverWithCode -> login with new password.
+    let status0 = send(
+        &app,
+        signed(&admin_token, get_query("auth.recoveryCodeStatus", None)),
+    )
+    .await;
+    assert_eq!(status0["result"]["data"]["configured"], false, "{status0}");
+    assert_eq!(status0["result"]["data"]["allowOsAuth"], false);
+
+    let generated = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "auth.generateRecoveryCode",
+                &json!({ "currentPassword": PASSWORD }),
+            ),
+        ),
+    )
+    .await;
+    let codes = generated["result"]["data"]["codes"]
+        .as_array()
+        .expect("codes array");
+    assert_eq!(codes.len(), 5, "{generated}");
+    let first_code = codes[0].as_str().unwrap().to_string();
+
+    let confirmed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("auth.confirmRecoveryCodes", &json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        confirmed["result"]["data"]["confirmed"], true,
+        "{confirmed}"
+    );
+    assert_eq!(confirmed["result"]["data"]["remainingCount"], 5);
+
+    let pol_on = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "auth.updateAccountRecoveryPolicy",
+                &json!({ "allowOsAuth": true, "currentPassword": PASSWORD }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(pol_on["result"]["data"]["allowOsAuth"], true, "{pol_on}");
+
+    let recovered = send(
+        &app,
+        post_mutation(
+            "auth.recoverWithCode",
+            &json!({
+                "email": "m@t.co",
+                "recoveryCode": first_code,
+                "newPassword": "new-recovered-password-123",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(recovered["result"]["data"]["success"], true, "{recovered}");
+    assert_eq!(recovered["result"]["data"]["remainingCount"], 4);
+
+    // Log back in with recovered password and test changePassword (criticalCommand) + acknowledgeEmergencyRecovery.
+    let new_admin_token = {
+        let res = send(
+            &app,
+            post_mutation(
+                "auth.login",
+                &json!({ "email": "m@t.co", "password": "new-recovered-password-123" }),
+            ),
+        )
+        .await;
+        res["result"]["data"]["token"]
+            .as_str()
+            .expect("re-login token")
+            .to_string()
+    };
+
+    // Register a fresh device for the admin so changePassword has an active device bound to admin.
+    let admin_dev_2 = send(
+        &app,
+        signed(
+            &new_admin_token,
+            post_mutation(
+                "auth.registerDevice",
+                &json!({ "kind": "web", "name": "Admin Browser 2" }),
+            ),
+        ),
+    )
+    .await["result"]["data"]["deviceId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Seed an emergency notice and acknowledge it.
+    let notice_ts = "2026-06-15T12:00:00.000Z";
+    direct
+        .execute(
+            "UPDATE user_password_metadata SET emergency_recovery_notice_at = ?1 WHERE user_id = 'm'",
+            [notice_ts],
+        )
+        .unwrap();
+    let status_with_notice = send(
+        &app,
+        signed(&new_admin_token, get_query("auth.recoveryCodeStatus", None)),
+    )
+    .await;
+    assert_eq!(
+        status_with_notice["result"]["data"]["emergencyRecoveryNotices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{status_with_notice}"
+    );
+    let acked = send(
+        &app,
+        signed(
+            &new_admin_token,
+            post_mutation(
+                "auth.acknowledgeEmergencyRecovery",
+                &json!({ "notices": [{ "recoveredUserId": "m", "at": notice_ts }] }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(acked["result"]["data"]["acknowledged"], true, "{acked}");
+    let status_after_ack = send(
+        &app,
+        signed(&new_admin_token, get_query("auth.recoveryCodeStatus", None)),
+    )
+    .await;
+    assert_eq!(
+        status_after_ack["result"]["data"]["emergencyRecoveryNotices"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "{status_after_ack}"
+    );
+
+    // Change password via criticalCommandProcedure.
+    let mut chpwd_req = command(
+        &new_admin_token,
+        "auth.changePassword",
+        &json!({
+            "currentPassword": "new-recovered-password-123",
+            "newPassword": "final-password-456",
+        }),
+        82,
+    );
+    chpwd_req
+        .headers_mut()
+        .insert("x-device-id", admin_dev_2.parse().unwrap());
+    let changed = send(&app, chpwd_req).await;
+    assert_eq!(changed["result"]["data"]["success"], true, "{changed}");
+
+    // Old token must now fail, new password must login, and audit chain must remain valid.
+    let old_me = send(&app, signed(&new_admin_token, get_query("auth.me", None))).await;
+    assert_eq!(old_me["error"]["data"]["code"], "UNAUTHORIZED", "{old_me}");
+
+    let final_token = {
+        let res = send(
+            &app,
+            post_mutation(
+                "auth.login",
+                &json!({ "email": "m@t.co", "password": "final-password-456" }),
+            ),
+        )
+        .await;
+        res["result"]["data"]["token"]
+            .as_str()
+            .expect("final token")
+            .to_string()
+    };
+    let chain = send(
+        &app,
+        signed(&final_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

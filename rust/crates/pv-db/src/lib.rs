@@ -7,6 +7,7 @@
 
 pub mod audit;
 pub mod auth;
+pub mod auth_recovery;
 pub mod authority;
 pub mod cash_handoffs;
 pub mod cash_session_reports;

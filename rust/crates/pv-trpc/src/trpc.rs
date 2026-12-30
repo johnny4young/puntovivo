@@ -41,6 +41,15 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("auth.refresh", ProcedureKind::Mutation),
     ("auth.logout", ProcedureKind::Mutation),
     ("auth.switchableCashiers", ProcedureKind::Query),
+    ("auth.switchStaff", ProcedureKind::Mutation),
+    ("auth.changePassword", ProcedureKind::Mutation),
+    ("auth.registerDevice", ProcedureKind::Mutation),
+    ("auth.recoveryCodeStatus", ProcedureKind::Query),
+    ("auth.updateAccountRecoveryPolicy", ProcedureKind::Mutation),
+    ("auth.acknowledgeEmergencyRecovery", ProcedureKind::Mutation),
+    ("auth.generateRecoveryCode", ProcedureKind::Mutation),
+    ("auth.confirmRecoveryCodes", ProcedureKind::Mutation),
+    ("auth.recoverWithCode", ProcedureKind::Mutation),
     ("sites.list", ProcedureKind::Query),
     ("sites.create", ProcedureKind::Mutation),
     ("sites.update", ProcedureKind::Mutation),
@@ -787,6 +796,27 @@ async fn dispatch_rust_procedure(
         "auth.refresh" => procedures::auth::refresh(state, ctx).await,
         "auth.logout" => procedures::auth::logout(state, ctx).await,
         "auth.switchableCashiers" => procedures::auth::switchable_cashiers(state, ctx).await,
+        "auth.switchStaff" => procedures::auth::switch_staff(state, ctx, input).await,
+        "auth.changePassword" => procedures::auth::change_password(state, ctx, input).await,
+        "auth.registerDevice" => procedures::auth::register_device(state, ctx, input).await,
+        "auth.recoveryCodeStatus" => {
+            procedures::auth_recovery::recovery_code_status(state, ctx).await
+        }
+        "auth.updateAccountRecoveryPolicy" => {
+            procedures::auth_recovery::update_account_recovery_policy(state, ctx, input).await
+        }
+        "auth.acknowledgeEmergencyRecovery" => {
+            procedures::auth_recovery::acknowledge_emergency_recovery(state, ctx, input).await
+        }
+        "auth.generateRecoveryCode" => {
+            procedures::auth_recovery::generate_recovery_code(state, ctx, input).await
+        }
+        "auth.confirmRecoveryCodes" => {
+            procedures::auth_recovery::confirm_recovery_codes(state, ctx).await
+        }
+        "auth.recoverWithCode" => {
+            procedures::auth_recovery::recover_with_code(state, ctx, input).await
+        }
         "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
         "sites.create" => procedures::sites::create(state, ctx, input).await,
         "sites.update" => procedures::sites::update(state, ctx, input).await,

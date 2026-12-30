@@ -205,7 +205,7 @@ fn derive_health_status(is_active: bool, last_seen_at: Option<&str>, now_ms: i64
     }
 }
 
-fn assert_active_authority_site(
+pub fn assert_active_authority_site(
     conn: &Connection,
     tenant_id: &str,
     site_id: &str,
@@ -410,6 +410,152 @@ pub fn create_pairing_code_in_tx(
         tenant_id: tenant_id.to_string(),
         site_id: site_id.to_string(),
     })
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimablePairingCode {
+    pub id: String,
+    pub site_id: String,
+    pub status: String,
+}
+
+pub enum ReadClaimablePairingCodeOutcome {
+    Claimable(ClaimablePairingCode),
+    Expired,
+}
+
+pub fn read_claimable_pairing_code(
+    conn: &Connection,
+    tenant_id: &str,
+    code: &str,
+) -> Result<ReadClaimablePairingCodeOutcome, AuthorityError> {
+    let now = Utc::now();
+    let now_ms = now.timestamp_millis();
+    let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let code_hash = hash_pairing_code(tenant_id, code);
+
+    let row: Option<(String, String, String, String)> = conn
+        .query_row(
+            "SELECT id, site_id, status, expires_at
+             FROM device_pairing_codes
+             WHERE tenant_id = ?1 AND code_hash = ?2
+             LIMIT 1",
+            params![tenant_id, code_hash],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((code_id, site_id, status, expires_at)) = row else {
+        return Err(AuthorityError::PairingCodeInvalid);
+    };
+    if status != "pending" {
+        return Err(AuthorityError::PairingCodeUsed { status });
+    }
+    if parse_iso_ms(&expires_at).is_some_and(|exp| exp <= now_ms) {
+        conn.execute(
+            "UPDATE device_pairing_codes
+             SET status = 'expired', updated_at = ?1
+             WHERE tenant_id = ?2 AND id = ?3",
+            params![now_iso, tenant_id, code_id],
+        )?;
+        return Ok(ReadClaimablePairingCodeOutcome::Expired);
+    }
+
+    assert_active_authority_site(conn, tenant_id, &site_id)?;
+    Ok(ReadClaimablePairingCodeOutcome::Claimable(
+        ClaimablePairingCode {
+            id: code_id,
+            site_id,
+            status,
+        },
+    ))
+}
+
+pub fn claim_pairing_code_in_tx(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    pairing_code: &ClaimablePairingCode,
+    code: &str,
+    device_id: &str,
+    actor_user_id: &str,
+) -> Result<(), AuthorityError> {
+    let device: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT id, kind, is_active FROM devices
+             WHERE tenant_id = ?1 AND id = ?2 LIMIT 1",
+            params![tenant_id, device_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((_, kind, is_active)) = device else {
+        return Err(AuthorityError::DeviceNotRegistered {
+            device_id: device_id.to_string(),
+        });
+    };
+    if is_active == 0 {
+        return Err(AuthorityError::DeviceNotRegistered {
+            device_id: device_id.to_string(),
+        });
+    }
+    if kind != "hub_client" {
+        return Err(AuthorityError::DeviceNotHubClient {
+            device_id: device_id.to_string(),
+            kind,
+        });
+    }
+
+    let now_iso = now_iso_utc();
+    let claimed = tx.execute(
+        "UPDATE device_pairing_codes
+         SET status = 'claimed', claimed_by_device_id = ?1, claimed_at = ?2, updated_at = ?2
+         WHERE tenant_id = ?3 AND id = ?4 AND status = 'pending'",
+        params![device_id, now_iso, tenant_id, pairing_code.id],
+    )?;
+    if claimed != 1 {
+        return Err(AuthorityError::PairingCodeUsed {
+            status: pairing_code.status.clone(),
+        });
+    }
+
+    tx.execute(
+        "UPDATE devices
+         SET authority_role = 'hub_client', paired_site_id = ?1, last_seen_at = ?2, updated_at = ?2
+         WHERE tenant_id = ?3 AND id = ?4",
+        params![pairing_code.site_id, now_iso, tenant_id, device_id],
+    )?;
+
+    let masked: String = code
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let metadata = json!({
+        "pairingCodeMasked": masked,
+        "siteId": pairing_code.site_id,
+        "kind": kind,
+    });
+    write_audit_log_in_tx(
+        tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id: actor_user_id,
+            action: "device.pairing.claimed",
+            resource_type: "device",
+            resource_id: device_id,
+            before: None,
+            after: None,
+            metadata: Some(&metadata),
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+
+    Ok(())
 }
 
 #[derive(Debug, Clone)]

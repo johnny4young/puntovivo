@@ -2,6 +2,7 @@
 
 pub mod audit_logs;
 pub mod auth;
+pub mod auth_recovery;
 pub mod authority;
 pub mod bootstrap;
 pub mod cash_session_controls;
