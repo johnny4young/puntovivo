@@ -64,23 +64,23 @@
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-12-24",
+      "reviewedOn": "2026-12-30",
       "reviewBy": "2027-01-23",
-      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw and GHSA-x3pc-7mcg-p4r2, across archiver, exceljs, Sentry and the lint and packaging tools; minimatch 11.0.22 is the first release whose bundled brace-expansion has the GHSA-6jwq-xf8q-xcwh fix, so its own floor, not the brace-expansion one, covers that copy. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors. Accepted residuals: GHSA-ph72-6qx5-m2gq needs glob 15 and only affects includeChildMatches false, which no owner uses; the glob 14.0.9 default entry bundles minimatch 11.0.10 and older brace-expansion and path-scurry copies still affected by GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2, GHSA-6jwq-xf8q-xcwh and GHSA-86h8-372j-hxmj, with no fixed 14.x release; and GHSA-69rp-mmxg-f33g, memory growth when matching untrusted strings, affects minimatch through 11.0.22 and the glob copy; its 11.0.23 fix is still inside the release-age window.",
+      "reason": "Patch glob GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, GHSA-hp5p-9wvv-f553 and GHSA-c2rc-mfgr-7g6v, and minimatch GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-x3pc-7mcg-p4r2, GHSA-69rp-mmxg-f33g and GHSA-p9q2-3w37-w9wr, across archiver, exceljs, Sentry and the lint and packaging tools; minimatch 11.0.25 is the first release with the GHSA-p9q2-3w37-w9wr fix, and its bundled brace-expansion keeps the GHSA-6jwq-xf8q-xcwh fix, so its own floor, not the brace-expansion one, covers that copy. Every consumer only uses the glob, minimatch and Minimatch entry points that survive the new majors. Accepted residuals: GHSA-ph72-6qx5-m2gq needs glob 15 and only affects includeChildMatches false, which no owner uses; the glob 14.0.9 default entry bundles minimatch 11.0.10 and older brace-expansion and path-scurry copies still affected by GHSA-2mvf-44v5-7m6v, GHSA-49wm-jrhm-7jr8, GHSA-x3pc-7mcg-p4r2, GHSA-6jwq-xf8q-xcwh, GHSA-86h8-372j-hxmj, GHSA-69rp-mmxg-f33g and GHSA-p9q2-3w37-w9wr, with no fixed 14.x release.",
       "removalCriteria": "Remove a selector once every owner declares a patched glob or minimatch range and the full dependency audit plus the web, server and desktop gates pass without it.",
       "pins": {
         "glob@>=9.0.0 <14.0.9": "14.0.9",
-        "minimatch@<11.0.22": "11.0.22"
+        "minimatch@<11.0.25": "11.0.25"
       }
     },
     {
       "category": "security-floor",
-      "reviewedOn": "2026-12-24",
+      "reviewedOn": "2026-12-30",
       "reviewBy": "2027-01-23",
-      "reason": "Patch the node-tar 7.x advisories (symlink containment, PAX header parsing and smuggling, NUL truncation and path-reservation DoS) and the 8.x ones fixed from 8.0.5 through 8.1.9, including GHSA-844h-fxvq-x544 and GHSA-4fq2-59rh-c7cw, reached through app-builder-lib and node-gyp under @electron/rebuild. app-builder-lib only calls file-based tar.extract and tar.create (compatible with tar 8), and Puntovivo disables native rebuilds so node-gyp's streaming extract path is never invoked. Accepted residual: GHSA-q375-c72j-q2hj, a drive prefix kept when creating archives with win32 semantics, is fixed only in 8.2.1, still inside the release-age window; the desktop targets are zip, AppImage and nsis, so app-builder-lib never creates a tar there.",
-      "removalCriteria": "Remove this selector once app-builder-lib and node-gyp under @electron/rebuild resolve tar 8.1.9 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
+      "reason": "Patch the node-tar 7.x advisories (symlink containment, PAX header parsing and smuggling, NUL truncation and path-reservation DoS) and the 8.x ones fixed from 8.0.5 through 8.2.2, including GHSA-844h-fxvq-x544, GHSA-4fq2-59rh-c7cw, GHSA-q375-c72j-q2hj and GHSA-h4px-73qx-fmc4, reached through app-builder-lib and node-gyp under @electron/rebuild. app-builder-lib only calls file-based tar.extract and tar.create (compatible with tar 8), and Puntovivo disables native rebuilds so node-gyp's streaming extract path is never invoked. 8.2.3 also refuses oversized uname and gname values in global PAX headers, which the maintainer changelog lists as GHSA-9524-3r95-jqrp.",
+      "removalCriteria": "Remove this selector once app-builder-lib and node-gyp under @electron/rebuild resolve tar 8.2.3 or later without it and the full dependency audit plus the web, server and desktop gates pass.",
       "pins": {
-        "tar@<8.1.9": "8.1.12"
+        "tar@<8.2.3": "8.2.3"
       }
     },
     {
