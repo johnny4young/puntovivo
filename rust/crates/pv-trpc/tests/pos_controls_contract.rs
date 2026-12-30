@@ -3157,12 +3157,23 @@ async fn employee_shifts_authority_payment_settings_companion_and_customer_priva
                 ('dev-paired-s1', 't', 'hub_client', 'Caja S1', 'm', 'm', 1, 's', 1, '2026-01-01', '2026-01-01');
          INSERT INTO customers (id, tenant_id, name, email, phone, is_active, version, privacy_status, created_at, updated_at)
          VALUES ('cust-unlinked', 't', 'Ana Sin Vinculos', 'ana@example.com', '3001112233', 1, 1, 'active', '2026-01-01', '2026-01-01'),
-                ('cust-linked', 't', 'Carlos Con Venta', 'carlos@example.com', '3004445566', 1, 1, 'active', '2026-01-01', '2026-01-01');
+                ('cust-linked', 't', 'Carlos Con Venta', 'carlos@example.com', '3004445566', NULL, 1, 'active', '2026-01-01', '2026-01-01');
          INSERT INTO sales (id, tenant_id, cash_session_id, customer_id, sale_number, status, created_by,
                             subtotal, tax_amount, discount_amount, total, currency_code,
                             payment_method, payment_status, created_at, updated_at)
          VALUES ('sale-c1', 't', 'cs', 'cust-linked', 'V-C1', 'completed', 'u',
-                 15000, 0, 0, 15000, 'COP', 'cash', 'paid', '2026-06-15T15:00:00.000Z', '2026-06-15T15:00:00.000Z');",
+                 15000, 0, 0, 15000, 'COP', 'cash', 'paid', '2026-06-15T15:00:00.000Z', '2026-06-15T15:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price) VALUES ('p-old', 't', 'Arepa', 'ARE-1', 5000);
+         INSERT INTO sale_items (id, sale_id, product_id) VALUES ('si-old', 'sale-c1', 'p-old');
+         INSERT INTO sale_returns (id, tenant_id, sale_id, created_by) VALUES ('sr-old', 't', 'sale-c1', 'm');
+         INSERT INTO sale_return_items (id, tenant_id, sale_return_id, sale_item_id, product_id,
+                                        quantity, base_quantity, unit_price, unit_equivalence)
+         VALUES ('sri-old', 't', 'sr-old', 'si-old', 'p-old', 1, 1, 5000, 1);
+         INSERT INTO delivery_orders (id, tenant_id, site_id, customer_id, customer_name, address,
+                                      items_snapshot, accepted_at)
+         VALUES ('do-1', 't', 's', 'cust-linked', 'Carlos', 'Calle 1', '[{\"name\":\"Pizza\",\"qty\":2}]', '2026-06-15T10:00:00.000Z'),
+                ('do-2', 't', 's', 'cust-linked', 'Carlos', 'Calle 1', '{invalid', '2026-06-15T11:00:00.000Z'),
+                ('do-3', 't', 's', 'cust-linked', 'Carlos', 'Calle 1', NULL, '2026-06-15T12:00:00.000Z');",
     );
     let app = shop.router();
     let admin_token = {
@@ -3455,6 +3466,33 @@ async fn employee_shifts_authority_payment_settings_companion_and_customer_priva
             .unwrap()
             .len(),
         1
+    );
+    assert_eq!(
+        exp["result"]["data"]["subject"]["isActive"],
+        Value::Null,
+        "{exp}"
+    );
+    let records = &exp["result"]["data"]["records"];
+    // Returns older than the snapshots keep them unknown.
+    assert_eq!(records["saleReturnItems"][0]["id"], "sri-old", "{exp}");
+    assert_eq!(
+        records["saleReturnItems"][0]["productNameSnapshot"],
+        Value::Null
+    );
+    // Delivery items are exported as stored, even when they cannot be parsed.
+    let items: Vec<&Value> = records["deliveryOrders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|order| &order["itemsSnapshot"])
+        .collect();
+    assert_eq!(
+        items,
+        [
+            &json!(r#"[{"name":"Pizza","qty":2}]"#),
+            &json!("{invalid"),
+            &Value::Null
+        ]
     );
 
     let prev = send(
@@ -4127,6 +4165,8 @@ async fn review_regressions_parity_security_and_isolation() {
             'alg-1', 't', 'cust-allergy-1', 'Penicilina', 'penicilina',
             'severe', 'm', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
          );
+         INSERT INTO inventory_transformation_recipes (id, tenant_id, site_id, name, kind, created_by)
+         VALUES ('rec-s2', 't', 's2', 'Corte Norte', 'cut', 'm');
          INSERT INTO audit_logs (
             id, tenant_id, actor_id, action, resource_type, resource_id,
             before, after, metadata, created_at
@@ -4235,6 +4275,27 @@ async fn review_regressions_parity_security_and_isolation() {
         "{tr_list_cashier}"
     );
 
+    // 1b. Unknown input keys are ignored, as in the plain `z.object` schemas.
+    for (path, input) in [
+        (
+            "inventoryLots.list",
+            json!({ "siteId": "s", "productId": "p-lot-rev", "ignored": 1 }),
+        ),
+        ("inventoryLots.expiring", json!({ "ignored": 1 })),
+        ("inventoryTransformations.list", json!({ "ignored": 1 })),
+        (
+            "operations.dayCurve",
+            json!({ "date": "2026-06-15", "ignored": 1 }),
+        ),
+        (
+            "companion.snapshot",
+            json!({ "date": "2026-06-15", "ignored": 1 }),
+        ),
+    ] {
+        let res = send(&app, signed(&admin_token, get_query(path, Some(&input)))).await;
+        assert!(res["result"]["data"].is_object(), "{path}: {res}");
+    }
+
     // 2. inventoryTransformations.list accepts perPage up to 200 (parity with paginationInput).
     let tr_list_150 = send(
         &app,
@@ -4308,7 +4369,8 @@ async fn review_regressions_parity_security_and_isolation() {
                 "name": "Corte Batched",
                 "kind": "cut",
                 "siteId": "s",
-                "inputs": [{ "productId": "p-lot-rev", "baseQuantity": 1 }],
+                "ignored": true,
+                "inputs": [{ "productId": "p-lot-rev", "baseQuantity": 1, "ignored": true }],
                 "outputs": [{ "productId": "p-lot-rev", "expectedBaseQuantity": 1, "allocationWeight": 1, "role": "primary" }]
             }),
             5,
@@ -4410,6 +4472,29 @@ async fn review_regressions_parity_security_and_isolation() {
     assert_eq!(
         padded_cancel["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
         "{padded_cancel}"
+    );
+
+    let mut foreign_recipe = command(
+        &paired_admin_token,
+        "inventoryTransformations.updateRecipe",
+        &json!({
+            "id": "rec-s2",
+            "version": 0,
+            "name": "Corte Tomado",
+            "kind": "cut",
+            "siteId": "s",
+            "inputs": [{ "productId": "p-lot-rev", "baseQuantity": 1 }],
+            "outputs": [{ "productId": "p-lot-rev", "expectedBaseQuantity": 1, "allocationWeight": 1, "role": "primary" }]
+        }),
+        20,
+    );
+    foreign_recipe
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let foreign_recipe = send(&app, foreign_recipe).await;
+    assert_eq!(
+        foreign_recipe["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{foreign_recipe}"
     );
 
     // 4b. Paired-terminal multi-site rejection on operations.morningRecap and

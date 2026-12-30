@@ -12,7 +12,6 @@ use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct SnapshotInput {
     date: String,
 }

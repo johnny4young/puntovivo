@@ -314,7 +314,7 @@ pub fn export_customer_personal_data_in_tx(
                     "notes": r.get::<_, Option<String>>(15)?,
                     "creditLimit": r.get::<_, f64>(16)?,
                     "creditLimitCurrencyCode": r.get::<_, Option<String>>(17)?,
-                    "isActive": r.get::<_, i64>(18)? != 0,
+                    "isActive": r.get::<_, Option<bool>>(18)?,
                     "createdAt": r.get::<_, String>(19)?,
                     "updatedAt": r.get::<_, String>(20)?,
                 }))
@@ -631,7 +631,7 @@ pub fn export_customer_personal_data_in_tx(
                 "saleReturnId": r.get::<_, String>(1)?,
                 "saleItemId": r.get::<_, String>(2)?,
                 "productId": r.get::<_, String>(3)?,
-                "productNameSnapshot": r.get::<_, String>(4)?,
+                "productNameSnapshot": r.get::<_, Option<String>>(4)?,
                 "productSkuSnapshot": r.get::<_, Option<String>>(5)?,
                 "quantity": r.get::<_, f64>(6)?,
                 "unitPrice": r.get::<_, f64>(7)?,
@@ -934,10 +934,6 @@ pub fn export_customer_personal_data_in_tx(
         tenant_id,
         customer_id,
         |r| {
-            let items_raw: Option<String> = r.get(7)?;
-            let items_val = items_raw
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .unwrap_or_else(|| json!([]));
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "customerName": r.get::<_, String>(1)?,
@@ -946,7 +942,7 @@ pub fn export_customer_personal_data_in_tx(
                 "addressNotes": r.get::<_, Option<String>>(4)?,
                 "status": r.get::<_, String>(5)?,
                 "totalAmount": r.get::<_, f64>(6)?,
-                "itemsSnapshot": items_val,
+                "itemsSnapshot": r.get::<_, Option<String>>(7)?,
                 "saleId": r.get::<_, Option<String>>(8)?,
                 "acceptedAt": r.get::<_, String>(9)?,
                 "preparingAt": r.get::<_, Option<String>>(10)?,

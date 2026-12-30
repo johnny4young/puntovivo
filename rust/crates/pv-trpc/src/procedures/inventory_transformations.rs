@@ -93,7 +93,7 @@ fn require_manager_or_admin(
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ListRecipesInput {
     #[serde(default, deserialize_with = "deserialize_non_null_option")]
     site_id: Option<String>,
@@ -114,20 +114,20 @@ fn default_recipe_limit() -> i64 {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct IdInput {
     id: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct RecipeInputLineRaw {
     product_id: String,
     base_quantity: f64,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct RecipeOutputLineRaw {
     product_id: String,
     expected_base_quantity: f64,
@@ -136,7 +136,7 @@ struct RecipeOutputLineRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct CreateRecipeRaw {
     #[serde(default)]
     site_id: Option<String>,
@@ -151,7 +151,7 @@ struct CreateRecipeRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct UpdateRecipeRaw {
     id: String,
     version: i64,
@@ -168,7 +168,7 @@ struct UpdateRecipeRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ListTransformationsInput {
     #[serde(default = "default_page")]
     page: i64,
@@ -191,14 +191,14 @@ fn default_per_page() -> i64 {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExecLotAllocRaw {
     lot_id: String,
     base_quantity: f64,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExecInputLineRaw {
     recipe_input_id: String,
     base_quantity: f64,
@@ -207,7 +207,7 @@ struct ExecInputLineRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExecOutputLotRaw {
     lot_number: String,
     #[serde(default)]
@@ -217,7 +217,7 @@ struct ExecOutputLotRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExecOutputLineRaw {
     recipe_output_id: String,
     base_quantity: f64,
@@ -228,7 +228,7 @@ struct ExecOutputLineRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExecWasteLineRaw {
     recipe_input_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_option")]
@@ -238,7 +238,7 @@ struct ExecWasteLineRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExecuteRaw {
     recipe_id: String,
     site_id: String,
@@ -251,7 +251,7 @@ struct ExecuteRaw {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct VoidRaw {
     id: String,
     reason: String,

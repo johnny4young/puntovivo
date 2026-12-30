@@ -102,7 +102,7 @@ pub(super) fn ensure_site_sync(
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ReceiveInput {
     site_id: String,
     product_id: String,
@@ -116,7 +116,7 @@ struct ReceiveInput {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct AdjustUntouchedInput {
     lot_id: String,
     #[serde(default, deserialize_with = "deserialize_non_null_option")]
@@ -128,7 +128,7 @@ struct AdjustUntouchedInput {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ListLotsInput {
     site_id: String,
     product_id: String,
@@ -137,7 +137,7 @@ struct ListLotsInput {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ExpiringLotsInput {
     #[serde(default = "default_within_days")]
     within_days: i64,
@@ -150,19 +150,19 @@ fn default_within_days() -> i64 {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct SuggestDiscountInput {
     lot_id: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct DismissSuggestionInput {
     suggestion_id: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct ActiveSuggestionsInput {
     #[serde(default, deserialize_with = "deserialize_non_null_option")]
     site_id: Option<String>,

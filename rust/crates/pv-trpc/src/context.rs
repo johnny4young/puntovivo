@@ -708,7 +708,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "inventoryLots.dismissSuggestion" | "promotions.activateExpirySuggestion" => {
             Some(("price_suggestions", "suggestionId"))
         }
-        "inventoryTransformations.getRecipe" => Some(("inventory_transformation_recipes", "id")),
+        "inventoryTransformations.getRecipe" | "inventoryTransformations.updateRecipe" => {
+            Some(("inventory_transformation_recipes", "id"))
+        }
         "inventoryTransformations.getById" | "inventoryTransformations.void" => {
             Some(("inventory_transformations", "id"))
         }
