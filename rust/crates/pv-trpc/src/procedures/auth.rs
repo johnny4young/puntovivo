@@ -95,6 +95,21 @@ pub(crate) fn is_e2e_rate_limit_bypass() -> bool {
     )
 }
 
+/// Frees one slot when the map is full. Dropping every bucket would lift the limits of users
+/// already being throttled.
+fn make_room_for_bucket(map: &mut HashMap<String, (u32, i64)>, key: &str) {
+    if map.len() < REFRESH_RATE_LIMIT_MAX_BUCKETS || map.contains_key(key) {
+        return;
+    }
+    let soonest = map
+        .iter()
+        .min_by_key(|(_, (_, reset_at))| *reset_at)
+        .map(|(k, _)| k.clone());
+    if let Some(k) = soonest {
+        map.remove(&k);
+    }
+}
+
 /// Process-local procedure rate-limit bucket mirroring `rateLimitFor` in
 /// `trpc/middleware/procedureRateLimit.ts`, isolated per database fingerprint.
 pub(crate) fn check_procedure_rate_limit(
@@ -115,9 +130,7 @@ pub(crate) fn check_procedure_rate_limit(
         .unwrap_or_else(|e| e.into_inner());
     map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
     let key = format!("{db_fingerprint}|{procedure}|{dimension_key}");
-    if map.len() >= REFRESH_RATE_LIMIT_MAX_BUCKETS && !map.contains_key(&key) {
-        map.clear();
-    }
+    make_room_for_bucket(&mut map, &key);
     let entry = map.entry(key).or_insert((0, now_ms + window_ms));
     if entry.1 <= now_ms {
         *entry = (1, now_ms + window_ms);
@@ -165,9 +178,7 @@ fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
-    if map.len() >= REFRESH_RATE_LIMIT_MAX_BUCKETS && !map.contains_key(ip) {
-        map.clear();
-    }
+    make_room_for_bucket(&mut map, ip);
     let entry = map
         .entry(ip.to_string())
         .or_insert((0, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS));
@@ -886,15 +897,15 @@ pub async fn switch_staff(
         let Some(target) =
             target.filter(|t| t.staff_pin_hash.is_some() && pin_matches && t.id != actor.id)
         else {
-            let _ = db.with_conn(|conn| {
+            db.with_immediate_tx(|tx| {
                 register_staff_pin_failure(
-                    conn,
+                    tx,
                     &tenant_id,
                     &actor.id,
                     &parsed.target_user_id,
                     now_epoch_ms(),
                 )
-            });
+            })?;
             return Err(
                 TrpcError::new(TrpcCode::Unauthorized, "Cashier or PIN is invalid")
                     .with_error_code("AUTH_STAFF_PIN_INVALID"),
@@ -1496,7 +1507,23 @@ pub async fn switchable_cashiers(state: &AppState, ctx: &RequestContext) -> Proc
 
 #[cfg(test)]
 mod tests {
-    use super::is_e2e_rate_limit_bypass_from;
+    use super::*;
+
+    #[test]
+    fn a_full_bucket_map_keeps_the_users_already_throttled() {
+        let max = REFRESH_RATE_LIMIT_MAX_BUCKETS as i64;
+        let mut map: HashMap<String, (u32, i64)> =
+            (1..max).map(|i| (format!("user-{i}"), (1, i))).collect();
+        map.insert("throttled".to_string(), (5, max));
+
+        make_room_for_bucket(&mut map, "throttled");
+        assert_eq!(map.len(), REFRESH_RATE_LIMIT_MAX_BUCKETS);
+
+        make_room_for_bucket(&mut map, "newcomer");
+        assert_eq!(map.len(), REFRESH_RATE_LIMIT_MAX_BUCKETS - 1);
+        assert_eq!(map.get("throttled"), Some(&(5, max)));
+        assert!(!map.contains_key("user-1"));
+    }
 
     #[test]
     fn e2e_rate_limit_bypass_never_triggers_in_production() {

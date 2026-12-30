@@ -2276,6 +2276,7 @@ dependencies = [
  "chrono-tz",
  "hex",
  "hmac",
+ "icu_properties",
  "rand 0.8.8",
  "rusqlite",
  "serde",

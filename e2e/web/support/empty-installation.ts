@@ -51,11 +51,14 @@ async function waitForHealth(url: string, timeoutMs = 30_000): Promise<void> {
 
 export const test = base.extend<{ installation: EmptyInstallation }>({
   installation: async ({ page }, use, testInfo) => {
-    const directory = await mkdtemp(path.join(tmpdir(), 'puntovivo-ui-installation-'));
-    const databasePath = path.join(directory, 'local.db');
     const rustBinRaw = process.env.PUNTOVIVO_RS_BIN?.trim();
     const rustBin = rustBinRaw ? path.resolve(process.cwd(), rustBinRaw) : null;
-    const useRust = Boolean(rustBin && existsSync(rustBin));
+    if (rustBin && !existsSync(rustBin)) {
+      throw new Error(`PUNTOVIVO_RS_BIN points to a missing pv-trpc binary: ${rustBin}`);
+    }
+    const useRust = rustBin !== null;
+    const directory = await mkdtemp(path.join(tmpdir(), 'puntovivo-ui-installation-'));
+    const databasePath = path.join(directory, 'local.db');
     const sharedJwtSecret = randomBytes(32).toString('base64');
     const sharedAuditAnchor = randomBytes(32).toString('hex');
     const sharedPublishToken = randomBytes(24).toString('hex');

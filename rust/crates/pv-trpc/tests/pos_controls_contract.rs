@@ -6951,3 +6951,426 @@ async fn pr887_review_regression_contract() {
         "{bad_tz_resp}"
     );
 }
+
+#[tokio::test]
+async fn a_switch_staff_failure_counts_both_buckets_or_surfaces_the_error() {
+    let shop = Shop::new(
+        "CREATE TRIGGER target_bucket_fails BEFORE INSERT ON login_attempts
+         WHEN NEW.kind = 'staff_pin_target'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    );
+    let app = shop.router();
+    let token = login(&app, "m@t.co").await;
+    let input = json!({ "targetUserId": "u", "pin": "000001" });
+    let res = send(
+        &app,
+        signed(&token, post_mutation("auth.switchStaff", &input)),
+    )
+    .await;
+    assert_eq!(
+        res["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+        "{res}"
+    );
+    let counted: i64 = Connection::open(&shop.config.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM login_attempts WHERE kind LIKE 'staff_pin%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(counted, 0, "the actor bucket must roll back too");
+}
+
+#[tokio::test]
+async fn the_operation_journal_never_stores_rejected_input_values() {
+    let shop = Shop::new(
+        "INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, created_at, updated_at)
+         VALUES ('dev-m', 't', 'web', 'Admin Web', 'm', 'm', 1, '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let token = login(&app, "m@t.co").await;
+    let password = json!({ "currentPassword": 84736251, "newPassword": "new-password-123" });
+    let contract = json!({
+        "terms": {
+            "userId": "u", "siteId": "s", "position": "Cashier",
+            "effectiveFrom": "2026-01-01", "effectiveUntil": null, "currencyCode": "COP",
+            "pay": { "basis": "hourly", "amount": "84736251" }
+        },
+        "reason": "Initial hiring terms for the cashier"
+    });
+    for (idx, path, input) in [
+        (1, "auth.changePassword", password),
+        (2, "workforce.contracts.create", contract),
+    ] {
+        let mut request = command(&token, path, &input, idx);
+        request
+            .headers_mut()
+            .insert("x-device-id", "dev-m".parse().unwrap());
+        let res = send(&app, request).await;
+        assert_eq!(res["error"]["data"]["code"], "BAD_REQUEST", "{path}: {res}");
+    }
+    let conn = Connection::open(&shop.config.db_path).unwrap();
+    let messages: Vec<String> = conn
+        .prepare("SELECT message FROM operation_errors")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(
+        messages.iter().all(|m| !m.contains("84736251")),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn ported_workforce_catalog_and_purchase_records_are_isolated_per_tenant() {
+    use chrono::Datelike;
+
+    let shop = Shop::new(
+        "INSERT INTO tenants (id, name, slug) VALUES ('t2', 'T2', 't2');
+         INSERT INTO companies (id, tenant_id, name) VALUES ('co2', 't2', 'C2');
+         INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('x-site', 't2', 'co2', 'X');
+         INSERT INTO users (id, email, name, password_hash, role, tenant_id)
+         SELECT 'x', 'x@t2.co', 'X', password_hash, 'admin', 't2' FROM users WHERE id = 'm';
+         INSERT INTO users (id, email, name, password_hash, role, tenant_id)
+         SELECT 'c2', 'c2@t.co', 'Cashier Two', password_hash, 'cashier', 't' FROM users WHERE id = 'm';
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, created_at, updated_at)
+         VALUES ('dev-x', 't2', 'web', 'X Web', 'x', 'x', 1, '2026-01-01', '2026-01-01'),
+                ('dev-m', 't', 'web', 'Admin Web', 'm', 'm', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+         VALUES ('p-shirt', 't', 'Camisa', 'CAM-1', 50000, 20000, 1, 1),
+                ('p-combo', 't', 'Combo', 'CMB-1', 15000, 0, 0, 1),
+                ('p-comp1', 't', 'Cafe', 'CAF-1', 5000, 2000, 1, 1),
+                ('x-combo', 't2', 'Combo X', 'CMB-X', 15000, 0, 0, 1);
+         INSERT INTO providers (id, tenant_id, name) VALUES ('prov1', 't', 'Proveedor');
+         INSERT INTO purchases (id, tenant_id, purchase_number, provider_id, site_id, status,
+                                subtotal, total, created_by, created_at, updated_at)
+         VALUES ('pur-1', 't', 'CMP-1', 'prov1', 's', 'completed', 10000, 10000, 'm',
+                 '2026-06-15', '2026-06-15');",
+    );
+    let app = shop.router();
+    let owner = login(&app, "m@t.co").await;
+    let cashier = login_on_seeded_device(&app).await;
+    let foreign = login(&app, "x@t2.co").await;
+    let mutate = |token: &str, device: &str, idx: u8, path: &str, input: &Value| {
+        let mut request = command(token, path, input, idx);
+        let headers = request.headers_mut();
+        headers.insert("x-device-id", device.parse().unwrap());
+        headers.remove("x-site-id");
+        let app = app.clone();
+        async move { send(&app, request).await }
+    };
+    let id_of = |res: Value| -> String {
+        res["result"]["data"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{res}"))
+            .to_string()
+    };
+
+    let mut monday = chrono::Utc::now().date_naive() + chrono::Duration::days(14);
+    while monday.weekday() != chrono::Weekday::Mon {
+        monday += chrono::Duration::days(1);
+    }
+    let week = |offset: i64| (monday + chrono::Duration::days(offset)).to_string();
+    let rule = |id: &str, user: &str, weekday: i64| {
+        json!({
+            "id": id, "userId": user, "weekdays": [weekday], "intervalWeeks": 1,
+            "startTime": "08:00", "endTime": "16:00", "endDayOffset": 0, "notes": null
+        })
+    };
+    let plan = |title: &str| {
+        json!({
+            "title": title,
+            "recurrence": {
+                "siteId": "s", "fromDate": week(0), "untilDate": week(7),
+                "anchorWeekStart": week(0), "rules": [rule("r1", "u", 1), rule("r2", "c2", 2)]
+            }
+        })
+    };
+    let terms = |user: &str, site: &str| {
+        json!({
+            "userId": user, "siteId": site, "position": "Cashier",
+            "effectiveFrom": "2026-01-01", "effectiveUntil": null, "currencyCode": "COP",
+            "pay": { "basis": "hourly", "amount": 12000 }
+        })
+    };
+    let reason = "Seeded record for the isolation check";
+    let slots = json!([{ "weekday": 3, "startMinute": 480, "endMinute": 1080 }]);
+
+    let contract_input = json!({ "terms": terms("u", "s"), "reason": reason });
+    let contract = id_of(
+        mutate(
+            &owner,
+            "dev-m",
+            1,
+            "workforce.contracts.create",
+            &contract_input,
+        )
+        .await,
+    );
+    let time_off_input = json!({
+        "userId": "u", "siteId": "s", "kind": "vacation",
+        "fromDate": "2026-07-01", "untilDate": "2026-07-05", "reason": reason
+    });
+    let time_off = id_of(
+        mutate(
+            &owner,
+            "dev-m",
+            2,
+            "workforce.timeOff.create",
+            &time_off_input,
+        )
+        .await,
+    );
+    let availability_input = json!({
+        "userId": "m", "fromDate": "2026-08-01", "untilDate": null,
+        "slots": slots, "reason": reason
+    });
+    let availability = id_of(
+        mutate(
+            &owner,
+            "dev-m",
+            3,
+            "workforce.availability.create",
+            &availability_input,
+        )
+        .await,
+    );
+    let published = id_of(
+        mutate(
+            &owner,
+            "dev-m",
+            4,
+            "workforce.schedulePlans.create",
+            &plan("Published"),
+        )
+        .await,
+    );
+    let publish_input = json!({ "id": published, "expectedVersion": 1 });
+    let res = mutate(
+        &owner,
+        "dev-m",
+        5,
+        "workforce.schedulePlans.publish",
+        &publish_input,
+    )
+    .await;
+    assert_eq!(res["result"]["data"]["status"], "published", "{res}");
+    let draft = id_of(
+        mutate(
+            &owner,
+            "dev-m",
+            6,
+            "workforce.schedulePlans.create",
+            &plan("Draft"),
+        )
+        .await,
+    );
+    let mine = get_query("workforce.shiftSwaps.myShifts", None);
+    let mine = send(&app, signed(&cashier, mine)).await;
+    let offered = mine["result"]["data"]["items"][0]["id"].clone();
+    let candidates_input = json!({ "offeredShiftId": offered, "offeredVersion": 1 });
+    let candidates = get_query("workforce.shiftSwaps.candidates", Some(&candidates_input));
+    let candidates = send(&app, signed(&cashier, candidates)).await;
+    let swap_input = json!({
+        "offeredShiftId": offered, "offeredVersion": 1,
+        "requestedShiftId": candidates["result"]["data"]["items"][0]["id"],
+        "requestedVersion": 1, "reason": reason
+    });
+    let swap = id_of(mutate(&cashier, "d", 7, "workforce.shiftSwaps.create", &swap_input).await);
+
+    let bundle = json!({
+        "productId": "p-combo",
+        "components": [{ "componentProductId": "p-comp1", "quantity": 1 }]
+    });
+    let matrix = json!({
+        "parentProductId": "p-shirt", "axes": [{ "name": "Talla", "values": ["M", "L"] }]
+    });
+    let document = json!({
+        "purchaseId": "pur-1", "mimeType": "application/pdf",
+        "documentBase64": "JVBERi0xLjcKdGVzdA=="
+    });
+    for (path, input) in [
+        ("products.setBundleComponents", &bundle),
+        ("products.createVariantMatrix", &matrix),
+        ("purchases.attachDocument", &document),
+    ] {
+        let res = send(&app, signed(&owner, post_mutation(path, input))).await;
+        assert!(res.get("result").is_some(), "{path}: {res}");
+    }
+
+    // The foreign admin names its own site, so only the record lookup can refuse the id.
+    for (path, input) in [
+        (
+            "workforce.contracts.get",
+            json!({ "id": contract, "siteId": "SITE" }),
+        ),
+        (
+            "workforce.contracts.events",
+            json!({ "id": contract, "siteId": "SITE" }),
+        ),
+        (
+            "workforce.timeOff.get",
+            json!({ "id": time_off, "siteId": "SITE" }),
+        ),
+        (
+            "workforce.timeOff.events",
+            json!({ "id": time_off, "siteId": "SITE" }),
+        ),
+        ("workforce.availability.get", json!({ "id": availability })),
+        (
+            "workforce.availability.events",
+            json!({ "id": availability }),
+        ),
+        ("workforce.schedulePlans.get", json!({ "id": draft })),
+        ("workforce.shiftSwaps.events", json!({ "id": swap })),
+        (
+            "products.getVariantMatrix",
+            json!({ "parentProductId": "p-shirt" }),
+        ),
+        ("purchases.getDocument", json!({ "purchaseId": "pur-1" })),
+    ] {
+        for (token, site) in [(&owner, "s"), (&foreign, "x-site")] {
+            let mut input = input.clone();
+            if input.get("siteId").is_some() {
+                input["siteId"] = json!(site);
+            }
+            let res = send(&app, signed(token, get_query(path, Some(&input)))).await;
+            if site == "s" {
+                assert!(
+                    res["result"]["data"].is_object() || res["result"]["data"].is_array(),
+                    "{path}: {res}"
+                );
+            } else {
+                assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{path}: {res}");
+            }
+        }
+    }
+
+    for (path, input) in [
+        ("workforce.contracts.list", json!({})),
+        ("workforce.assignments", json!({})),
+        ("workforce.timeOff.list", json!({})),
+        ("workforce.availability.list", json!({})),
+        (
+            "workforce.shiftSwaps.managerInbox",
+            json!({ "status": "requested" }),
+        ),
+    ] {
+        for (token, empty) in [(&owner, false), (&foreign, true)] {
+            let res = send(&app, signed(token, get_query(path, Some(&input)))).await;
+            let items = res["result"]["data"]["items"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{path}: {res}"));
+            assert_eq!(items.is_empty(), empty, "{path}: {res}");
+        }
+    }
+
+    let at =
+        |id: &str| json!({ "id": id, "siteId": "x-site", "expectedVersion": 1, "reason": reason });
+    let with = |mut base: Value, extra: Value| {
+        for (key, value) in extra.as_object().unwrap() {
+            base[key] = value.clone();
+        }
+        base
+    };
+    for (idx, (path, input)) in (20u8..).zip([
+        (
+            "workforce.contracts.replace",
+            with(at(&contract), json!({ "terms": terms("x", "x-site") })),
+        ),
+        (
+            "workforce.contracts.end",
+            with(at(&contract), json!({ "effectiveUntil": "2026-12-31" })),
+        ),
+        ("workforce.contracts.void", at(&contract)),
+        (
+            "workforce.timeOff.advance",
+            with(at(&time_off), json!({ "status": "rejected" })),
+        ),
+        (
+            "workforce.availability.replace",
+            json!({
+                "id": availability, "expectedVersion": 1, "fromDate": "2026-09-01",
+                "slots": slots, "reason": reason
+            }),
+        ),
+        (
+            "workforce.availability.void",
+            json!({ "id": availability, "expectedVersion": 1, "reason": reason }),
+        ),
+        (
+            "workforce.schedulePlans.publish",
+            json!({ "id": draft, "expectedVersion": 1 }),
+        ),
+        (
+            "workforce.schedulePlans.discard",
+            json!({ "id": draft, "expectedVersion": 1, "reason": reason }),
+        ),
+        (
+            "workforce.shiftSwaps.respond",
+            json!({ "id": swap, "expectedVersion": 1, "status": "accepted" }),
+        ),
+        (
+            "workforce.shiftSwaps.decide",
+            json!({ "id": swap, "expectedVersion": 1, "status": "rejected", "reason": reason }),
+        ),
+        (
+            "employeeShifts.schedule.cancel",
+            json!({ "id": offered, "version": 1 }),
+        ),
+    ]) {
+        let res = mutate(&foreign, "dev-x", idx, path, &input).await;
+        assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{path}: {res}");
+    }
+    for (path, input) in [
+        ("products.setBundleComponents", &bundle),
+        ("products.createVariantMatrix", &matrix),
+        ("purchases.attachDocument", &document),
+        (
+            "purchases.setDocument",
+            &json!({ "purchaseId": "pur-1", "documentType": "invoice", "documentNumber": "F-1" }),
+        ),
+    ] {
+        let res = send(&app, signed(&foreign, post_mutation(path, input))).await;
+        assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{path}: {res}");
+    }
+
+    let plans = json!({ "siteId": "s" });
+    let request = |token: &str| {
+        signed(
+            token,
+            get_query("workforce.schedulePlans.list", Some(&plans)),
+        )
+    };
+    let res = send(&app, request(&owner)).await;
+    assert!(res["result"]["data"]["items"][0].is_object(), "{res}");
+    let res = send(&app, request(&foreign)).await;
+    assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{res}");
+
+    // Fastify answers an unknown bundle with an empty list, not NOT_FOUND.
+    let combo = json!({ "productId": "p-combo" });
+    for (token, rows) in [(&owner, 1), (&foreign, 0)] {
+        let request = get_query("products.getBundleComponents", Some(&combo));
+        let res = send(&app, signed(token, request)).await;
+        assert_eq!(
+            res["result"]["data"].as_array().map(Vec::len),
+            Some(rows),
+            "{res}"
+        );
+    }
+
+    // A bundle of its own cannot pull in a component of the other tenant.
+    let borrowed = json!({
+        "productId": "x-combo",
+        "components": [{ "componentProductId": "p-comp1", "quantity": 1 }]
+    });
+    let request = post_mutation("products.setBundleComponents", &borrowed);
+    let res = send(&app, signed(&foreign, request)).await;
+    assert!(res.get("error").is_some(), "{res}");
+}

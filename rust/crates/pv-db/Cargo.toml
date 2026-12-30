@@ -16,6 +16,7 @@ chrono.workspace = true
 chrono-tz.workspace = true
 hex.workspace = true
 hmac.workspace = true
+icu_properties.workspace = true
 rand.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

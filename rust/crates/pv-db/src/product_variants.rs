@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use icu_properties::{CodePointSetData, props::Diacritic};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -107,19 +108,12 @@ impl From<rusqlite::Error> for ProductVariantError {
     }
 }
 
-fn is_combining_mark(ch: char) -> bool {
-    // Unicode combining diacritical mark blocks matching JS `\p{Diacritic}`.
-    matches!(
-        ch as u32,
-        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
-    )
-}
-
 fn sku_token(value: &str) -> String {
     let mut cleaned = String::new();
     let mut prev_hyphen = true;
+    let diacritics = CodePointSetData::new::<Diacritic>();
     for ch in value.nfd() {
-        if is_combining_mark(ch) {
+        if diacritics.contains(ch) {
             continue;
         }
         for up in ch.to_uppercase() {
@@ -1292,5 +1286,10 @@ mod tests {
         assert_eq!(sku_token("½ Litro"), "LITRO");
         assert_eq!(sku_token("Café™"), "CAFE");
         assert_eq!(sku_token("Maß"), "MASS");
+        assert_eq!(sku_token("3´x2´"), "3X2");
+        assert_eq!(sku_token("Col·lecció"), "COLLECCIO");
+        assert_eq!(sku_token("A^B`C¨D¯E¸F"), "ABCDEF");
+        // An enclosing circle is a combining mark, but JS does not class it as a diacritic.
+        assert_eq!(sku_token("A\u{20DD}B"), "A-B");
     }
 }
