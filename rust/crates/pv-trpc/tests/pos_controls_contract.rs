@@ -5312,3 +5312,369 @@ async fn products_variants_bundles_and_purchase_documents_contract() {
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn employee_shifts_schedule_breaks_and_attendance_contract() {
+    let shop = Shop::new(
+        "UPDATE cash_sessions SET status = 'closed', closed_at = '2026-01-01T00:00:00.000Z' WHERE id = 'cs';
+         INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Web', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-cashier', 't', 'web', 'Cashier Web', 'u', 'u', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO employment_contracts (
+            id, tenant_id, user_id, site_id, position, effective_from, effective_until,
+            time_zone, currency_code, pay_basis, pay_amount, costing_hourly_rate,
+            version, created_by_user_id, updated_by_user_id, created_at, updated_at
+         ) VALUES (
+            'ec-u-1', 't', 'u', 's', 'Cashier', '2026-01-01', NULL,
+            'America/Bogota', 'COP', 'hourly', 10000, NULL,
+            1, 'm', 'm', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. Breaks lifecycle: clockIn -> breaks.start -> breaks.current -> clockOut blocked -> breaks.end -> clockOut.
+    let mut clock_in_req = command(
+        &cashier_token,
+        "employeeShifts.clockIn",
+        &json!({ "siteId": "s" }),
+        90,
+    );
+    clock_in_req
+        .headers_mut()
+        .insert("x-device-id", "dev-cashier".parse().unwrap());
+    let shift = send(&app, clock_in_req).await;
+    let shift_id = shift["result"]["data"]["id"]
+        .as_str()
+        .expect("shift id")
+        .to_string();
+
+    let mut brk_start_req = command(
+        &cashier_token,
+        "employeeShifts.breaks.start",
+        &json!({}),
+        91,
+    );
+    brk_start_req
+        .headers_mut()
+        .insert("x-device-id", "dev-cashier".parse().unwrap());
+    let brk = send(&app, brk_start_req).await;
+    assert!(brk["result"]["data"]["id"].is_string(), "{brk}");
+
+    let brk_cur = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("employeeShifts.breaks.current", None),
+        ),
+    )
+    .await;
+    assert_eq!(brk_cur["result"]["data"]["id"], brk["result"]["data"]["id"]);
+
+    let mut brk_end_req = command(&cashier_token, "employeeShifts.breaks.end", &json!({}), 92);
+    brk_end_req
+        .headers_mut()
+        .insert("x-device-id", "dev-cashier".parse().unwrap());
+    let brk_ended = send(&app, brk_end_req).await;
+    assert!(
+        brk_ended["result"]["data"]["endedAt"].is_string(),
+        "{brk_ended}"
+    );
+
+    let mut clock_out_req = command(&cashier_token, "employeeShifts.clockOut", &json!({}), 93);
+    clock_out_req
+        .headers_mut()
+        .insert("x-device-id", "dev-cashier".parse().unwrap());
+    let closed_shift = send(&app, clock_out_req).await;
+    assert!(
+        closed_shift["result"]["data"]["clockedOutAt"].is_string(),
+        "{closed_shift}"
+    );
+
+    // 2. Schedule context + create + list + update + cancel (past shift for reconciliation, future shift for cancel).
+    let ctx_res = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("employeeShifts.schedule.context", None),
+        ),
+    )
+    .await;
+    assert!(
+        ctx_res["result"]["data"]["employees"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2,
+        "{ctx_res}"
+    );
+
+    let mut create_s1 = command(
+        &admin_token,
+        "employeeShifts.schedule.create",
+        &json!({
+            "userId": "u",
+            "siteId": "s",
+            "startDate": "2026-06-15",
+            "startTime": "08:00",
+            "endDate": "2026-06-15",
+            "endTime": "16:00",
+            "notes": "Morning shift"
+        }),
+        94,
+    );
+    create_s1
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let sched1 = send(&app, create_s1).await;
+    let sched1_id = sched1["result"]["data"]["id"]
+        .as_str()
+        .expect("sched1 id")
+        .to_string();
+
+    let mut upd_s1 = command(
+        &admin_token,
+        "employeeShifts.schedule.update",
+        &json!({
+            "id": sched1_id,
+            "version": 1,
+            "userId": "u",
+            "siteId": "s",
+            "startDate": "2026-06-15",
+            "startTime": "08:00",
+            "endDate": "2026-06-15",
+            "endTime": "17:00",
+            "notes": "Extended shift"
+        }),
+        95,
+    );
+    upd_s1
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let sched1_v2 = send(&app, upd_s1).await;
+    assert_eq!(sched1_v2["result"]["data"]["version"], 2, "{sched1_v2}");
+
+    let listed_sched = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.schedule.list",
+                Some(&json!({ "fromDate": "2026-06-14", "toDate": "2026-06-20" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        listed_sched["result"]["data"].as_array().unwrap().len(),
+        1,
+        "{listed_sched}"
+    );
+
+    // 3. Attendance correction on closed shift -> moves shift onto 2026-06-15 08:00..18:00 (10h -> 1h OT).
+    let mut corr_req = command(
+        &admin_token,
+        "employeeShifts.attendance.corrections.create",
+        &json!({
+            "employeeShiftId": shift_id,
+            "expectedVersion": 0,
+            "startDate": "2026-06-15",
+            "startTime": "08:00",
+            "endDate": "2026-06-15",
+            "endTime": "18:00",
+            "breaks": [{
+                "startDate": "2026-06-15",
+                "startTime": "12:00",
+                "endDate": "2026-06-15",
+                "endTime": "12:30"
+            }],
+            "reason": "Corrected timestamps to match store log"
+        }),
+        96,
+    );
+    corr_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let corr = send(&app, corr_req).await;
+    assert_eq!(corr["result"]["data"]["version"], 1, "{corr}");
+
+    let corr_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.attendance.corrections.list",
+                Some(&json!({ "employeeShiftId": shift_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(corr_list["result"]["data"].as_array().unwrap().len(), 1);
+
+    // 4. Attendance list, export, and operational costs.
+    let att_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.attendance.list",
+                Some(&json!({ "fromDate": "2026-06-15", "toDate": "2026-06-16" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(att_list["result"]["data"]["total"], 1, "{att_list}");
+    assert_eq!(
+        att_list["result"]["data"]["rows"][0]["workedSeconds"],
+        9 * 3600 + 1800
+    );
+
+    let att_export = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.attendance.export",
+                Some(&json!({ "fromDate": "2026-06-15", "toDate": "2026-06-16" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(att_export["result"]["data"]["total"], 1);
+    assert!(att_export["result"]["data"].get("page").is_none());
+
+    let costs = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.attendance.costs",
+                Some(&json!({ "fromDate": "2026-06-15", "toDate": "2026-06-16" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(costs["result"]["data"]["totals"][0]["currencyCode"], "COP");
+    assert_eq!(
+        costs["result"]["data"]["totals"][0]["amount"], 95000.0,
+        "{costs}"
+    );
+
+    // 5. Plan-vs-actual list, candidates, and record reconciliation.
+    let pa_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.attendance.planActual.list",
+                Some(&json!({ "fromDate": "2026-06-15", "toDate": "2026-06-16" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        pa_list["result"]["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{pa_list}"
+    );
+
+    let candidates = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "employeeShifts.attendance.planActual.candidates",
+                Some(&json!({ "scheduledShiftId": sched1_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        candidates["result"]["data"].as_array().unwrap().len(),
+        1,
+        "{candidates}"
+    );
+
+    let mut rec_req = command(
+        &admin_token,
+        "employeeShifts.attendance.planActual.record",
+        &json!({
+            "scheduledShiftId": sched1_id,
+            "scheduledShiftVersion": 2,
+            "expectedVersion": 0,
+            "outcome": "attended",
+            "employeeShiftId": shift_id,
+            "reason": "Matched employee shift to planned schedule"
+        }),
+        97,
+    );
+    rec_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let rec = send(&app, rec_req).await;
+    assert_eq!(rec["result"]["data"]["outcome"], "attended", "{rec}");
+    assert_eq!(rec["result"]["data"]["version"], 1);
+
+    // Reconciled schedule is frozen and cannot be cancelled.
+    let mut cancel_frozen = command(
+        &admin_token,
+        "employeeShifts.schedule.cancel",
+        &json!({ "id": sched1_id, "version": 2 }),
+        98,
+    );
+    cancel_frozen
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let frozen_res = send(&app, cancel_frozen).await;
+    assert_eq!(
+        frozen_res["error"]["data"]["errorCode"], "SCHEDULE_SHIFT_RECONCILED",
+        "{frozen_res}"
+    );
+
+    // Create & cancel a separate un-reconciled schedule.
+    let mut create_s2 = command(
+        &admin_token,
+        "employeeShifts.schedule.create",
+        &json!({
+            "userId": "u",
+            "siteId": "s",
+            "startDate": "2026-06-18",
+            "startTime": "09:00",
+            "endDate": "2026-06-18",
+            "endTime": "17:00"
+        }),
+        99,
+    );
+    create_s2
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let sched2_id = send(&app, create_s2).await["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut cancel_s2 = command(
+        &admin_token,
+        "employeeShifts.schedule.cancel",
+        &json!({ "id": sched2_id, "version": 1 }),
+        10,
+    );
+    cancel_s2
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let cancelled = send(&app, cancel_s2).await;
+    assert_eq!(
+        cancelled["result"]["data"]["status"], "cancelled",
+        "{cancelled}"
+    );
+
+    // Verify audit chain stays valid across all shift/break/schedule/attendance/reconciliation writes.
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

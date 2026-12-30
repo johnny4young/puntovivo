@@ -209,6 +209,37 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("employeeShifts.current", ProcedureKind::Query),
     ("employeeShifts.clockIn", ProcedureKind::Mutation),
     ("employeeShifts.clockOut", ProcedureKind::Mutation),
+    ("employeeShifts.breaks.current", ProcedureKind::Query),
+    ("employeeShifts.breaks.start", ProcedureKind::Mutation),
+    ("employeeShifts.breaks.end", ProcedureKind::Mutation),
+    ("employeeShifts.schedule.context", ProcedureKind::Query),
+    ("employeeShifts.schedule.list", ProcedureKind::Query),
+    ("employeeShifts.schedule.create", ProcedureKind::Mutation),
+    ("employeeShifts.schedule.update", ProcedureKind::Mutation),
+    ("employeeShifts.schedule.cancel", ProcedureKind::Mutation),
+    ("employeeShifts.attendance.list", ProcedureKind::Query),
+    ("employeeShifts.attendance.export", ProcedureKind::Query),
+    (
+        "employeeShifts.attendance.planActual.list",
+        ProcedureKind::Query,
+    ),
+    (
+        "employeeShifts.attendance.planActual.candidates",
+        ProcedureKind::Query,
+    ),
+    (
+        "employeeShifts.attendance.planActual.record",
+        ProcedureKind::Mutation,
+    ),
+    ("employeeShifts.attendance.costs", ProcedureKind::Query),
+    (
+        "employeeShifts.attendance.corrections.list",
+        ProcedureKind::Query,
+    ),
+    (
+        "employeeShifts.attendance.corrections.create",
+        ProcedureKind::Mutation,
+    ),
     ("authority.status", ProcedureKind::Query),
     ("authority.createPairingCode", ProcedureKind::Mutation),
     ("authority.consumePairingCode", ProcedureKind::Mutation),
@@ -1071,6 +1102,54 @@ async fn dispatch_rust_procedure(
         "employeeShifts.clockIn" => procedures::employee_shifts::clock_in(state, ctx, input).await,
         "employeeShifts.clockOut" => {
             procedures::employee_shifts::clock_out(state, ctx, input).await
+        }
+        "employeeShifts.breaks.current" => {
+            procedures::employee_shifts::breaks_current(state, ctx).await
+        }
+        "employeeShifts.breaks.start" => {
+            procedures::employee_shifts::breaks_start(state, ctx, input).await
+        }
+        "employeeShifts.breaks.end" => {
+            procedures::employee_shifts::breaks_end(state, ctx, input).await
+        }
+        "employeeShifts.schedule.context" => {
+            procedures::employee_schedules::context(state, ctx).await
+        }
+        "employeeShifts.schedule.list" => {
+            procedures::employee_schedules::list(state, ctx, input).await
+        }
+        "employeeShifts.schedule.create" => {
+            procedures::employee_schedules::create(state, ctx, input).await
+        }
+        "employeeShifts.schedule.update" => {
+            procedures::employee_schedules::update(state, ctx, input).await
+        }
+        "employeeShifts.schedule.cancel" => {
+            procedures::employee_schedules::cancel(state, ctx, input).await
+        }
+        "employeeShifts.attendance.list" => {
+            procedures::employee_attendance::list(state, ctx, input).await
+        }
+        "employeeShifts.attendance.export" => {
+            procedures::employee_attendance::export(state, ctx, input).await
+        }
+        "employeeShifts.attendance.planActual.list" => {
+            procedures::employee_attendance::plan_actual_list(state, ctx, input).await
+        }
+        "employeeShifts.attendance.planActual.candidates" => {
+            procedures::employee_attendance::plan_actual_candidates(state, ctx, input).await
+        }
+        "employeeShifts.attendance.planActual.record" => {
+            procedures::employee_attendance::plan_actual_record(state, ctx, input).await
+        }
+        "employeeShifts.attendance.costs" => {
+            procedures::employee_attendance::costs(state, ctx, input).await
+        }
+        "employeeShifts.attendance.corrections.list" => {
+            procedures::employee_attendance::corrections_list(state, ctx, input).await
+        }
+        "employeeShifts.attendance.corrections.create" => {
+            procedures::employee_attendance::corrections_create(state, ctx, input).await
         }
         "authority.status" => procedures::authority::status(state, ctx).await,
         "authority.createPairingCode" => {

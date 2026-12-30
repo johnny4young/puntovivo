@@ -16,6 +16,8 @@ pub mod customers;
 pub mod dashboard;
 pub mod data_retention;
 pub mod delivery_orders;
+pub mod employee_attendance;
+pub mod employee_schedules;
 pub mod employee_shifts;
 pub mod fiscal_numbering;
 pub mod geography;

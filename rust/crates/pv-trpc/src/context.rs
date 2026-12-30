@@ -726,6 +726,17 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "managerApprovals.decideWithPin" | "managerApprovals.cancel" => {
             Some(("manager_approval_requests", "requestId"))
         }
+        "employeeShifts.schedule.update" | "employeeShifts.schedule.cancel" => {
+            Some(("scheduled_shifts", "id"))
+        }
+        "employeeShifts.attendance.planActual.candidates"
+        | "employeeShifts.attendance.planActual.record" => {
+            Some(("scheduled_shifts", "scheduledShiftId"))
+        }
+        "employeeShifts.attendance.corrections.list"
+        | "employeeShifts.attendance.corrections.create" => {
+            Some(("employee_shifts", "employeeShiftId"))
+        }
         _ => None,
     }
 }
@@ -735,6 +746,11 @@ fn is_optional_site_filter_path(path: &str) -> bool {
         path,
         "fiscalNumbering.list"
             | "fiscalNumbering.usage"
+            | "employeeShifts.schedule.list"
+            | "employeeShifts.attendance.list"
+            | "employeeShifts.attendance.export"
+            | "employeeShifts.attendance.planActual.list"
+            | "employeeShifts.attendance.costs"
             | "inventory.listMovements"
             | "inventoryLots.activeSuggestions"
             | "inventoryLots.expiring"

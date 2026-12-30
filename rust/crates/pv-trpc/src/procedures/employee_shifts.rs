@@ -1,5 +1,9 @@
 //! Employee shift procedures (`employeeShifts.{current,clockIn,clockOut}`).
 
+use pv_db::employee_breaks::{
+    EmployeeBreakError, end_employee_break_in_tx, get_open_employee_break,
+    start_employee_break_in_tx,
+};
 use pv_db::employee_shifts::{
     EmployeeShiftCommandMeta, EmployeeShiftError, clock_in_employee_shift_in_tx,
     clock_out_employee_shift_in_tx, get_current_employee_shift,
@@ -346,6 +350,271 @@ pub async fn clock_out(
             }
             Err(err) => {
                 finish_critical_command_err(&db, &tenant_id, "employeeShifts.clockOut", &cmd, &err);
+                Err(err)
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+fn map_break_err(err: EmployeeBreakError) -> TrpcError {
+    match err {
+        EmployeeBreakError::NotClockedIn => TrpcError::new(
+            TrpcCode::Conflict,
+            "The employee does not have an open shift.",
+        )
+        .with_error_code("EMPLOYEE_SHIFT_NOT_CLOCKED_IN"),
+        EmployeeBreakError::AlreadyActive {
+            break_id,
+            shift_id,
+            started_at,
+        } => TrpcError::new(
+            TrpcCode::Conflict,
+            "The employee already has an active break.",
+        )
+        .with_error_code("EMPLOYEE_SHIFT_BREAK_ALREADY_ACTIVE")
+        .with_details(json!({
+            "breakId": break_id,
+            "shiftId": shift_id,
+            "startedAt": started_at,
+        })),
+        EmployeeBreakError::NotActive => TrpcError::new(
+            TrpcCode::Conflict,
+            "The employee does not have an active break.",
+        )
+        .with_error_code("EMPLOYEE_SHIFT_BREAK_NOT_ACTIVE"),
+        EmployeeBreakError::PersistFailed {
+            break_id,
+            operation,
+        } => TrpcError::new(
+            TrpcCode::InternalServerError,
+            "The employee break record could not be reloaded.",
+        )
+        .with_error_code("EMPLOYEE_SHIFT_BREAK_PERSIST_FAILED")
+        .with_details(json!({ "breakId": break_id, "operation": operation })),
+        EmployeeBreakError::Db(e) => TrpcError::from(e),
+    }
+}
+
+pub async fn breaks_current(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_sales_role(state, ctx, "employeeShifts.breaks.current") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db.with_conn(|conn| get_open_employee_break(conn, &tenant_id, &user.id))?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn breaks_start(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_sales_role(state, ctx, "employeeShifts.breaks.start") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let raw_for_hash = raw_input.clone().unwrap_or_else(|| json!({}));
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "employeeShifts.breaks.start",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(v)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if let Some(v) = raw_input
+        && serde_json::from_value::<ClockOutInput>(v).is_err()
+    {
+        let err = TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid employeeShifts.breaks.start input",
+        );
+        finish_critical_command_err_async(
+            &state.db,
+            &tenant_id,
+            "employeeShifts.breaks.start",
+            cmd,
+            &err,
+        )
+        .await;
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let anchor = state.audit_anchor.clone();
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db
+            .with_immediate_tx(|tx| {
+                let meta = EmployeeShiftCommandMeta {
+                    lookup: cmd.lookup(&tenant_id, "employeeShifts.breaks.start"),
+                    identity: cmd.identity(),
+                    reservation_id: &cmd.reservation_id,
+                    request_hash: &cmd.request_hash,
+                    operation_id: &cmd.envelope.operation_id,
+                };
+                start_employee_break_in_tx(tx, anchor.as_ref(), &meta, &tenant_id, &user.id)
+            })
+            .map_err(map_break_err);
+        match out {
+            Ok(row) => {
+                let val = serde_json::to_value(&row)
+                    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "employeeShifts.breaks.start",
+                    &cmd,
+                    &val,
+                    &[JournalEffect {
+                        kind: "employee_shift_break.start",
+                        resource_type: "employee_shift_break",
+                        resource_id: row.id,
+                        effect_data: None,
+                    }],
+                );
+                Ok(ProcedureOutput::ok(val))
+            }
+            Err(err) => {
+                finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "employeeShifts.breaks.start",
+                    &cmd,
+                    &err,
+                );
+                Err(err)
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn breaks_end(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_sales_role(state, ctx, "employeeShifts.breaks.end") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let raw_for_hash = raw_input.clone().unwrap_or_else(|| json!({}));
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "employeeShifts.breaks.end",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(v)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if let Some(v) = raw_input
+        && serde_json::from_value::<ClockOutInput>(v).is_err()
+    {
+        let err = TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid employeeShifts.breaks.end input",
+        );
+        finish_critical_command_err_async(
+            &state.db,
+            &tenant_id,
+            "employeeShifts.breaks.end",
+            cmd,
+            &err,
+        )
+        .await;
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let anchor = state.audit_anchor.clone();
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db
+            .with_immediate_tx(|tx| {
+                let meta = EmployeeShiftCommandMeta {
+                    lookup: cmd.lookup(&tenant_id, "employeeShifts.breaks.end"),
+                    identity: cmd.identity(),
+                    reservation_id: &cmd.reservation_id,
+                    request_hash: &cmd.request_hash,
+                    operation_id: &cmd.envelope.operation_id,
+                };
+                end_employee_break_in_tx(tx, anchor.as_ref(), &meta, &tenant_id, &user.id)
+            })
+            .map_err(map_break_err);
+        match out {
+            Ok(row) => {
+                let val = serde_json::to_value(&row)
+                    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "employeeShifts.breaks.end",
+                    &cmd,
+                    &val,
+                    &[JournalEffect {
+                        kind: "employee_shift_break.end",
+                        resource_type: "employee_shift_break",
+                        resource_id: row.id,
+                        effect_data: None,
+                    }],
+                );
+                Ok(ProcedureOutput::ok(val))
+            }
+            Err(err) => {
+                finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "employeeShifts.breaks.end",
+                    &cmd,
+                    &err,
+                );
                 Err(err)
             }
         }
