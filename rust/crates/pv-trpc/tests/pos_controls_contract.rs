@@ -3144,3 +3144,350 @@ async fn a_committed_sale_command_answers_from_its_stored_result() {
         assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
     }
 }
+
+#[tokio::test]
+async fn employee_shifts_authority_payment_settings_companion_and_customer_privacy_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+         VALUES ('s2', 't', 'co', 'Sucursal 2', 1);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, is_active, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'desktop', 'Admin Desk', 'm', 'm', 1, NULL, 1, '2026-01-01', '2026-01-01'),
+                ('dev-hub-client-01', 't', 'hub_client', 'Caja Remota 1', 'm', 'u', 1, NULL, 1, '2026-01-01', '2026-01-01'),
+                ('dev-paired-s1', 't', 'hub_client', 'Caja S1', 'm', 'm', 1, 's', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO customers (id, tenant_id, name, email, phone, is_active, version, privacy_status, created_at, updated_at)
+         VALUES ('cust-unlinked', 't', 'Ana Sin Vinculos', 'ana@example.com', '3001112233', 1, 1, 'active', '2026-01-01', '2026-01-01'),
+                ('cust-linked', 't', 'Carlos Con Venta', 'carlos@example.com', '3004445566', 1, 1, 'active', '2026-01-01', '2026-01-01');
+         INSERT INTO sales (id, tenant_id, cash_session_id, customer_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, created_at, updated_at)
+         VALUES ('sale-c1', 't', 'cs', 'cust-linked', 'V-C1', 'completed', 'u',
+                 15000, 0, 0, 15000, 'COP', 'cash', 'paid', '2026-06-15T15:00:00.000Z', '2026-06-15T15:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. employeeShifts: current -> clockIn -> already clocked in -> clockOut.
+    let admin_cmd = |path: &str, input: Value, idx: u8| {
+        let mut req = command(&admin_token, path, &input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    let cur0 = send(
+        &app,
+        signed(&admin_token, get_query("employeeShifts.current", None)),
+    )
+    .await;
+    assert_eq!(cur0["result"]["data"], Value::Null, "{cur0}");
+
+    let ci = send(
+        &app,
+        admin_cmd("employeeShifts.clockIn", json!({ "siteId": "s" }), 1),
+    )
+    .await;
+    assert_eq!(ci["result"]["data"]["siteId"], "s", "{ci}");
+    assert_eq!(ci["result"]["data"]["clockedOutAt"], Value::Null);
+    let shift_id = ci["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let cur1 = send(
+        &app,
+        signed(&admin_token, get_query("employeeShifts.current", None)),
+    )
+    .await;
+    assert_eq!(cur1["result"]["data"]["id"], shift_id, "{cur1}");
+    assert_eq!(cur1["result"]["data"]["activeCashSession"], Value::Null);
+
+    let ci_dup = send(
+        &app,
+        admin_cmd("employeeShifts.clockIn", json!({ "siteId": "s" }), 2),
+    )
+    .await;
+    assert_eq!(
+        ci_dup["error"]["data"]["errorCode"], "EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN",
+        "{ci_dup}"
+    );
+
+    let co = send(&app, admin_cmd("employeeShifts.clockOut", json!({}), 3)).await;
+    assert_eq!(co["result"]["data"]["id"], shift_id, "{co}");
+    assert!(co["result"]["data"]["clockedOutAt"].is_string(), "{co}");
+
+    // 2. paymentSettings: admin-only, masking, unknown-field rejection.
+    let cashier_ps = send(
+        &app,
+        signed(&cashier_token, get_query("paymentSettings.getAll", None)),
+    )
+    .await;
+    assert_eq!(cashier_ps["error"]["data"]["code"], "FORBIDDEN");
+
+    let ps_all = send(
+        &app,
+        signed(&admin_token, get_query("paymentSettings.getAll", None)),
+    )
+    .await;
+    assert_eq!(
+        ps_all["result"]["data"]["rails"].as_array().unwrap().len(),
+        6,
+        "{ps_all}"
+    );
+
+    let ps_bad = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "paymentSettings.updateRail",
+                &json!({ "railId": "wompi", "credentials": { "unknownKey": "x" } }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        ps_bad["error"]["data"]["errorCode"], "PAYMENT_CREDENTIAL_UNKNOWN_FIELD",
+        "{ps_bad}"
+    );
+
+    let ps_upd = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "paymentSettings.updateRail",
+                &json!({
+                    "railId": "wompi",
+                    "credentials": {
+                        "publicKey": "pub_test_123456",
+                        "privateKey": "prv_test_abcdef"
+                    }
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ps_upd["result"]["data"]["ok"], true, "{ps_upd}");
+    assert_eq!(ps_upd["result"]["data"]["rail"]["validation"]["ok"], true);
+    assert_eq!(
+        ps_upd["result"]["data"]["rail"]["credentials"][0]["value"],
+        "••••••••456"
+    );
+
+    // 3. authority: enable operations-center + companion -> create/consume/status/revoke.
+    let _ = send(
+        &app,
+        admin_cmd(
+            "modules.setActive",
+            json!({ "moduleId": "operations-center", "enabled": true }),
+            4,
+        ),
+    )
+    .await;
+    let _ = send(
+        &app,
+        admin_cmd(
+            "modules.setActive",
+            json!({ "moduleId": "companion", "enabled": true }),
+            5,
+        ),
+    )
+    .await;
+
+    let created_code = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.createPairingCode",
+                &json!({ "siteId": "s", "deviceName": "Caja 1", "expiresInMinutes": 15 }),
+            ),
+        ),
+    )
+    .await;
+    let code = created_code["result"]["data"]["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(code.len(), 9, "{created_code}");
+
+    let claimed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.consumePairingCode",
+                &json!({ "code": code, "deviceId": "dev-hub-client-01" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(claimed["result"]["data"]["siteId"], "s", "{claimed}");
+
+    let status = send(
+        &app,
+        signed(&admin_token, get_query("authority.status", None)),
+    )
+    .await;
+    assert!(
+        status["result"]["data"]["summary"]["hubClients"]
+            .as_i64()
+            .unwrap()
+            >= 1,
+        "{status}"
+    );
+
+    let revoked = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.revokeDevice",
+                &json!({ "deviceId": "dev-hub-client-01" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(revoked["result"]["data"]["success"], true, "{revoked}");
+
+    // Revoking an unbound legacy hub_client bumps registeredByUser's sessionVersion -> re-login.
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let paired_admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 4. companion.snapshot: admin OK, cashier forbidden, paired terminal on multi-site blocked.
+    let comp = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        comp["result"]["data"]["businessDate"], "2026-06-15",
+        "{comp}"
+    );
+    assert_eq!(comp["result"]["data"]["stats"]["revenue"], 15000.0);
+    assert_eq!(comp["result"]["data"]["stats"]["orders"], 1);
+
+    let comp_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(comp_cashier["error"]["data"]["code"], "FORBIDDEN");
+
+    let mut paired_req = get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" })));
+    paired_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let comp_paired = send(&app, signed(&paired_admin_token, paired_req)).await;
+    assert_eq!(
+        comp_paired["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{comp_paired}"
+    );
+
+    // 5. customers privacy & delete: export -> preview -> delete linked conflict -> delete unlinked OK.
+    let exp = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "customers.exportPersonalData",
+                &json!({ "id": "cust-linked" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(exp["result"]["data"]["schemaVersion"], 5, "{exp}");
+    assert_eq!(
+        exp["result"]["data"]["records"]["sales"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let prev = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "customers.previewPersonalDataDisposition",
+                Some(&json!({ "id": "cust-linked" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(prev["result"]["data"]["disposition"], "anonymize", "{prev}");
+
+    let del_linked = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("customers.delete", &json!({ "id": "cust-linked" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        del_linked["error"]["data"]["code"], "CONFLICT",
+        "{del_linked}"
+    );
+
+    let del_unlinked = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("customers.delete", &json!({ "id": "cust-unlinked" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        del_unlinked["result"]["data"]["success"], true,
+        "{del_unlinked}"
+    );
+
+    // Verify full audit chain integrity.
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

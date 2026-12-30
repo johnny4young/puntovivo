@@ -1,6 +1,12 @@
 //! Customer procedures: `customers.list`, `customers.search`, `customers.getById`,
-//! `customers.create`, and `customers.update`.
+//! `customers.create`, `customers.update`, `customers.exportPersonalData`,
+//! `customers.previewPersonalDataDisposition`, `customers.disposePersonalData`,
+//! and `customers.delete`.
 
+use pv_db::customer_privacy::{
+    CustomerPrivacyError, delete_unlinked_customer_in_tx, dispose_customer_personal_data_in_tx,
+    export_customer_personal_data_in_tx, preview_customer_privacy_disposition,
+};
 use pv_db::customers::{
     CreateCustomerInput, CustomerMutationError, ListCustomersInput, UpdateCustomerInput,
     create_customer_tx, get_customer_by_id, list_customers, search_customers, update_customer_tx,
@@ -624,6 +630,358 @@ pub async fn update(
 
     match res {
         Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictCustomerIdInput {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisposeCustomerPersonalDataInput {
+    id: String,
+    version: i64,
+    confirmation: String,
+}
+
+fn map_privacy_error(err: CustomerPrivacyError) -> Option<TrpcError> {
+    match err {
+        CustomerPrivacyError::RequiresFastifyFallback => None,
+        CustomerPrivacyError::NotFound => {
+            Some(TrpcError::new(TrpcCode::NotFound, "Customer not found"))
+        }
+        CustomerPrivacyError::AlreadyAnonymized => Some(TrpcError::new(
+            TrpcCode::Conflict,
+            "Customer is already anonymized",
+        )),
+        CustomerPrivacyError::ConfirmationMismatch => Some(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Confirmation does not match the customer name",
+        )),
+        CustomerPrivacyError::ActiveDeliveriesBlock => Some(
+            TrpcError::new(
+                TrpcCode::Conflict,
+                "Customer has deliveries in progress; deliver or cancel them first",
+            )
+            .with_error_code("DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL"),
+        ),
+        CustomerPrivacyError::HasLinkedRecords => Some(TrpcError::new(
+            TrpcCode::Conflict,
+            "Customer has linked records and must use the privacy disposition flow",
+        )),
+        CustomerPrivacyError::StaleVersion { expected_version } => Some(
+            TrpcError::new(
+                TrpcCode::Conflict,
+                "The customer record was modified by another session. Reload and try again.",
+            )
+            .with_error_code("STALE_VERSION")
+            .with_details(json!({ "entity": "customer", "expectedVersion": expected_version })),
+        ),
+        CustomerPrivacyError::Db(e) => Some(TrpcError::from(e)),
+    }
+}
+
+pub async fn export_personal_data(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "customers.exportPersonalData", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
+        )));
+    }
+    let parsed: StrictCustomerIdInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid exportPersonalData input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+
+    let anchor = state.audit_anchor.clone();
+    let db = state.db.clone();
+    let id = parsed.id;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_immediate_tx(|tx| {
+            export_customer_personal_data_in_tx(tx, anchor.as_ref(), &tenant_id, &user.id, &id)
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(doc)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(doc))),
+        Ok(Err(err)) => match map_privacy_error(err) {
+            Some(e) => ProcedureOutcome::Handled(Err(e)),
+            None => ProcedureOutcome::FallbackToFastify,
+        },
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn preview_personal_data_disposition(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(
+        &state.db,
+        ctx,
+        "customers.previewPersonalDataDisposition",
+        None,
+    ) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
+        )));
+    }
+    let parsed: StrictCustomerIdInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid previewPersonalDataDisposition input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+
+    let db = state.db.clone();
+    let id = parsed.id;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_conn(|conn| preview_customer_privacy_disposition(conn, &tenant_id, &id))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(preview)) => match serde_json::to_value(preview) {
+            Ok(v) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v))),
+            Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                e.to_string(),
+            ))),
+        },
+        Ok(Err(err)) => match map_privacy_error(err) {
+            Some(e) => ProcedureOutcome::Handled(Err(e)),
+            None => ProcedureOutcome::FallbackToFastify,
+        },
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn dispose_personal_data(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "customers.disposePersonalData", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
+        )));
+    }
+    let parsed: DisposeCustomerPersonalDataInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid disposePersonalData input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID, version and confirmation are required",
+            )));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+    if parsed.version < 0 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "version must be non-negative",
+        )
+        .with_zod_field_error("version", "Number must be greater than or equal to 0")));
+    }
+    if parsed.confirmation.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Confirmation is required",
+        )
+        .with_zod_field_error("confirmation", "Confirmation is required")));
+    }
+
+    let anchor = state.audit_anchor.clone();
+    let db = state.db.clone();
+    let id = parsed.id;
+    let version = parsed.version;
+    let confirmation = parsed.confirmation;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_immediate_tx(|tx| {
+            dispose_customer_personal_data_in_tx(
+                tx,
+                anchor.as_ref(),
+                &tenant_id,
+                &user.id,
+                &id,
+                version,
+                &confirmation,
+            )
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(out)) => match serde_json::to_value(out) {
+            Ok(v) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v))),
+            Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                e.to_string(),
+            ))),
+        },
+        Ok(Err(err)) => match map_privacy_error(err) {
+            Some(e) => ProcedureOutcome::Handled(Err(e)),
+            None => ProcedureOutcome::FallbackToFastify,
+        },
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn delete_customer(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "customers.delete", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
+        )));
+    }
+    let parsed: RawGetCustomerInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid customer delete input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "ID is required",
+            )
+            .with_zod_field_error("id", "ID is required")));
+        }
+    };
+    if parsed.id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "ID is required",
+        )
+        .with_zod_field_error("id", "ID is required")));
+    }
+
+    let anchor = state.audit_anchor.clone();
+    let db = state.db.clone();
+    let id = parsed.id;
+    let res = tokio::task::spawn_blocking(move || {
+        db.with_immediate_tx(|tx| {
+            delete_unlinked_customer_in_tx(tx, anchor.as_ref(), &tenant_id, &user.id, &id)
+        })
+    })
+    .await;
+
+    match res {
+        Ok(Ok(out)) => match serde_json::to_value(out) {
+            Ok(v) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(v))),
+            Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                e.to_string(),
+            ))),
+        },
+        Ok(Err(err)) => match map_privacy_error(err) {
+            Some(e) => ProcedureOutcome::Handled(Err(e)),
+            None => ProcedureOutcome::FallbackToFastify,
+        },
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

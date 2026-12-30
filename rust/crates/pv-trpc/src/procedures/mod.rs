@@ -2,17 +2,20 @@
 
 pub mod audit_logs;
 pub mod auth;
+pub mod authority;
 pub mod bootstrap;
 pub mod cash_session_controls;
 pub mod cash_sessions;
 pub mod catalog;
 pub mod companies;
+pub mod companion;
 pub mod customer_catalogs;
 pub mod customer_ledger;
 pub mod customers;
 pub mod dashboard;
 pub mod data_retention;
 pub mod delivery_orders;
+pub mod employee_shifts;
 pub mod fiscal_numbering;
 pub mod geography;
 pub mod health;
@@ -25,6 +28,7 @@ pub mod manager_approvals;
 pub mod modules;
 pub mod observability;
 pub mod password_policy;
+pub mod payment_settings;
 pub mod product_serials;
 pub mod products;
 pub mod promotions;

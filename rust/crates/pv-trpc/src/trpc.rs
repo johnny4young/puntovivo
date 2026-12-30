@@ -193,6 +193,23 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("reservations.create", ProcedureKind::Mutation),
     ("reservations.update", ProcedureKind::Mutation),
     ("reservations.advance", ProcedureKind::Mutation),
+    ("employeeShifts.current", ProcedureKind::Query),
+    ("employeeShifts.clockIn", ProcedureKind::Mutation),
+    ("employeeShifts.clockOut", ProcedureKind::Mutation),
+    ("authority.status", ProcedureKind::Query),
+    ("authority.createPairingCode", ProcedureKind::Mutation),
+    ("authority.consumePairingCode", ProcedureKind::Mutation),
+    ("authority.revokeDevice", ProcedureKind::Mutation),
+    ("paymentSettings.getAll", ProcedureKind::Query),
+    ("paymentSettings.updateRail", ProcedureKind::Mutation),
+    ("companion.snapshot", ProcedureKind::Query),
+    ("customers.exportPersonalData", ProcedureKind::Mutation),
+    (
+        "customers.previewPersonalDataDisposition",
+        ProcedureKind::Query,
+    ),
+    ("customers.disposePersonalData", ProcedureKind::Mutation),
+    ("customers.delete", ProcedureKind::Mutation),
     ("logos.list", ProcedureKind::Query),
     ("logos.create", ProcedureKind::Mutation),
     ("logos.update", ProcedureKind::Mutation),
@@ -970,6 +987,34 @@ async fn dispatch_rust_procedure(
         "reservations.create" => procedures::reservations::create(state, ctx, input).await,
         "reservations.update" => procedures::reservations::update(state, ctx, input).await,
         "reservations.advance" => procedures::reservations::advance(state, ctx, input).await,
+        "employeeShifts.current" => procedures::employee_shifts::current(state, ctx).await,
+        "employeeShifts.clockIn" => procedures::employee_shifts::clock_in(state, ctx, input).await,
+        "employeeShifts.clockOut" => {
+            procedures::employee_shifts::clock_out(state, ctx, input).await
+        }
+        "authority.status" => procedures::authority::status(state, ctx).await,
+        "authority.createPairingCode" => {
+            procedures::authority::create_pairing_code(state, ctx, input).await
+        }
+        "authority.consumePairingCode" => {
+            procedures::authority::consume_pairing_code(state, ctx, input).await
+        }
+        "authority.revokeDevice" => procedures::authority::revoke_device(state, ctx, input).await,
+        "paymentSettings.getAll" => procedures::payment_settings::get_all(state, ctx).await,
+        "paymentSettings.updateRail" => {
+            procedures::payment_settings::update_rail(state, ctx, input).await
+        }
+        "companion.snapshot" => procedures::companion::snapshot(state, ctx, input).await,
+        "customers.exportPersonalData" => {
+            procedures::customers::export_personal_data(state, ctx, input).await
+        }
+        "customers.previewPersonalDataDisposition" => {
+            procedures::customers::preview_personal_data_disposition(state, ctx, input).await
+        }
+        "customers.disposePersonalData" => {
+            procedures::customers::dispose_personal_data(state, ctx, input).await
+        }
+        "customers.delete" => procedures::customers::delete_customer(state, ctx, input).await,
         "logos.list" => procedures::logos::list(state, ctx, input).await,
         "logos.create" => procedures::logos::create(state, ctx, input).await,
         "logos.update" => procedures::logos::update(state, ctx, input).await,
