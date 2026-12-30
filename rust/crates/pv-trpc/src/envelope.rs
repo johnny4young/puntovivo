@@ -328,11 +328,17 @@ pub fn finish_critical_command_err(
         let _ = fail_idempotency_key(conn, &lookup, &cmd.reservation_id, &cmd.request_hash);
         let code = err.error_code.as_deref().unwrap_or(err.code.as_str());
         let recoverable = code == COMMAND_DATABASE_BUSY;
+        // Serde quotes the rejected value, which can be a password or a wage.
+        let message = if err.code == TrpcCode::BadRequest && err.error_code.is_none() {
+            "Invalid command input"
+        } else {
+            err.message.as_str()
+        };
         let _ = record_operation_error(
             conn,
             &cmd.operation_event_id,
             code,
-            &err.message,
+            message,
             recoverable,
         );
         let _ = mark_operation_completed(conn, &cmd.operation_event_id, "failed");

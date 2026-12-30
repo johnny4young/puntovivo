@@ -6,30 +6,50 @@ use std::sync::{Mutex, OnceLock};
 
 use pv_db::auth::{
     RefreshRotationResult, bind_device_session, check_login_ip, check_login_username,
-    create_refresh_family, find_active_device, find_tenant_by_id, find_user_by_email,
-    find_user_by_id, has_active_resumed_drafts, list_switchable_cashiers,
-    logout_user_without_drafts, project_tenant_settings_for_client, prune_expired_refresh_families,
-    register_login_failure, register_login_success, resolve_password_change_state,
-    rotate_refresh_family, update_user_password_hash,
+    check_staff_pin, create_refresh_family, find_active_device, find_tenant_by_id,
+    find_user_by_email, find_user_by_id, list_switchable_cashiers,
+    project_tenant_settings_for_client, prune_expired_refresh_families, register_login_failure,
+    register_login_success, register_staff_pin_failure, register_staff_pin_success,
+    resolve_password_change_state, rotate_refresh_family, update_user_password_hash,
 };
-use pv_db::{Connection, now_epoch_ms, now_iso_utc};
+use pv_db::auth_recovery::{
+    ChangePasswordError, RegisterDeviceError, RegisterDeviceParams, SwitchStaffError,
+    change_password_tx, find_switch_staff_target, logout_user_tx, register_device_tx,
+    switch_staff_tx,
+};
+use pv_db::authority::{
+    ReadClaimablePairingCodeOutcome, assert_active_authority_site, read_claimable_pairing_code,
+};
+use pv_db::health::current_schema_version;
+use pv_db::idempotency::TxIdempotencyGuard;
+use pv_db::password_policy::resolve_password_policy;
+use pv_db::users::{PASSWORD_MAX_LENGTH, assert_password_meets_policy};
+use pv_db::{Connection, DbError, epoch_ms_to_iso_utc, js_string_len, now_epoch_ms, now_iso_utc};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::context::{RequestContext, require_protected, require_tenant, verify_token_against_db};
+use crate::envelope::{
+    CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
+    finish_critical_command_err_async, finish_critical_command_ok,
+};
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::authority::map_err as map_authority_err;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 use crate::security::{
     ACCESS_TOKEN_TTL_SECS, AuthTokenPayload, REFRESH_TOKEN_TTL_SECS, SessionCsrfIdentity,
-    argon2_slot, create_session_csrf_token, dummy_password_hash_blocking, format_clear_csrf_cookie,
-    format_clear_refresh_cookie, format_csrf_set_cookie, format_refresh_set_cookie,
-    hash_password_blocking, needs_rehash, sign_jwt, verify_password_blocking,
+    argon2_slot, create_session_csrf_token, dummy_password_hash_blocking,
+    dummy_staff_pin_hash_blocking, format_clear_csrf_cookie, format_clear_refresh_cookie,
+    format_csrf_set_cookie, format_refresh_set_cookie, hash_password_blocking, is_valid_staff_pin,
+    needs_rehash, sign_jwt, staff_pin_credential, verify_password_blocking,
 };
 
 const REFRESH_RATE_LIMIT_MAX: u32 = 30;
 const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
-const REFRESH_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+const RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+pub(crate) const STAFF_PIN_SESSION_TTL_MS: i64 = 8 * 60 * 60 * 1000;
+const PASSWORD_MIN_LENGTH_FLOOR: usize = 4;
 
 /// Pure decision helper mirroring `isE2eBypassEnabled` in
 /// `trpc/middleware/procedureRateLimit.ts`.
@@ -60,7 +80,7 @@ fn is_e2e_rate_limit_bypass_from(
 }
 
 /// Mirrors `isE2eBypassEnabled` in `trpc/middleware/procedureRateLimit.ts`.
-fn is_e2e_rate_limit_bypass() -> bool {
+pub(crate) fn is_e2e_rate_limit_bypass() -> bool {
     let e2e = std::env::var("PUNTOVIVO_E2E").ok();
     let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV").ok();
     let node_env = std::env::var("NODE_ENV").ok();
@@ -75,31 +95,112 @@ fn is_e2e_rate_limit_bypass() -> bool {
     )
 }
 
+type RateBuckets = HashMap<String, (u32, i64)>;
+
+/// Counts one call, or returns the milliseconds to wait once `max` is reached. A full map drops
+/// the bucket closest to expiry, exhausted ones last. It never refuses a new key: a flood of
+/// invented addresses would lock every till out.
+fn hit_bucket(
+    map: &mut RateBuckets,
+    key: String,
+    max: u32,
+    window_ms: i64,
+    now_ms: i64,
+) -> Result<(), i64> {
+    map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
+    if map.len() >= RATE_LIMIT_MAX_BUCKETS
+        && !map.contains_key(&key)
+        && let Some(evicted) = map
+            .iter()
+            .min_by_key(|(_, (count, reset_at))| (*count >= max, *reset_at))
+            .map(|(k, _)| k.clone())
+    {
+        map.remove(&evicted);
+    }
+    let (count, reset_at) = map.entry(key).or_insert((0, now_ms + window_ms));
+    if *count >= max {
+        return Err(*reset_at - now_ms);
+    }
+    *count += 1;
+    Ok(())
+}
+
+/// Process-local procedure rate-limit bucket mirroring `rateLimitFor` in
+/// `trpc/middleware/procedureRateLimit.ts`, isolated per database fingerprint.
+pub(crate) fn check_procedure_rate_limit(
+    db_fingerprint: &str,
+    procedure: &str,
+    dimension_key: &str,
+    max: u32,
+    window_ms: i64,
+) -> Result<(), TrpcError> {
+    if is_e2e_rate_limit_bypass() {
+        return Ok(());
+    }
+    // One map per procedure, so a flood in one cannot displace the counters of another.
+    static BUCKETS: OnceLock<Mutex<HashMap<String, RateBuckets>>> = OnceLock::new();
+    let mut maps = BUCKETS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let map = maps
+        .entry(format!("{db_fingerprint}|{procedure}"))
+        .or_default();
+    hit_bucket(
+        map,
+        dimension_key.to_string(),
+        max,
+        window_ms,
+        now_epoch_ms(),
+    )
+    .map_err(|_| {
+        TrpcError::new(
+            TrpcCode::TooManyRequests,
+            "Too many requests. Please slow down and try again shortly.",
+        )
+        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+    })
+}
+
+pub(crate) fn map_password_policy_err(err: pv_db::users::UserAdminError) -> TrpcError {
+    match err {
+        pv_db::users::UserAdminError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        pv_db::users::UserAdminError::Db(e) => TrpcError::from(e),
+        other => TrpcError::new(TrpcCode::BadRequest, format!("{other:?}")),
+    }
+}
+
 fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
     if is_e2e_rate_limit_bypass() {
         return None;
     }
-    static BUCKETS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
+    static BUCKETS: OnceLock<Mutex<RateBuckets>> = OnceLock::new();
     let mut map = BUCKETS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
-    if map.len() >= REFRESH_RATE_LIMIT_MAX_BUCKETS && !map.contains_key(ip) {
-        map.clear();
-    }
-    let entry = map
-        .entry(ip.to_string())
-        .or_insert((0, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS));
-    if entry.1 <= now_ms {
-        *entry = (1, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS);
-        return None;
-    }
-    if entry.0 >= REFRESH_RATE_LIMIT_MAX {
-        return Some(((entry.1 - now_ms + 999) / 1000).max(1));
-    }
-    entry.0 += 1;
-    None
+    hit_bucket(
+        &mut map,
+        ip.to_string(),
+        REFRESH_RATE_LIMIT_MAX,
+        REFRESH_RATE_LIMIT_WINDOW_MS,
+        now_ms,
+    )
+    .err()
+    .map(|wait_ms| ((wait_ms + 999) / 1000).max(1))
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,7 +257,11 @@ fn build_refresh_claims(
     }
 }
 
-fn assert_login_allowed(conn: &Connection, ip: &str, email: &str) -> Result<(), TrpcError> {
+pub(crate) fn assert_login_allowed(
+    conn: &Connection,
+    ip: &str,
+    email: &str,
+) -> Result<(), TrpcError> {
     let now_ms = now_epoch_ms();
     let exceeded = match check_login_ip(conn, ip, now_ms)? {
         None => check_login_username(conn, email, now_ms)?,
@@ -632,41 +737,746 @@ pub async fn logout(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome 
     };
 
     let db = state.db.clone();
-    let has_upstream = state.proxy.is_some();
+    let anchor_key = state.audit_anchor.clone();
     let secure_cookies = ctx.secure_cookies;
 
-    let res = tokio::task::spawn_blocking(move || -> Result<Option<ProcedureOutput>, TrpcError> {
-        let has_drafts = db.with_conn(|conn| {
-            has_active_resumed_drafts(conn, &auth_user.tenant_id, &auth_user.id)
-        })?;
-        // Delegate to Fastify when active resumed drafts exist so Fastify parks
-        // them through its audit hash-chain anchor and sync outbox.
-        if has_drafts && has_upstream {
-            return Ok(None);
-        }
-
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            logout_user_without_drafts(conn, &auth_user.tenant_id, &auth_user.id, &now_iso_utc())
+            logout_user_tx(
+                conn,
+                anchor_key.as_ref(),
+                &auth_user.tenant_id,
+                &auth_user.id,
+            )
         })?;
 
         let cookies = vec![
             format_clear_refresh_cookie(secure_cookies),
             format_clear_csrf_cookie(secure_cookies),
         ];
-        Ok(Some(ProcedureOutput::with_cookies(
+        Ok(ProcedureOutput::with_cookies(
             json!({
                 "success": true,
                 "message": "Logged out successfully",
             }),
             cookies,
-        )))
+        ))
     })
     .await;
 
     match res {
-        Ok(Ok(Some(out))) => ProcedureOutcome::Handled(Ok(out)),
-        Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
-        Ok(Err(err)) => ProcedureOutcome::Handled(Err(err)),
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SwitchStaffInput {
+    target_user_id: String,
+    pin: String,
+}
+
+fn staff_pin_rate_limit_err(exc: pv_db::auth::RateLimitExceeded) -> TrpcError {
+    TrpcError::new(
+        TrpcCode::TooManyRequests,
+        format!(
+            "Too many credential attempts. Try again in {} seconds.",
+            exc.seconds_until_reset
+        ),
+    )
+    .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+    .with_details(json!({
+        "kind": exc.kind,
+        "max": exc.max,
+        "secondsUntilReset": exc.seconds_until_reset,
+    }))
+}
+
+pub async fn switch_staff(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (actor, tenant_id) = match require_tenant(&state.db, ctx, "auth.switchStaff", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(actor.role.as_str(), "admin" | "manager" | "cashier") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Insufficient permissions",
+        )));
+    }
+
+    let parsed: SwitchStaffInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid switchStaff input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "switchStaff input is required",
+            )));
+        }
+    };
+    if parsed.target_user_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Target user is required",
+        )
+        .with_zod_field_error("targetUserId", "Target user is required")));
+    }
+    if !is_valid_staff_pin(&parsed.pin) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Staff PIN must contain exactly 6 digits",
+        )
+        .with_zod_field_error("pin", "Staff PIN must contain exactly 6 digits")));
+    }
+
+    let db = state.db.clone();
+    let anchor_key = state.audit_anchor.clone();
+    let jwt_secret = state.config.jwt_secret.clone();
+    let requested_device_id = ctx.request_device_id.clone();
+    let secure_cookies = ctx.secure_cookies;
+
+    // Check PIN rate limit before queueing for an Argon2 slot.
+    let precheck = {
+        let db = db.clone();
+        let tenant_id = tenant_id.clone();
+        let actor_id = actor.id.clone();
+        let target_id = parsed.target_user_id.clone();
+        move || -> Result<&'static str, TrpcError> {
+            db.with_conn(|conn| -> Result<(), TrpcError> {
+                if let Some(exc) =
+                    check_staff_pin(conn, &tenant_id, &actor_id, &target_id, now_epoch_ms())?
+                {
+                    return Err(staff_pin_rate_limit_err(exc));
+                }
+                Ok(())
+            })?;
+            Ok(dummy_staff_pin_hash_blocking())
+        }
+    };
+    let dummy_pin_hash = match tokio::task::spawn_blocking(precheck).await {
+        Ok(Ok(h)) => h,
+        Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
+        Err(e) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                format!("task join: {e}"),
+            )));
+        }
+    };
+    let slot = argon2_slot().await;
+
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let exceeded = db.with_conn(|conn| {
+            check_staff_pin(
+                conn,
+                &tenant_id,
+                &actor.id,
+                &parsed.target_user_id,
+                now_epoch_ms(),
+            )
+        })?;
+        if let Some(exc) = exceeded {
+            drop(slot);
+            return Err(staff_pin_rate_limit_err(exc));
+        }
+        let target = db
+            .with_conn(|conn| find_switch_staff_target(conn, &tenant_id, &parsed.target_user_id))?;
+        let verify_hash = target
+            .as_ref()
+            .and_then(|t| t.staff_pin_hash.as_deref())
+            .unwrap_or(dummy_pin_hash);
+        let pin_matches =
+            verify_password_blocking(&slot, verify_hash, &staff_pin_credential(&parsed.pin));
+        drop(slot);
+
+        let Some(target) =
+            target.filter(|t| t.staff_pin_hash.is_some() && pin_matches && t.id != actor.id)
+        else {
+            db.with_immediate_tx(|tx| {
+                register_staff_pin_failure(
+                    tx,
+                    &tenant_id,
+                    &actor.id,
+                    &parsed.target_user_id,
+                    now_epoch_ms(),
+                )
+            })?;
+            return Err(
+                TrpcError::new(TrpcCode::Unauthorized, "Cashier or PIN is invalid")
+                    .with_error_code("AUTH_STAFF_PIN_INVALID"),
+            );
+        };
+        let expected_pin_hash = target.staff_pin_hash.as_deref().unwrap_or_default();
+
+        let Some(req_dev) = requested_device_id.filter(|s| !s.is_empty()) else {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "x-device-id header is required before switching staff",
+            )
+            .with_error_code("DEVICE_NOT_REGISTERED"));
+        };
+        let active_device_id =
+            db.with_conn(|conn| find_active_device(conn, &tenant_id, &req_dev))?;
+        let Some(device_id) = active_device_id else {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Device is missing, inactive, or belongs to another tenant",
+            )
+            .with_error_code("DEVICE_NOT_REGISTERED")
+            .with_details(json!({ "deviceId": req_dev })));
+        };
+
+        let _ = db.with_conn(|conn| prune_expired_refresh_families(conn, now_epoch_ms()));
+        let session_expires_at_ms = now_epoch_ms() + STAFF_PIN_SESSION_TTL_MS;
+
+        let handoff = db
+            .with_conn(|conn| {
+                switch_staff_tx(
+                    conn,
+                    anchor_key.as_ref(),
+                    &tenant_id,
+                    &actor.id,
+                    &actor.role,
+                    actor.session_version,
+                    &target.id,
+                    expected_pin_hash,
+                    &device_id,
+                    session_expires_at_ms,
+                )
+            })
+            .map_err(|err| match err {
+                SwitchStaffError::IdentityChanged(msg) => {
+                    TrpcError::new(TrpcCode::Unauthorized, msg)
+                        .with_error_code("AUTH_IDENTITY_CHANGED")
+                }
+                SwitchStaffError::Db(e) => TrpcError::from(e),
+            })?;
+
+        let _ = db.with_conn(|conn| register_staff_pin_success(conn, &tenant_id, &target.id));
+
+        let access_token = sign_jwt(
+            &jwt_secret,
+            &build_access_claims(
+                &handoff.target,
+                Some(handoff.family.family_id.clone()),
+                Some("staff_pin".to_string()),
+                Some(session_expires_at_ms),
+            ),
+        )
+        .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e))?;
+        let refresh_token = sign_jwt(
+            &jwt_secret,
+            &build_refresh_claims(
+                &handoff.target,
+                handoff.family.family_id.clone(),
+                handoff.family.jti.clone(),
+                Some("staff_pin".to_string()),
+                Some(session_expires_at_ms),
+            ),
+        )
+        .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e))?;
+        let csrf_token = create_session_csrf_token(
+            &jwt_secret,
+            &SessionCsrfIdentity {
+                family_id: &handoff.family.family_id,
+                tenant_id: &handoff.target.tenant_id,
+                user_id: &handoff.target.id,
+                session_version: handoff.target.session_version,
+            },
+        );
+        let cookies = vec![
+            format_refresh_set_cookie(&refresh_token, secure_cookies),
+            format_csrf_set_cookie(&csrf_token, secure_cookies),
+        ];
+
+        Ok(ProcedureOutput::with_cookies(
+            json!({
+                "token": access_token,
+                "user": {
+                    "id": handoff.target.id,
+                    "email": handoff.target.email,
+                    "name": handoff.target.name,
+                    "role": handoff.target.role,
+                    "tenantId": handoff.target.tenant_id,
+                },
+                "sessionExpiresAt": epoch_ms_to_iso_utc(session_expires_at_ms),
+            }),
+            cookies,
+        ))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChangePasswordInput {
+    current_password: String,
+    new_password: String,
+}
+
+pub async fn change_password(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "auth.changePassword", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let raw_val = raw_input.unwrap_or(Value::Null);
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "auth.changePassword",
+        &raw_val,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+        }
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    if let Err(err) = check_procedure_rate_limit(
+        state.db.db_path_fingerprint(),
+        "auth.changePassword",
+        &format!("user={}", user.id),
+        5,
+        15 * 60_000,
+    ) {
+        finish_critical_command_err_async(&state.db, &tenant_id, "auth.changePassword", cmd, &err)
+            .await;
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let parsed: ChangePasswordInput = match serde_json::from_value(raw_val) {
+        Ok(i) => i,
+        Err(err) => {
+            let e = TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid changePassword input: {err}"),
+            );
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "auth.changePassword",
+                cmd,
+                &e,
+            )
+            .await;
+            return ProcedureOutcome::Handled(Err(e));
+        }
+    };
+    if parsed.current_password.is_empty() {
+        let e = TrpcError::new(TrpcCode::BadRequest, "Current password is required")
+            .with_zod_field_error("currentPassword", "Current password is required");
+        finish_critical_command_err_async(&state.db, &tenant_id, "auth.changePassword", cmd, &e)
+            .await;
+        return ProcedureOutcome::Handled(Err(e));
+    }
+    let new_len = js_string_len(&parsed.new_password);
+    if new_len < PASSWORD_MIN_LENGTH_FLOOR {
+        let msg = format!("Password must be at least {PASSWORD_MIN_LENGTH_FLOOR} characters");
+        let e = TrpcError::new(TrpcCode::BadRequest, msg.clone())
+            .with_zod_field_error("newPassword", &msg);
+        finish_critical_command_err_async(&state.db, &tenant_id, "auth.changePassword", cmd, &e)
+            .await;
+        return ProcedureOutcome::Handled(Err(e));
+    }
+    if new_len > PASSWORD_MAX_LENGTH {
+        let msg = format!("Password must be at most {PASSWORD_MAX_LENGTH} characters");
+        let e = TrpcError::new(TrpcCode::BadRequest, msg.clone())
+            .with_zod_field_error("newPassword", &msg);
+        finish_critical_command_err_async(&state.db, &tenant_id, "auth.changePassword", cmd, &e)
+            .await;
+        return ProcedureOutcome::Handled(Err(e));
+    }
+
+    let db = state.db.clone();
+    let anchor_key = state.audit_anchor.clone();
+    let secure_cookies = ctx.secure_cookies;
+
+    let slot = argon2_slot().await;
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let result_val = json!({
+            "success": true,
+            "message": "Password changed successfully",
+        });
+
+        let work = (|| -> Result<ProcedureOutput, TrpcError> {
+            let (policy, db_user) = db.with_conn(|conn| -> Result<_, DbError> {
+                let policy = resolve_password_policy(conn, &tenant_id)?;
+                let u = find_user_by_id(conn, &user.id)?;
+                Ok((policy, u))
+            })?;
+            assert_password_meets_policy(&parsed.new_password, &policy)
+                .map_err(map_password_policy_err)?;
+            let Some(db_user) = db_user else {
+                return Err(TrpcError::new(TrpcCode::NotFound, "User not found")
+                    .with_error_code("AUTH_USER_NOT_FOUND"));
+            };
+            let valid =
+                verify_password_blocking(&slot, &db_user.password_hash, &parsed.current_password);
+            drop(slot);
+            if !valid {
+                return Err(TrpcError::new(
+                    TrpcCode::Unauthorized,
+                    "Current password is incorrect",
+                )
+                .with_error_code("AUTH_CURRENT_PASSWORD_INCORRECT"));
+            }
+            if parsed.new_password == parsed.current_password {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "New password must be different from your current password",
+                )
+                .with_error_code("AUTH_PASSWORD_REUSE"));
+            }
+
+            let new_hash = hash_password_blocking(&parsed.new_password)
+                .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e))?;
+
+            let guard = TxIdempotencyGuard {
+                device_id: &cmd.device_id,
+                identity: cmd.identity(),
+                idempotency_key: &cmd.envelope.idempotency_key,
+                operation_kind: "auth.changePassword",
+                reservation_id: &cmd.reservation_id,
+                request_hash: &cmd.request_hash,
+            };
+            db.with_conn(|conn| {
+                change_password_tx(
+                    conn,
+                    anchor_key.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    &db_user.password_hash,
+                    user.session_version,
+                    &new_hash,
+                    &guard,
+                    &result_val,
+                )
+            })
+            .map_err(|err| match err {
+                ChangePasswordError::IdentityChanged(msg) => {
+                    TrpcError::new(TrpcCode::Unauthorized, msg)
+                        .with_error_code("AUTH_IDENTITY_CHANGED")
+                }
+                ChangePasswordError::Db(e) => TrpcError::from(e),
+            })?;
+
+            finish_critical_command_ok(
+                &db,
+                &tenant_id,
+                "auth.changePassword",
+                &cmd,
+                &result_val,
+                &[],
+            );
+            let cookies = vec![
+                format_clear_refresh_cookie(secure_cookies),
+                format_clear_csrf_cookie(secure_cookies),
+            ];
+            Ok(ProcedureOutput::with_cookies(result_val.clone(), cookies))
+        })();
+
+        match work {
+            Ok(out) => Ok(out),
+            Err(err) => {
+                if let Some(committed) =
+                    finish_critical_command_err(&db, &tenant_id, "auth.changePassword", &cmd, &err)
+                {
+                    let cookies = vec![
+                        format_clear_refresh_cookie(secure_cookies),
+                        format_clear_csrf_cookie(secure_cookies),
+                    ];
+                    return Ok(ProcedureOutput::with_cookies(committed, cookies));
+                }
+                Err(err)
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterDeviceInput {
+    kind: String,
+    name: String,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    device_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    site_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    pairing_code: Option<String>,
+    #[serde(default)]
+    app_version: Option<String>,
+    #[serde(default)]
+    db_schema_version: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "crate::procedures::deserialize_non_null_option"
+    )]
+    metadata: Option<Map<String, Value>>,
+}
+
+pub async fn register_device(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "auth.registerDevice", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if let Err(err) = check_procedure_rate_limit(
+        state.db.db_path_fingerprint(),
+        "auth.registerDevice",
+        &format!("ip={}", ctx.client_ip),
+        10,
+        60 * 60_000,
+    ) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let parsed: RegisterDeviceInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid registerDevice input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "registerDevice input is required",
+            )));
+        }
+    };
+
+    if !matches!(parsed.kind.as_str(), "desktop" | "web" | "hub_client") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid device kind",
+        )
+        .with_zod_field_error("kind", "Invalid device kind")));
+    }
+    let name_len = js_string_len(&parsed.name);
+    if !(1..=120).contains(&name_len) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Device name must be between 1 and 120 characters",
+        )
+        .with_zod_field_error("name", "Device name must be between 1 and 120 characters")));
+    }
+    if let Some(ref did) = parsed.device_id
+        && !(8..=64).contains(&js_string_len(did))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "deviceId must be between 8 and 64 characters",
+        )
+        .with_zod_field_error("deviceId", "deviceId must be between 8 and 64 characters")));
+    }
+    if let Some(ref sid) = parsed.site_id
+        && sid.is_empty()
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "siteId cannot be empty",
+        )
+        .with_zod_field_error("siteId", "siteId cannot be empty")));
+    }
+    if let Some(ref code) = parsed.pairing_code
+        && !(4..=32).contains(&js_string_len(code))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "pairingCode must be between 4 and 32 characters",
+        )
+        .with_zod_field_error(
+            "pairingCode",
+            "pairingCode must be between 4 and 32 characters",
+        )));
+    }
+    if let Some(ref av) = parsed.app_version
+        && !(1..=80).contains(&js_string_len(av))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "appVersion must be between 1 and 80 characters",
+        )
+        .with_zod_field_error(
+            "appVersion",
+            "appVersion must be between 1 and 80 characters",
+        )));
+    }
+    if let Some(sv) = parsed.db_schema_version
+        && sv < 0
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "dbSchemaVersion must be non-negative",
+        )
+        .with_zod_field_error("dbSchemaVersion", "dbSchemaVersion must be non-negative")));
+    }
+
+    if ctx.paired_site_id.is_some()
+        && let Some(ref bound_dev) = ctx.bound_device_id
+        && parsed.device_id.as_deref() != Some(bound_dev.as_str())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "A session bound to a paired device cannot rebind to another device",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+    }
+
+    let db = state.db.clone();
+    let anchor_key = state.audit_anchor.clone();
+    let ctx_paired_site_id = ctx.paired_site_id.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let pairing_code_row = if let Some(ref raw_code) = parsed.pairing_code {
+            match db
+                .with_conn(|conn| read_claimable_pairing_code(conn, &tenant_id, raw_code))
+                .map_err(map_authority_err)?
+            {
+                ReadClaimablePairingCodeOutcome::Claimable(row) => Some(row),
+                ReadClaimablePairingCodeOutcome::Expired => {
+                    return Err(
+                        TrpcError::new(TrpcCode::Conflict, "Pairing code has expired")
+                            .with_error_code("AUTHORITY_PAIRING_CODE_EXPIRED"),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+        let code_site_id = pairing_code_row.as_ref().map(|p| p.site_id.as_str());
+
+        if let Some(ref req_site) = parsed.site_id {
+            let granted_site = code_site_id.or(ctx_paired_site_id.as_deref());
+            if granted_site.is_some_and(|g| g != req_site.as_str()) {
+                return Err(TrpcError::new(
+                    TrpcCode::Forbidden,
+                    "This terminal is paired to a different site and cannot register for another",
+                )
+                .with_error_code("DEVICE_PAIRED_SITE_MISMATCH"));
+            }
+            db.with_conn(|conn| assert_active_authority_site(conn, &tenant_id, req_site))
+                .map_err(map_authority_err)?;
+        }
+
+        let db_schema_version = match parsed.db_schema_version {
+            Some(v) => Some(v),
+            None => db.with_conn(|conn| Ok::<_, DbError>(current_schema_version(conn)))?,
+        };
+        let metadata_json = parsed.metadata.map(|m| Value::Object(m).to_string());
+
+        let registered = db
+            .with_conn(|conn| {
+                register_device_tx(
+                    conn,
+                    anchor_key.as_ref(),
+                    &RegisterDeviceParams {
+                        tenant_id: &tenant_id,
+                        user_id: &user.id,
+                        kind: &parsed.kind,
+                        name: &parsed.name,
+                        device_id: parsed.device_id.as_deref(),
+                        paired_site_id: if code_site_id.is_some() {
+                            None
+                        } else {
+                            parsed.site_id.as_deref()
+                        },
+                        refuse_new_site_binding: user.role != "admin" && code_site_id.is_none(),
+                        app_version: parsed.app_version.as_deref(),
+                        db_schema_version,
+                        metadata_json,
+                        pairing_claim: pairing_code_row
+                            .as_ref()
+                            .zip(parsed.pairing_code.as_deref()),
+                        family_id: user.family_id.as_deref(),
+                    },
+                )
+            })
+            .map_err(|err| match err {
+                RegisterDeviceError::PairedSiteMismatch(msg) => {
+                    TrpcError::new(TrpcCode::Forbidden, msg)
+                        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")
+                }
+                RegisterDeviceError::SiteAuthorizationRequired => TrpcError::new(
+                    TrpcCode::Forbidden,
+                    "Only an administrator or a valid pairing code may bind a hub client to a site",
+                )
+                .with_error_code("DEVICE_SITE_AUTHORIZATION_REQUIRED"),
+                RegisterDeviceError::IdentityChanged => TrpcError::new(
+                    TrpcCode::Unauthorized,
+                    "The active user for this device changed before registration completed",
+                )
+                .with_error_code("AUTH_IDENTITY_CHANGED"),
+                RegisterDeviceError::Authority(e) => map_authority_err(e),
+                RegisterDeviceError::Db(e) => TrpcError::from(e),
+            })?;
+
+        let val = serde_json::to_value(&registered)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -707,7 +1517,94 @@ pub async fn switchable_cashiers(state: &AppState, ctx: &RequestContext) -> Proc
 
 #[cfg(test)]
 mod tests {
-    use super::is_e2e_rate_limit_bypass_from;
+    use super::*;
+
+    #[test]
+    fn a_full_procedure_forgets_a_throttled_bucket_last() {
+        const FLOOD: usize = RATE_LIMIT_MAX_BUCKETS + 1;
+        const MINUTE: i64 = 60_000;
+        let hit = |db: &str, procedure: &str, key: &str, max, window_ms| {
+            check_procedure_rate_limit(db, procedure, key, max, window_ms).is_ok()
+        };
+
+        // Another procedure with a longer window fills up.
+        assert!(hit(
+            "flood-other",
+            "auth.changePassword",
+            "user=u",
+            1,
+            15 * MINUTE
+        ));
+        for i in 0..FLOOD {
+            hit(
+                "flood-other",
+                "auth.registerDevice",
+                &i.to_string(),
+                10,
+                60 * MINUTE,
+            );
+        }
+        assert!(!hit(
+            "flood-other",
+            "auth.changePassword",
+            "user=u",
+            1,
+            15 * MINUTE
+        ));
+
+        // Newcomers to the same procedure, all expiring after the throttled bucket.
+        for _ in 0..2 {
+            assert!(hit(
+                "flood-own",
+                "auth.registerDevice",
+                "ip=a",
+                2,
+                15 * MINUTE
+            ));
+        }
+        for i in 0..FLOOD {
+            assert!(hit(
+                "flood-own",
+                "auth.registerDevice",
+                &i.to_string(),
+                2,
+                60 * MINUTE
+            ));
+        }
+        assert!(!hit(
+            "flood-own",
+            "auth.registerDevice",
+            "ip=a",
+            2,
+            15 * MINUTE
+        ));
+
+        // With every bucket exhausted, a newcomer still gets in: the first to expire makes room.
+        assert!(hit("flood-full", "auth.registerDevice", "first", 1, MINUTE));
+        for i in 1..RATE_LIMIT_MAX_BUCKETS {
+            assert!(hit(
+                "flood-full",
+                "auth.registerDevice",
+                &i.to_string(),
+                1,
+                60 * MINUTE
+            ));
+        }
+        assert!(hit(
+            "flood-full",
+            "auth.registerDevice",
+            "newcomer",
+            1,
+            60 * MINUTE
+        ));
+        assert!(!hit(
+            "flood-full",
+            "auth.registerDevice",
+            "1",
+            1,
+            60 * MINUTE
+        ));
+    }
 
     #[test]
     fn e2e_rate_limit_bypass_never_triggers_in_production() {

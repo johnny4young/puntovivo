@@ -584,7 +584,14 @@ mod tests {
                     tenant_id TEXT NOT NULL,
                     status TEXT NOT NULL DEFAULT 'draft',
                     suspended_at TEXT,
-                    resumed_by TEXT
+                    suspended_by TEXT,
+                    suspended_label TEXT,
+                    resumed_by TEXT,
+                    resumed_device_id TEXT,
+                    table_id TEXT,
+                    sync_status TEXT DEFAULT 'pending',
+                    sync_version INTEGER DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT '2026-01-01T00:00:00.000Z'
                  );
                  CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL);
                  CREATE TABLE locations (id TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL);

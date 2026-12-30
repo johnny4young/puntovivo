@@ -15,6 +15,11 @@ if (process.env.NO_COLOR !== undefined) {
 
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= path.join(process.cwd(), '.playwright-browsers');
 process.env.PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS ??= '15000';
+// Clean-install specs run on Fastify when this is unset.
+if (!process.env.PUNTOVIVO_RS_BIN?.trim()) {
+  const binName = process.platform === 'win32' ? 'pv-trpc.exe' : 'pv-trpc';
+  process.env.PUNTOVIVO_RS_BIN = path.join('rust', 'target', 'debug', binName);
+}
 assertWebE2eEnvCanUsePlaintextFixture(process.cwd());
 delete process.env.PUNTOVIVO_DB_KEY;
 

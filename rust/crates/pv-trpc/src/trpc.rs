@@ -41,6 +41,15 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("auth.refresh", ProcedureKind::Mutation),
     ("auth.logout", ProcedureKind::Mutation),
     ("auth.switchableCashiers", ProcedureKind::Query),
+    ("auth.switchStaff", ProcedureKind::Mutation),
+    ("auth.changePassword", ProcedureKind::Mutation),
+    ("auth.registerDevice", ProcedureKind::Mutation),
+    ("auth.recoveryCodeStatus", ProcedureKind::Query),
+    ("auth.updateAccountRecoveryPolicy", ProcedureKind::Mutation),
+    ("auth.acknowledgeEmergencyRecovery", ProcedureKind::Mutation),
+    ("auth.generateRecoveryCode", ProcedureKind::Mutation),
+    ("auth.confirmRecoveryCodes", ProcedureKind::Mutation),
+    ("auth.recoverWithCode", ProcedureKind::Mutation),
     ("sites.list", ProcedureKind::Query),
     ("sites.create", ProcedureKind::Mutation),
     ("sites.update", ProcedureKind::Mutation),
@@ -100,6 +109,10 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("products.delete", ProcedureKind::Mutation),
     ("products.categoryCounts", ProcedureKind::Query),
     ("products.topSelling", ProcedureKind::Query),
+    ("products.getVariantMatrix", ProcedureKind::Query),
+    ("products.getBundleComponents", ProcedureKind::Query),
+    ("products.createVariantMatrix", ProcedureKind::Mutation),
+    ("products.setBundleComponents", ProcedureKind::Mutation),
     ("customers.list", ProcedureKind::Query),
     ("customers.getById", ProcedureKind::Query),
     ("customers.search", ProcedureKind::Query),
@@ -196,6 +209,37 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("employeeShifts.current", ProcedureKind::Query),
     ("employeeShifts.clockIn", ProcedureKind::Mutation),
     ("employeeShifts.clockOut", ProcedureKind::Mutation),
+    ("employeeShifts.breaks.current", ProcedureKind::Query),
+    ("employeeShifts.breaks.start", ProcedureKind::Mutation),
+    ("employeeShifts.breaks.end", ProcedureKind::Mutation),
+    ("employeeShifts.schedule.context", ProcedureKind::Query),
+    ("employeeShifts.schedule.list", ProcedureKind::Query),
+    ("employeeShifts.schedule.create", ProcedureKind::Mutation),
+    ("employeeShifts.schedule.update", ProcedureKind::Mutation),
+    ("employeeShifts.schedule.cancel", ProcedureKind::Mutation),
+    ("employeeShifts.attendance.list", ProcedureKind::Query),
+    ("employeeShifts.attendance.export", ProcedureKind::Query),
+    (
+        "employeeShifts.attendance.planActual.list",
+        ProcedureKind::Query,
+    ),
+    (
+        "employeeShifts.attendance.planActual.candidates",
+        ProcedureKind::Query,
+    ),
+    (
+        "employeeShifts.attendance.planActual.record",
+        ProcedureKind::Mutation,
+    ),
+    ("employeeShifts.attendance.costs", ProcedureKind::Query),
+    (
+        "employeeShifts.attendance.corrections.list",
+        ProcedureKind::Query,
+    ),
+    (
+        "employeeShifts.attendance.corrections.create",
+        ProcedureKind::Mutation,
+    ),
     ("authority.status", ProcedureKind::Query),
     ("authority.createPairingCode", ProcedureKind::Mutation),
     ("authority.consumePairingCode", ProcedureKind::Mutation),
@@ -238,6 +282,9 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("purchases.createFromOrder", ProcedureKind::Mutation),
     ("purchases.returnPurchase", ProcedureKind::Mutation),
     ("purchases.void", ProcedureKind::Mutation),
+    ("purchases.getDocument", ProcedureKind::Query),
+    ("purchases.setDocument", ProcedureKind::Mutation),
+    ("purchases.attachDocument", ProcedureKind::Mutation),
     ("orders.list", ProcedureKind::Query),
     ("orders.getById", ProcedureKind::Query),
     ("orders.create", ProcedureKind::Mutation),
@@ -421,6 +468,46 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("operations.dayCurve", ProcedureKind::Query),
     ("operations.morningRecap", ProcedureKind::Query),
     ("operations.alertsOverview", ProcedureKind::Query),
+    ("workforce.assignments", ProcedureKind::Query),
+    ("workforce.contracts.context", ProcedureKind::Query),
+    ("workforce.contracts.list", ProcedureKind::Query),
+    ("workforce.contracts.get", ProcedureKind::Query),
+    ("workforce.contracts.events", ProcedureKind::Query),
+    ("workforce.contracts.create", ProcedureKind::Mutation),
+    ("workforce.contracts.end", ProcedureKind::Mutation),
+    ("workforce.contracts.replace", ProcedureKind::Mutation),
+    ("workforce.contracts.void", ProcedureKind::Mutation),
+    ("workforce.timeOff.employees", ProcedureKind::Query),
+    ("workforce.timeOff.list", ProcedureKind::Query),
+    ("workforce.timeOff.get", ProcedureKind::Query),
+    ("workforce.timeOff.events", ProcedureKind::Query),
+    ("workforce.timeOff.create", ProcedureKind::Mutation),
+    ("workforce.timeOff.advance", ProcedureKind::Mutation),
+    ("workforce.availability.employees", ProcedureKind::Query),
+    ("workforce.availability.list", ProcedureKind::Query),
+    ("workforce.availability.get", ProcedureKind::Query),
+    ("workforce.availability.events", ProcedureKind::Query),
+    ("workforce.availability.create", ProcedureKind::Mutation),
+    ("workforce.availability.replace", ProcedureKind::Mutation),
+    ("workforce.availability.void", ProcedureKind::Mutation),
+    ("workforce.shiftSwaps.myShifts", ProcedureKind::Query),
+    ("workforce.shiftSwaps.candidates", ProcedureKind::Query),
+    ("workforce.shiftSwaps.mine", ProcedureKind::Query),
+    ("workforce.shiftSwaps.events", ProcedureKind::Query),
+    ("workforce.shiftSwaps.managerInbox", ProcedureKind::Query),
+    ("workforce.shiftSwaps.create", ProcedureKind::Mutation),
+    ("workforce.shiftSwaps.respond", ProcedureKind::Mutation),
+    ("workforce.shiftSwaps.decide", ProcedureKind::Mutation),
+    ("workforce.schedulePlans.employees", ProcedureKind::Query),
+    ("workforce.schedulePlans.list", ProcedureKind::Query),
+    ("workforce.schedulePlans.get", ProcedureKind::Query),
+    ("workforce.schedulePlans.create", ProcedureKind::Mutation),
+    (
+        "workforce.schedulePlans.regenerate",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.schedulePlans.discard", ProcedureKind::Mutation),
+    ("workforce.schedulePlans.publish", ProcedureKind::Mutation),
     ("operations.acknowledgeAlert", ProcedureKind::Mutation),
     ("operations.retryAlertDelivery", ProcedureKind::Mutation),
 ];
@@ -787,6 +874,27 @@ async fn dispatch_rust_procedure(
         "auth.refresh" => procedures::auth::refresh(state, ctx).await,
         "auth.logout" => procedures::auth::logout(state, ctx).await,
         "auth.switchableCashiers" => procedures::auth::switchable_cashiers(state, ctx).await,
+        "auth.switchStaff" => procedures::auth::switch_staff(state, ctx, input).await,
+        "auth.changePassword" => procedures::auth::change_password(state, ctx, input).await,
+        "auth.registerDevice" => procedures::auth::register_device(state, ctx, input).await,
+        "auth.recoveryCodeStatus" => {
+            procedures::auth_recovery::recovery_code_status(state, ctx).await
+        }
+        "auth.updateAccountRecoveryPolicy" => {
+            procedures::auth_recovery::update_account_recovery_policy(state, ctx, input).await
+        }
+        "auth.acknowledgeEmergencyRecovery" => {
+            procedures::auth_recovery::acknowledge_emergency_recovery(state, ctx, input).await
+        }
+        "auth.generateRecoveryCode" => {
+            procedures::auth_recovery::generate_recovery_code(state, ctx, input).await
+        }
+        "auth.confirmRecoveryCodes" => {
+            procedures::auth_recovery::confirm_recovery_codes(state, ctx).await
+        }
+        "auth.recoverWithCode" => {
+            procedures::auth_recovery::recover_with_code(state, ctx, input).await
+        }
         "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
         "sites.create" => procedures::sites::create(state, ctx, input).await,
         "sites.update" => procedures::sites::update(state, ctx, input).await,
@@ -873,6 +981,18 @@ async fn dispatch_rust_procedure(
             procedures::catalog::products_category_counts(state, ctx).await
         }
         "products.topSelling" => procedures::catalog::products_top_selling(state, ctx, input).await,
+        "products.getVariantMatrix" => {
+            procedures::products::get_variant_matrix_handler(state, ctx, input).await
+        }
+        "products.getBundleComponents" => {
+            procedures::products::get_bundle_components_handler(state, ctx, input).await
+        }
+        "products.createVariantMatrix" => {
+            procedures::products::create_variant_matrix_handler(state, ctx, input).await
+        }
+        "products.setBundleComponents" => {
+            procedures::products::set_bundle_components_handler(state, ctx, input).await
+        }
         "customers.list" => procedures::customers::list(state, ctx, input).await,
         "customers.getById" => procedures::customers::get_by_id(state, ctx, input).await,
         "customers.search" => procedures::customers::search(state, ctx, input).await,
@@ -1023,6 +1143,54 @@ async fn dispatch_rust_procedure(
         "employeeShifts.clockOut" => {
             procedures::employee_shifts::clock_out(state, ctx, input).await
         }
+        "employeeShifts.breaks.current" => {
+            procedures::employee_shifts::breaks_current(state, ctx).await
+        }
+        "employeeShifts.breaks.start" => {
+            procedures::employee_shifts::breaks_start(state, ctx, input).await
+        }
+        "employeeShifts.breaks.end" => {
+            procedures::employee_shifts::breaks_end(state, ctx, input).await
+        }
+        "employeeShifts.schedule.context" => {
+            procedures::employee_schedules::context(state, ctx).await
+        }
+        "employeeShifts.schedule.list" => {
+            procedures::employee_schedules::list(state, ctx, input).await
+        }
+        "employeeShifts.schedule.create" => {
+            procedures::employee_schedules::create(state, ctx, input).await
+        }
+        "employeeShifts.schedule.update" => {
+            procedures::employee_schedules::update(state, ctx, input).await
+        }
+        "employeeShifts.schedule.cancel" => {
+            procedures::employee_schedules::cancel(state, ctx, input).await
+        }
+        "employeeShifts.attendance.list" => {
+            procedures::employee_attendance::list(state, ctx, input).await
+        }
+        "employeeShifts.attendance.export" => {
+            procedures::employee_attendance::export(state, ctx, input).await
+        }
+        "employeeShifts.attendance.planActual.list" => {
+            procedures::employee_attendance::plan_actual_list(state, ctx, input).await
+        }
+        "employeeShifts.attendance.planActual.candidates" => {
+            procedures::employee_attendance::plan_actual_candidates(state, ctx, input).await
+        }
+        "employeeShifts.attendance.planActual.record" => {
+            procedures::employee_attendance::plan_actual_record(state, ctx, input).await
+        }
+        "employeeShifts.attendance.costs" => {
+            procedures::employee_attendance::costs(state, ctx, input).await
+        }
+        "employeeShifts.attendance.corrections.list" => {
+            procedures::employee_attendance::corrections_list(state, ctx, input).await
+        }
+        "employeeShifts.attendance.corrections.create" => {
+            procedures::employee_attendance::corrections_create(state, ctx, input).await
+        }
         "authority.status" => procedures::authority::status(state, ctx).await,
         "authority.createPairingCode" => {
             procedures::authority::create_pairing_code(state, ctx, input).await
@@ -1134,6 +1302,15 @@ async fn dispatch_rust_procedure(
             procedures::purchasing::purchases_return_purchase(state, ctx, input).await
         }
         "purchases.void" => procedures::purchasing::purchases_void(state, ctx, input).await,
+        "purchases.getDocument" => {
+            procedures::purchasing::purchases_get_document(state, ctx, input).await
+        }
+        "purchases.setDocument" => {
+            procedures::purchasing::purchases_set_document(state, ctx, input).await
+        }
+        "purchases.attachDocument" => {
+            procedures::purchasing::purchases_attach_document(state, ctx, input).await
+        }
         "orders.list" => procedures::purchasing::orders_list(state, ctx, input).await,
         "orders.getById" => procedures::purchasing::orders_get_by_id(state, ctx, input).await,
         "orders.create" => procedures::purchasing::orders_create(state, ctx, input).await,
@@ -1337,6 +1514,107 @@ async fn dispatch_rust_procedure(
             procedures::manager_approvals::decide_with_pin(state, ctx, input).await
         }
         "managerApprovals.cancel" => procedures::manager_approvals::cancel(state, ctx, input).await,
+        "workforce.assignments" => {
+            procedures::workforce_contracts::assignments(state, ctx, input).await
+        }
+        "workforce.contracts.context" => procedures::workforce_contracts::context(state, ctx).await,
+        "workforce.contracts.list" => {
+            procedures::workforce_contracts::list(state, ctx, input).await
+        }
+        "workforce.contracts.get" => procedures::workforce_contracts::get(state, ctx, input).await,
+        "workforce.contracts.events" => {
+            procedures::workforce_contracts::events(state, ctx, input).await
+        }
+        "workforce.contracts.create" => {
+            procedures::workforce_contracts::create(state, ctx, input).await
+        }
+        "workforce.contracts.end" => procedures::workforce_contracts::end(state, ctx, input).await,
+        "workforce.contracts.replace" => {
+            procedures::workforce_contracts::replace(state, ctx, input).await
+        }
+        "workforce.contracts.void" => {
+            procedures::workforce_contracts::void_contract(state, ctx, input).await
+        }
+        "workforce.timeOff.employees" => {
+            procedures::workforce_time_off::employees(state, ctx, input).await
+        }
+        "workforce.timeOff.list" => procedures::workforce_time_off::list(state, ctx, input).await,
+        "workforce.timeOff.get" => procedures::workforce_time_off::get(state, ctx, input).await,
+        "workforce.timeOff.events" => {
+            procedures::workforce_time_off::events(state, ctx, input).await
+        }
+        "workforce.timeOff.create" => {
+            procedures::workforce_time_off::create(state, ctx, input).await
+        }
+        "workforce.timeOff.advance" => {
+            procedures::workforce_time_off::advance(state, ctx, input).await
+        }
+        "workforce.availability.employees" => {
+            procedures::workforce_availability::employees(state, ctx, input).await
+        }
+        "workforce.availability.list" => {
+            procedures::workforce_availability::list(state, ctx, input).await
+        }
+        "workforce.availability.get" => {
+            procedures::workforce_availability::get(state, ctx, input).await
+        }
+        "workforce.availability.events" => {
+            procedures::workforce_availability::events(state, ctx, input).await
+        }
+        "workforce.availability.create" => {
+            procedures::workforce_availability::create(state, ctx, input).await
+        }
+        "workforce.availability.replace" => {
+            procedures::workforce_availability::replace(state, ctx, input).await
+        }
+        "workforce.availability.void" => {
+            procedures::workforce_availability::void_availability(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.myShifts" => {
+            procedures::workforce_shift_swaps::my_shifts(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.candidates" => {
+            procedures::workforce_shift_swaps::candidates(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.mine" => {
+            procedures::workforce_shift_swaps::mine(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.events" => {
+            procedures::workforce_shift_swaps::events(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.managerInbox" => {
+            procedures::workforce_shift_swaps::manager_inbox(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.create" => {
+            procedures::workforce_shift_swaps::create(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.respond" => {
+            procedures::workforce_shift_swaps::respond(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.decide" => {
+            procedures::workforce_shift_swaps::decide(state, ctx, input).await
+        }
+        "workforce.schedulePlans.employees" => {
+            procedures::workforce_schedule_plans::employees(state, ctx, input).await
+        }
+        "workforce.schedulePlans.list" => {
+            procedures::workforce_schedule_plans::list(state, ctx, input).await
+        }
+        "workforce.schedulePlans.get" => {
+            procedures::workforce_schedule_plans::get(state, ctx, input).await
+        }
+        "workforce.schedulePlans.create" => {
+            procedures::workforce_schedule_plans::create(state, ctx, input).await
+        }
+        "workforce.schedulePlans.regenerate" => {
+            procedures::workforce_schedule_plans::regenerate(state, ctx, input).await
+        }
+        "workforce.schedulePlans.discard" => {
+            procedures::workforce_schedule_plans::discard(state, ctx, input).await
+        }
+        "workforce.schedulePlans.publish" => {
+            procedures::workforce_schedule_plans::publish(state, ctx, input).await
+        }
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)

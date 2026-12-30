@@ -2,6 +2,7 @@
 
 pub mod audit_logs;
 pub mod auth;
+pub mod auth_recovery;
 pub mod authority;
 pub mod bootstrap;
 pub mod cash_session_controls;
@@ -15,6 +16,8 @@ pub mod customers;
 pub mod dashboard;
 pub mod data_retention;
 pub mod delivery_orders;
+pub mod employee_attendance;
+pub mod employee_schedules;
 pub mod employee_shifts;
 pub mod fiscal_numbering;
 pub mod geography;
@@ -58,6 +61,11 @@ pub mod transfer_destinations;
 pub mod transfers;
 pub mod users;
 pub mod whats_new;
+pub mod workforce_availability;
+pub mod workforce_contracts;
+pub mod workforce_schedule_plans;
+pub mod workforce_shift_swaps;
+pub mod workforce_time_off;
 
 use axum::http::HeaderValue;
 use serde::{Deserialize, Deserializer};

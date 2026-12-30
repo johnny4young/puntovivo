@@ -14,7 +14,7 @@ use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
-fn map_err(err: AuthorityError) -> TrpcError {
+pub(crate) fn map_err(err: AuthorityError) -> TrpcError {
     match err {
         AuthorityError::SiteNotFound { site_id } => TrpcError::new(
             TrpcCode::NotFound,

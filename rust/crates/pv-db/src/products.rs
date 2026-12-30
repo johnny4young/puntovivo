@@ -163,7 +163,7 @@ impl ProductBaseRow {
     }
 }
 
-const PRODUCT_SELECT_COLS: &str = "
+pub(crate) const PRODUCT_SELECT_COLS: &str = "
     products.id, products.tenant_id, products.name, products.sku, products.description,
     products.category_id, products.price, products.price2, products.price3, products.cost,
     products.margin_percent1, products.margin_percent2, products.margin_percent3,
@@ -201,7 +201,7 @@ const PRODUCT_SELECT_COLS: &str = "
     pharmacy_product_profiles.requires_cold_chain
 ";
 
-fn map_product_base_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProductBaseRow> {
+pub(crate) fn map_product_base_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProductBaseRow> {
     let variant_axes: Option<String> = r.get(34)?;
     let variant_values: Option<String> = r.get(35)?;
     let is_active_raw: Option<i64> = r.get(37)?;

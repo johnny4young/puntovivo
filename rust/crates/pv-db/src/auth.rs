@@ -1095,6 +1095,15 @@ pub fn resolve_record_site_for_paired_guard(
         "inventory_transformation_recipes" => {
             "SELECT site_id FROM inventory_transformation_recipes WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "scheduled_shifts" => {
+            "SELECT site_id FROM scheduled_shifts WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "employee_shifts" => {
+            "SELECT site_id FROM employee_shifts WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "employee_schedule_plans" => {
+            "SELECT site_id FROM employee_schedule_plans WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn

@@ -3,6 +3,11 @@
 //! `products.update`, and `products.delete`.
 
 use pv_db::ensure_tenant_site;
+use pv_db::js_string_len;
+use pv_db::product_variants::{
+    BundleComponentEntry, ProductVariantAxis, ProductVariantError, create_variant_matrix_tx,
+    get_bundle_components, get_variant_matrix, set_bundle_components_tx,
+};
 use pv_db::products::{
     BarcodeLookupError, ProductListInput, ProductSearchInput, get_product_by_id, list_products,
     lookup_product_by_barcode, search_products,
@@ -897,6 +902,441 @@ pub async fn delete(
 
     match res {
         Ok(inner) => inner,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+fn map_product_variant_err(err: ProductVariantError) -> TrpcError {
+    match err {
+        ProductVariantError::NotFound {
+            error_code,
+            message,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            e
+        }
+        ProductVariantError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        ProductVariantError::Conflict {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        ProductVariantError::Db(e) => TrpcError::from(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetVariantMatrixInput {
+    parent_product_id: String,
+}
+
+pub async fn get_variant_matrix_handler(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "products.getVariantMatrix", None)
+    {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let parsed: GetVariantMatrixInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid getVariantMatrix input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Parent product is required",
+            )
+            .with_zod_field_error("parentProductId", "Parent product is required")));
+        }
+    };
+    if parsed.parent_product_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Parent product is required",
+        )
+        .with_zod_field_error("parentProductId", "Parent product is required")));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let matrix = db
+            .with_conn(|conn| {
+                get_variant_matrix(
+                    conn,
+                    &tenant_id,
+                    Some(&user.role),
+                    &parsed.parent_product_id,
+                )
+            })
+            .map_err(map_product_variant_err)?;
+        let mut val = serde_json::to_value(matrix)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        if let Some(parent_obj) = val.get_mut("parent").and_then(Value::as_object_mut) {
+            parent_obj.remove("siteStock");
+        }
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateVariantMatrixInput {
+    parent_product_id: String,
+    axes: Vec<ProductVariantAxis>,
+}
+
+pub async fn create_variant_matrix_handler(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "products.createVariantMatrix", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if !matches!(user.role.as_str(), "admin" | "manager") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators and managers can perform this action",
+        )));
+    }
+    let parsed: CreateVariantMatrixInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid createVariantMatrix input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "createVariantMatrix input is required",
+            )));
+        }
+    };
+    if parsed.parent_product_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Parent product is required",
+        )
+        .with_zod_field_error("parentProductId", "Parent product is required")));
+    }
+    if parsed.axes.is_empty() || parsed.axes.len() > 3 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "axes must contain between 1 and 3 entries",
+        )
+        .with_zod_field_error("axes", "axes must contain between 1 and 3 entries")));
+    }
+
+    let mut seen_axes = std::collections::HashSet::new();
+    let mut combo_count: usize = 1;
+    let mut normalized_axes = Vec::with_capacity(parsed.axes.len());
+    for axis in parsed.axes {
+        let name = axis.name.trim().to_string();
+        let name_len = js_string_len(&name);
+        if !(1..=40).contains(&name_len) {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Axis name must be between 1 and 40 characters",
+            )
+            .with_zod_field_error("axes", "Axis name must be between 1 and 40 characters")));
+        }
+        if !seen_axes.insert(name.to_lowercase()) {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Variant axis names must be unique",
+            )
+            .with_zod_field_error("axes", "Variant axis names must be unique")));
+        }
+        if axis.values.is_empty() || axis.values.len() > 20 {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Each axis needs between 1 and 20 options",
+            )
+            .with_zod_field_error("axes", "Each axis needs between 1 and 20 options")));
+        }
+        let mut seen_vals = std::collections::HashSet::new();
+        let mut norm_vals = Vec::with_capacity(axis.values.len());
+        for raw_val in axis.values {
+            let v = raw_val.trim().to_string();
+            let v_len = js_string_len(&v);
+            if !(1..=40).contains(&v_len) {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Option value must be between 1 and 40 characters",
+                )));
+            }
+            if !seen_vals.insert(v.to_lowercase()) {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Variant option values must be unique within an axis",
+                )));
+            }
+            norm_vals.push(v);
+        }
+        combo_count = combo_count.saturating_mul(norm_vals.len());
+        normalized_axes.push(ProductVariantAxis {
+            name,
+            values: norm_vals,
+        });
+    }
+    if combo_count > 100 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "A variant matrix can contain at most 100 combinations",
+        )
+        .with_zod_field_error(
+            "axes",
+            "A variant matrix can contain at most 100 combinations",
+        )));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let created = db
+            .with_conn(|conn| {
+                create_variant_matrix_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    &parsed.parent_product_id,
+                    &normalized_axes,
+                )
+            })
+            .map_err(map_product_variant_err)?;
+        let val = serde_json::to_value(created)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetBundleComponentsInput {
+    product_id: String,
+}
+
+pub async fn get_bundle_components_handler(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "products.getBundleComponents", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    let parsed: GetBundleComponentsInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid getBundleComponents input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Product ID is required",
+            )
+            .with_zod_field_error("productId", "Product ID is required")));
+        }
+    };
+    if parsed.product_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Product ID is required",
+        )
+        .with_zod_field_error("productId", "Product ID is required")));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let components = db.with_conn(|conn| {
+            get_bundle_components(conn, &tenant_id, Some(&user.role), &parsed.product_id)
+        })?;
+        let val = serde_json::to_value(components)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BundleComponentInputItem {
+    component_product_id: String,
+    quantity: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetBundleComponentsInput {
+    product_id: String,
+    components: Vec<BundleComponentInputItem>,
+}
+
+pub async fn set_bundle_components_handler(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_tenant(&state.db, ctx, "products.setBundleComponents", None) {
+            Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+    if !matches!(user.role.as_str(), "admin" | "manager") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators and managers can perform this action",
+        )));
+    }
+    let parsed: SetBundleComponentsInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid setBundleComponents input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "setBundleComponents input is required",
+            )));
+        }
+    };
+    if parsed.product_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Product ID is required",
+        )
+        .with_zod_field_error("productId", "Product ID is required")));
+    }
+    if parsed.components.len() > 50 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "A bundle can contain at most 50 components",
+        )
+        .with_zod_field_error("components", "A bundle can contain at most 50 components")));
+    }
+    let mut entries = Vec::with_capacity(parsed.components.len());
+    for item in parsed.components {
+        if item.component_product_id.is_empty() {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Component product is required",
+            )));
+        }
+        if !item.quantity.is_finite() || (item.quantity * 1_000_000.0).round() <= 0.0 {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Component quantity must be greater than zero",
+            )));
+        }
+        entries.push(BundleComponentEntry {
+            component_product_id: item.component_product_id,
+            quantity: item.quantity,
+        });
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let components = db
+            .with_conn(|conn| {
+                set_bundle_components_tx(
+                    conn,
+                    anchor.as_ref(),
+                    &tenant_id,
+                    &user.id,
+                    Some(&user.role),
+                    &parsed.product_id,
+                    &entries,
+                )
+            })
+            .map_err(map_product_variant_err)?;
+        let val = serde_json::to_value(components)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
