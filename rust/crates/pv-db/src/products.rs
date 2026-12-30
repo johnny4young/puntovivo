@@ -4,14 +4,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 use serde::Serialize;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::dashboard::parse_supported_timezone;
-use crate::locale::resolve_tenant_locale;
+use crate::inventory_lots::{
+    days_until_lot_expiry, is_lot_expired_at, resolve_expiry_discount_tiers,
+};
+use crate::locale::resolve_tenant_business_clock;
 use crate::{DbError, now_iso_utc};
 
 const MAX_QUERY_TOKENS: usize = 8;
@@ -842,73 +844,10 @@ fn load_site_balances(
 }
 
 fn resolve_near_expiry_days(conn: &Connection, tenant_id: &str) -> i64 {
-    let raw: Option<String> = conn
-        .prepare_cached("SELECT settings FROM tenants WHERE id = ?1 LIMIT 1")
+    resolve_expiry_discount_tiers(conn, tenant_id)
         .ok()
-        .and_then(|mut s| {
-            s.query_row(params![tenant_id], |r| r.get(0))
-                .optional()
-                .ok()
-        })
-        .flatten();
-    let Some(raw) = raw else {
-        return 30;
-    };
-    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
-        return 30;
-    };
-    let Some(tiers) = obj
-        .get("discount")
-        .and_then(|d| d.get("expiryTiers"))
-        .and_then(Value::as_array)
-    else {
-        return 30;
-    };
-    tiers
-        .iter()
-        .filter_map(|t| t.get("maxDays").and_then(Value::as_i64))
-        .max()
-        .unwrap_or(0)
-}
-
-fn days_until_lot_expiry(
-    expires_at: Option<&str>,
-    now_utc: DateTime<Utc>,
-    business_date: NaiveDate,
-) -> Option<i64> {
-    let exp = expires_at?;
-    if exp.len() == 10
-        && let Ok(date) = NaiveDate::parse_from_str(exp, "%Y-%m-%d")
-    {
-        let diff = (date - business_date).num_days();
-        return if diff < 0 { None } else { Some(diff) };
-    }
-    let dt = DateTime::parse_from_rfc3339(exp).ok()?.with_timezone(&Utc);
-    let diff_ms = (dt - now_utc).num_milliseconds();
-    if diff_ms <= 0 {
-        return None;
-    }
-    Some((diff_ms + 86_399_999) / 86_400_000)
-}
-
-fn is_lot_expired(
-    expires_at: Option<&str>,
-    now_utc: DateTime<Utc>,
-    business_date: NaiveDate,
-) -> bool {
-    let Some(exp) = expires_at else {
-        return false;
-    };
-    if exp.len() == 10 {
-        return match NaiveDate::parse_from_str(exp, "%Y-%m-%d") {
-            Ok(date) => date < business_date,
-            Err(_) => true,
-        };
-    }
-    match DateTime::parse_from_rfc3339(exp) {
-        Ok(dt) => dt.with_timezone(&Utc) <= now_utc,
-        Err(_) => true,
-    }
+        .and_then(|tiers| tiers.iter().map(|tier| tier.max_days).max())
+        .unwrap_or(30)
 }
 
 fn resolve_next_lot_hints(
@@ -921,15 +860,10 @@ fn resolve_next_lot_hints(
     if product_ids.is_empty() {
         return Ok(hints);
     }
-    let now_utc = Utc::now();
     // A broken tenant time zone drops the hint, it never fails the search that carries it.
-    let Some(tz) = resolve_tenant_locale(conn, tenant_id)
-        .ok()
-        .and_then(|locale| parse_supported_timezone(&locale.timezone))
-    else {
+    let Ok(clock) = resolve_tenant_business_clock(conn, tenant_id, Utc::now()) else {
         return Ok(hints);
     };
-    let business_date = now_utc.with_timezone(&tz).date_naive();
     let near_expiry_days = resolve_near_expiry_days(conn, tenant_id);
     let ids_json = serde_json::to_string(product_ids).unwrap_or_else(|_| "[]".to_string());
 
@@ -948,7 +882,9 @@ fn resolve_next_lot_hints(
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    lots.retain(|(_, _, exp, _, _)| !is_lot_expired(exp.as_deref(), now_utc, business_date));
+    lots.retain(|(_, _, exp, _, _)| {
+        !is_lot_expired_at(exp.as_deref(), &clock.now_iso, Some(&clock.business_date))
+    });
     // FEFO ordering: dated lots first (earliest expiry), non-expiring last, tie-break by received_at then id.
     lots.sort_by(|a, b| match (&a.2, &b.2) {
         (Some(ea), Some(eb)) => ea.cmp(eb).then(a.3.cmp(&b.3)).then(a.4.cmp(&b.4)),
@@ -961,7 +897,11 @@ fn resolve_next_lot_hints(
         if hints.contains_key(&product_id) {
             continue;
         }
-        let days = days_until_lot_expiry(expires_at.as_deref(), now_utc, business_date);
+        let days = days_until_lot_expiry(
+            expires_at.as_deref(),
+            &clock.now_iso,
+            Some(&clock.business_date),
+        );
         let near_expiry = days.is_some_and(|d| d <= near_expiry_days);
         hints.insert(
             product_id,

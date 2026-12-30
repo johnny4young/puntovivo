@@ -1086,6 +1086,15 @@ pub fn resolve_record_site_for_paired_guard(
         "fiscal_numbering_resolutions" => {
             "SELECT site_id FROM fiscal_numbering_resolutions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "inventory_lots" => {
+            "SELECT site_id FROM inventory_lots WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "inventory_transformations" => {
+            "SELECT site_id FROM inventory_transformations WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "inventory_transformation_recipes" => {
+            "SELECT site_id FROM inventory_transformation_recipes WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn
@@ -1275,6 +1284,24 @@ pub fn project_tenant_settings_for_client(raw_settings: Option<&str>) -> Value {
     }
 
     Value::Object(projected)
+}
+
+/// Returns true when the tenant has at least one active site other than `paired_site_id`.
+pub fn has_other_active_site(
+    conn: &Connection,
+    tenant_id: &str,
+    paired_site_id: &str,
+) -> Result<bool, DbError> {
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT id FROM sites
+             WHERE tenant_id = ?1 AND is_active = 1 AND id != ?2
+             LIMIT 1",
+            params![tenant_id, paired_site_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 #[cfg(test)]

@@ -210,7 +210,11 @@ const RECORD_SITE_GUARDS: ReadonlyArray<
     'id',
     ['inventoryTransformations.getById', 'inventoryTransformations.void'],
   ],
-  [siteOf('inventoryTransformationRecipes'), 'id', ['inventoryTransformations.getRecipe']],
+  [
+    siteOf('inventoryTransformationRecipes'),
+    'id',
+    ['inventoryTransformations.getRecipe', 'inventoryTransformations.updateRecipe'],
+  ],
   [
     siteOf('inventoryLots'),
     'lotId',

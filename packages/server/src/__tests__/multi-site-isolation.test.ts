@@ -23,6 +23,7 @@ import {
   initialInventory,
   inventoryBalances,
   inventoryMovements,
+  inventoryTransformationRecipes,
   managerApprovalRequests,
   paymentOutbox,
   products,
@@ -1001,6 +1002,32 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
     await expect(paired.purchases.getById({ id: other!.id })).rejects.toMatchObject(refused);
     await expect(
       paired.purchases.returnPurchase({ id: other!.id, items: [], reason: 'Error' } as never)
+    ).rejects.toMatchObject(refused);
+
+    const recipeId = nanoid();
+    db.insert(inventoryTransformationRecipes)
+      .values({
+        id: recipeId,
+        tenantId,
+        siteId: siteBId,
+        name: 'Corte',
+        kind: 'cut',
+        createdBy: userId,
+      })
+      .run();
+    // Naming the own site must not let the terminal take over the recipe.
+    await expect(
+      paired.inventoryTransformations.updateRecipe({
+        id: recipeId,
+        version: 0,
+        siteId: siteAId,
+        name: 'Corte',
+        kind: 'cut',
+        inputs: [{ productId: 'product', baseQuantity: 1 }],
+        outputs: [
+          { productId: 'output', expectedBaseQuantity: 1, allocationWeight: 1, role: 'primary' },
+        ],
+      })
     ).rejects.toMatchObject(refused);
 
     const ownNumbering = db

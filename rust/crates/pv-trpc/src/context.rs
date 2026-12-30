@@ -8,9 +8,9 @@ use axum::http::{HeaderMap, Method};
 use pv_db::{Connection, DbPool, now_epoch_ms, now_iso_utc};
 
 use pv_db::auth::{
-    PasswordChangeState, SiteSelectionError, find_user_created_at, is_access_family_active,
-    is_live_refresh_family, is_refresh_family_revoked_by_device, resolve_password_change_state,
-    resolve_record_site_for_paired_guard, resolve_site_selection,
+    PasswordChangeState, SiteSelectionError, find_user_created_at, has_other_active_site,
+    is_access_family_active, is_live_refresh_family, is_refresh_family_revoked_by_device,
+    resolve_password_change_state, resolve_record_site_for_paired_guard, resolve_site_selection,
     verify_live_user_claims_with_created_at,
 };
 use serde_json::{Map, Value};
@@ -702,7 +702,18 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "orders.getById" | "orders.void" | "orders.submitDraft" => Some(("orders", "id")),
         "purchases.createFromOrder" => Some(("orders", "orderId")),
         "inventory.getMovement" => Some(("inventory_movements", "id")),
-        "promotions.activateExpirySuggestion" => Some(("price_suggestions", "suggestionId")),
+        "inventoryLots.adjustUntouchedUnitCost" | "inventoryLots.suggestDiscount" => {
+            Some(("inventory_lots", "lotId"))
+        }
+        "inventoryLots.dismissSuggestion" | "promotions.activateExpirySuggestion" => {
+            Some(("price_suggestions", "suggestionId"))
+        }
+        "inventoryTransformations.getRecipe" | "inventoryTransformations.updateRecipe" => {
+            Some(("inventory_transformation_recipes", "id"))
+        }
+        "inventoryTransformations.getById" | "inventoryTransformations.void" => {
+            Some(("inventory_transformations", "id"))
+        }
         "promotions.update" | "promotions.transition" => Some(("promotions", "id")),
         "sequentials.delete" => Some(("sequentials", "id")),
         "registerIncidents.resolve" => Some(("register_incidents", "id")),
@@ -722,10 +733,27 @@ fn is_optional_site_filter_path(path: &str) -> bool {
         "fiscalNumbering.list"
             | "fiscalNumbering.usage"
             | "inventory.listMovements"
+            | "inventoryLots.activeSuggestions"
+            | "inventoryLots.expiring"
+            | "inventoryTransformations.list"
+            | "inventoryTransformations.listRecipes"
             | "managerApprovals.queue"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"
             | "sequentials.list"
+    )
+}
+
+fn is_business_wide_procedure(path: &str) -> bool {
+    matches!(
+        path,
+        "companion.snapshot"
+            | "operations.morningRecap"
+            | "payments.listProposals"
+            | "payments.methodBreakdown"
+            | "payments.peekOutbox"
+            | "payments.reconciliation"
+            | "payments.reviewProposal"
     )
 }
 
@@ -744,6 +772,15 @@ pub fn confine_to_paired_site(
     };
     if STALE_SITE_HEADER_RECOVERY_PATHS.contains(&path) {
         return Ok(input);
+    }
+    if is_business_wide_procedure(path)
+        && db.with_conn(|conn| has_other_active_site(conn, tenant_id, paired_site))?
+    {
+        return Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "A site-paired terminal cannot access tenant-wide operations across other sites",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH"));
     }
 
     if let Some(Value::Object(ref map)) = input {
@@ -772,8 +809,9 @@ pub fn confine_to_paired_site(
 
         if let Some((table_kind, input_key)) = record_site_guard_for_path(path)
             && let Some(record_id) = map.get(input_key).and_then(Value::as_str)
+            && !record_id.trim().is_empty()
             && let Some(owner_site) = db.with_conn(|conn| {
-                resolve_record_site_for_paired_guard(conn, tenant_id, table_kind, record_id)
+                resolve_record_site_for_paired_guard(conn, tenant_id, table_kind, record_id.trim())
             })?
             && owner_site != paired_site
         {
@@ -784,7 +822,12 @@ pub fn confine_to_paired_site(
         if path == "providerPayables.createInvoice"
             && let Some(ids) = map.get("purchaseIds").and_then(Value::as_array)
         {
-            for pid in ids.iter().filter_map(Value::as_str) {
+            for pid in ids
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if let Some(owner_site) = db.with_conn(|conn| {
                     resolve_record_site_for_paired_guard(conn, tenant_id, "purchases", pid)
                 })? && owner_site != paired_site

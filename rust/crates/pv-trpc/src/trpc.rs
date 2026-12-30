@@ -193,6 +193,23 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("reservations.create", ProcedureKind::Mutation),
     ("reservations.update", ProcedureKind::Mutation),
     ("reservations.advance", ProcedureKind::Mutation),
+    ("employeeShifts.current", ProcedureKind::Query),
+    ("employeeShifts.clockIn", ProcedureKind::Mutation),
+    ("employeeShifts.clockOut", ProcedureKind::Mutation),
+    ("authority.status", ProcedureKind::Query),
+    ("authority.createPairingCode", ProcedureKind::Mutation),
+    ("authority.consumePairingCode", ProcedureKind::Mutation),
+    ("authority.revokeDevice", ProcedureKind::Mutation),
+    ("paymentSettings.getAll", ProcedureKind::Query),
+    ("paymentSettings.updateRail", ProcedureKind::Mutation),
+    ("companion.snapshot", ProcedureKind::Query),
+    ("customers.exportPersonalData", ProcedureKind::Mutation),
+    (
+        "customers.previewPersonalDataDisposition",
+        ProcedureKind::Query,
+    ),
+    ("customers.disposePersonalData", ProcedureKind::Mutation),
+    ("customers.delete", ProcedureKind::Mutation),
     ("logos.list", ProcedureKind::Query),
     ("logos.create", ProcedureKind::Mutation),
     ("logos.update", ProcedureKind::Mutation),
@@ -375,6 +392,37 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("managerApprovals.request", ProcedureKind::Mutation),
     ("managerApprovals.decideWithPin", ProcedureKind::Mutation),
     ("managerApprovals.cancel", ProcedureKind::Mutation),
+    ("inventoryLots.receive", ProcedureKind::Mutation),
+    (
+        "inventoryLots.adjustUntouchedUnitCost",
+        ProcedureKind::Mutation,
+    ),
+    ("inventoryLots.list", ProcedureKind::Query),
+    ("inventoryLots.expiring", ProcedureKind::Query),
+    ("inventoryLots.suggestDiscount", ProcedureKind::Mutation),
+    ("inventoryLots.dismissSuggestion", ProcedureKind::Mutation),
+    ("inventoryLots.activeSuggestions", ProcedureKind::Query),
+    ("inventoryTransformations.listRecipes", ProcedureKind::Query),
+    ("inventoryTransformations.getRecipe", ProcedureKind::Query),
+    (
+        "inventoryTransformations.createRecipe",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "inventoryTransformations.updateRecipe",
+        ProcedureKind::Mutation,
+    ),
+    ("inventoryTransformations.list", ProcedureKind::Query),
+    ("inventoryTransformations.getById", ProcedureKind::Query),
+    ("inventoryTransformations.execute", ProcedureKind::Mutation),
+    ("inventoryTransformations.void", ProcedureKind::Mutation),
+    ("operations.needsAttention", ProcedureKind::Query),
+    ("operations.today", ProcedureKind::Query),
+    ("operations.dayCurve", ProcedureKind::Query),
+    ("operations.morningRecap", ProcedureKind::Query),
+    ("operations.alertsOverview", ProcedureKind::Query),
+    ("operations.acknowledgeAlert", ProcedureKind::Mutation),
+    ("operations.retryAlertDelivery", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -970,6 +1018,84 @@ async fn dispatch_rust_procedure(
         "reservations.create" => procedures::reservations::create(state, ctx, input).await,
         "reservations.update" => procedures::reservations::update(state, ctx, input).await,
         "reservations.advance" => procedures::reservations::advance(state, ctx, input).await,
+        "employeeShifts.current" => procedures::employee_shifts::current(state, ctx).await,
+        "employeeShifts.clockIn" => procedures::employee_shifts::clock_in(state, ctx, input).await,
+        "employeeShifts.clockOut" => {
+            procedures::employee_shifts::clock_out(state, ctx, input).await
+        }
+        "authority.status" => procedures::authority::status(state, ctx).await,
+        "authority.createPairingCode" => {
+            procedures::authority::create_pairing_code(state, ctx, input).await
+        }
+        "authority.consumePairingCode" => {
+            procedures::authority::consume_pairing_code(state, ctx, input).await
+        }
+        "authority.revokeDevice" => procedures::authority::revoke_device(state, ctx, input).await,
+        "paymentSettings.getAll" => procedures::payment_settings::get_all(state, ctx).await,
+        "paymentSettings.updateRail" => {
+            procedures::payment_settings::update_rail(state, ctx, input).await
+        }
+        "companion.snapshot" => procedures::companion::snapshot(state, ctx, input).await,
+        "customers.exportPersonalData" => {
+            procedures::customers::export_personal_data(state, ctx, input).await
+        }
+        "customers.previewPersonalDataDisposition" => {
+            procedures::customers::preview_personal_data_disposition(state, ctx, input).await
+        }
+        "customers.disposePersonalData" => {
+            procedures::customers::dispose_personal_data(state, ctx, input).await
+        }
+        "customers.delete" => procedures::customers::delete_customer(state, ctx, input).await,
+        "inventoryLots.receive" => procedures::inventory_lots::receive(state, ctx, input).await,
+        "inventoryLots.adjustUntouchedUnitCost" => {
+            procedures::inventory_lots::adjust_untouched_unit_cost(state, ctx, input).await
+        }
+        "inventoryLots.list" => procedures::inventory_lots::list(state, ctx, input).await,
+        "inventoryLots.expiring" => procedures::inventory_lots::expiring(state, ctx, input).await,
+        "inventoryLots.suggestDiscount" => {
+            procedures::inventory_lots::suggest_discount(state, ctx, input).await
+        }
+        "inventoryLots.dismissSuggestion" => {
+            procedures::inventory_lots::dismiss(state, ctx, input).await
+        }
+        "inventoryLots.activeSuggestions" => {
+            procedures::inventory_lots::active_suggestions(state, ctx, input).await
+        }
+        "inventoryTransformations.listRecipes" => {
+            procedures::inventory_transformations::list_recipes(state, ctx, input).await
+        }
+        "inventoryTransformations.getRecipe" => {
+            procedures::inventory_transformations::get_recipe(state, ctx, input).await
+        }
+        "inventoryTransformations.createRecipe" => {
+            procedures::inventory_transformations::create_recipe(state, ctx, input).await
+        }
+        "inventoryTransformations.updateRecipe" => {
+            procedures::inventory_transformations::update_recipe(state, ctx, input).await
+        }
+        "inventoryTransformations.list" => {
+            procedures::inventory_transformations::list(state, ctx, input).await
+        }
+        "inventoryTransformations.getById" => {
+            procedures::inventory_transformations::get_by_id(state, ctx, input).await
+        }
+        "inventoryTransformations.execute" => {
+            procedures::inventory_transformations::execute(state, ctx, input).await
+        }
+        "inventoryTransformations.void" => {
+            procedures::inventory_transformations::void_transformation(state, ctx, input).await
+        }
+        "operations.needsAttention" => procedures::operations::needs_attention(state, ctx).await,
+        "operations.today" => procedures::operations::today(state, ctx).await,
+        "operations.dayCurve" => procedures::operations::day_curve(state, ctx, input).await,
+        "operations.morningRecap" => procedures::operations::morning_recap(state, ctx).await,
+        "operations.alertsOverview" => procedures::operations::alerts_overview(state, ctx).await,
+        "operations.acknowledgeAlert" => {
+            procedures::operations::acknowledge_alert(state, ctx, input).await
+        }
+        "operations.retryAlertDelivery" => {
+            procedures::operations::retry_alert_delivery(state, ctx, input).await
+        }
         "logos.list" => procedures::logos::list(state, ctx, input).await,
         "logos.create" => procedures::logos::create(state, ctx, input).await,
         "logos.update" => procedures::logos::update(state, ctx, input).await,

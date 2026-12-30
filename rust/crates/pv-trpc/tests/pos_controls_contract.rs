@@ -3144,3 +3144,1577 @@ async fn a_committed_sale_command_answers_from_its_stored_result() {
         assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
     }
 }
+
+#[tokio::test]
+async fn employee_shifts_authority_payment_settings_companion_and_customer_privacy_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+         VALUES ('s2', 't', 'co', 'Sucursal 2', 1);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, is_active, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'desktop', 'Admin Desk', 'm', 'm', 1, NULL, 1, '2026-01-01', '2026-01-01'),
+                ('dev-hub-client-01', 't', 'hub_client', 'Caja Remota 1', 'm', 'u', 1, NULL, 1, '2026-01-01', '2026-01-01'),
+                ('dev-paired-s1', 't', 'hub_client', 'Caja S1', 'm', 'm', 1, 's', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO customers (id, tenant_id, name, email, phone, is_active, version, privacy_status, created_at, updated_at)
+         VALUES ('cust-unlinked', 't', 'Ana Sin Vinculos', 'ana@example.com', '3001112233', 1, 1, 'active', '2026-01-01', '2026-01-01'),
+                ('cust-linked', 't', 'Carlos Con Venta', 'carlos@example.com', '3004445566', NULL, 1, 'active', '2026-01-01', '2026-01-01');
+         INSERT INTO sales (id, tenant_id, cash_session_id, customer_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, created_at, updated_at)
+         VALUES ('sale-c1', 't', 'cs', 'cust-linked', 'V-C1', 'completed', 'u',
+                 15000, 0, 0, 15000, 'COP', 'cash', 'paid', '2026-06-15T15:00:00.000Z', '2026-06-15T15:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price) VALUES ('p-old', 't', 'Arepa', 'ARE-1', 5000);
+         INSERT INTO sale_items (id, sale_id, product_id) VALUES ('si-old', 'sale-c1', 'p-old');
+         INSERT INTO sale_returns (id, tenant_id, sale_id, created_by) VALUES ('sr-old', 't', 'sale-c1', 'm');
+         INSERT INTO sale_return_items (id, tenant_id, sale_return_id, sale_item_id, product_id,
+                                        quantity, base_quantity, unit_price, unit_equivalence)
+         VALUES ('sri-old', 't', 'sr-old', 'si-old', 'p-old', 1, 1, 5000, 1);
+         INSERT INTO delivery_orders (id, tenant_id, site_id, customer_id, customer_name, address,
+                                      items_snapshot, accepted_at)
+         VALUES ('do-1', 't', 's', 'cust-linked', 'Carlos', 'Calle 1', '[{\"name\":\"Pizza\",\"qty\":2}]', '2026-06-15T10:00:00.000Z'),
+                ('do-2', 't', 's', 'cust-linked', 'Carlos', 'Calle 1', '{invalid', '2026-06-15T11:00:00.000Z'),
+                ('do-3', 't', 's', 'cust-linked', 'Carlos', 'Calle 1', NULL, '2026-06-15T12:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. employeeShifts: current -> clockIn -> already clocked in -> clockOut.
+    let admin_cmd = |path: &str, input: Value, idx: u8| {
+        let mut req = command(&admin_token, path, &input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    let cur0 = send(
+        &app,
+        signed(&admin_token, get_query("employeeShifts.current", None)),
+    )
+    .await;
+    assert_eq!(cur0["result"]["data"], Value::Null, "{cur0}");
+
+    let ci = send(
+        &app,
+        admin_cmd("employeeShifts.clockIn", json!({ "siteId": "s" }), 1),
+    )
+    .await;
+    assert_eq!(ci["result"]["data"]["siteId"], "s", "{ci}");
+    assert_eq!(ci["result"]["data"]["clockedOutAt"], Value::Null);
+    let shift_id = ci["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let cur1 = send(
+        &app,
+        signed(&admin_token, get_query("employeeShifts.current", None)),
+    )
+    .await;
+    assert_eq!(cur1["result"]["data"]["id"], shift_id, "{cur1}");
+    assert_eq!(cur1["result"]["data"]["activeCashSession"], Value::Null);
+
+    let ci_dup = send(
+        &app,
+        admin_cmd("employeeShifts.clockIn", json!({ "siteId": "s" }), 2),
+    )
+    .await;
+    assert_eq!(
+        ci_dup["error"]["data"]["errorCode"], "EMPLOYEE_SHIFT_ALREADY_CLOCKED_IN",
+        "{ci_dup}"
+    );
+
+    let co = send(&app, admin_cmd("employeeShifts.clockOut", json!({}), 3)).await;
+    assert_eq!(co["result"]["data"]["id"], shift_id, "{co}");
+    assert!(co["result"]["data"]["clockedOutAt"].is_string(), "{co}");
+
+    // 2. paymentSettings: admin-only, masking, unknown-field rejection.
+    let cashier_ps = send(
+        &app,
+        signed(&cashier_token, get_query("paymentSettings.getAll", None)),
+    )
+    .await;
+    assert_eq!(cashier_ps["error"]["data"]["code"], "FORBIDDEN");
+
+    let ps_all = send(
+        &app,
+        signed(&admin_token, get_query("paymentSettings.getAll", None)),
+    )
+    .await;
+    assert_eq!(
+        ps_all["result"]["data"]["rails"].as_array().unwrap().len(),
+        6,
+        "{ps_all}"
+    );
+
+    let ps_bad = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "paymentSettings.updateRail",
+                &json!({ "railId": "wompi", "credentials": { "unknownKey": "x" } }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        ps_bad["error"]["data"]["errorCode"], "PAYMENT_CREDENTIAL_UNKNOWN_FIELD",
+        "{ps_bad}"
+    );
+
+    let ps_upd = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "paymentSettings.updateRail",
+                &json!({
+                    "railId": "wompi",
+                    "credentials": {
+                        "publicKey": "pub_test_123456",
+                        "privateKey": "prv_test_abcdef"
+                    }
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ps_upd["result"]["data"]["ok"], true, "{ps_upd}");
+    assert_eq!(ps_upd["result"]["data"]["rail"]["validation"]["ok"], true);
+    assert_eq!(
+        ps_upd["result"]["data"]["rail"]["credentials"][0]["value"],
+        "••••••••456"
+    );
+
+    // 3. authority: enable operations-center + companion -> create/consume/status/revoke.
+    let _ = send(
+        &app,
+        admin_cmd(
+            "modules.setActive",
+            json!({ "moduleId": "operations-center", "enabled": true }),
+            4,
+        ),
+    )
+    .await;
+    let _ = send(
+        &app,
+        admin_cmd(
+            "modules.setActive",
+            json!({ "moduleId": "companion", "enabled": true }),
+            5,
+        ),
+    )
+    .await;
+
+    let created_code = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.createPairingCode",
+                &json!({ "siteId": "s", "deviceName": "Caja 1", "expiresInMinutes": 15 }),
+            ),
+        ),
+    )
+    .await;
+    let code = created_code["result"]["data"]["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(code.len(), 9, "{created_code}");
+
+    let claimed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.consumePairingCode",
+                &json!({ "code": code, "deviceId": "dev-hub-client-01" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(claimed["result"]["data"]["siteId"], "s", "{claimed}");
+
+    let status = send(
+        &app,
+        signed(&admin_token, get_query("authority.status", None)),
+    )
+    .await;
+    assert!(
+        status["result"]["data"]["summary"]["hubClients"]
+            .as_i64()
+            .unwrap()
+            >= 1,
+        "{status}"
+    );
+
+    let revoked = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.revokeDevice",
+                &json!({ "deviceId": "dev-hub-client-01" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(revoked["result"]["data"]["success"], true, "{revoked}");
+
+    // Revoking an unbound legacy hub_client bumps registeredByUser's sessionVersion -> re-login.
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let paired_admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 4. companion.snapshot: admin OK, cashier forbidden, paired terminal on multi-site blocked.
+    let comp = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        comp["result"]["data"]["businessDate"], "2026-06-15",
+        "{comp}"
+    );
+    assert_eq!(comp["result"]["data"]["stats"]["revenue"], 15000.0);
+    assert_eq!(comp["result"]["data"]["stats"]["orders"], 1);
+
+    let comp_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(comp_cashier["error"]["data"]["code"], "FORBIDDEN");
+
+    let comp_signed_year = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "+202-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        comp_signed_year["error"]["data"]["code"], "BAD_REQUEST",
+        "{comp_signed_year}"
+    );
+
+    let mut paired_req = get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" })));
+    paired_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let comp_paired = send(&app, signed(&paired_admin_token, paired_req)).await;
+    assert_eq!(
+        comp_paired["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{comp_paired}"
+    );
+
+    // 5. customers privacy & delete: export -> preview -> delete linked conflict -> delete unlinked OK.
+    let exp = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "customers.exportPersonalData",
+                &json!({ "id": "cust-linked" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(exp["result"]["data"]["schemaVersion"], 5, "{exp}");
+    assert_eq!(
+        exp["result"]["data"]["records"]["sales"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        exp["result"]["data"]["subject"]["isActive"],
+        Value::Null,
+        "{exp}"
+    );
+    let records = &exp["result"]["data"]["records"];
+    // Returns older than the snapshots keep them unknown.
+    assert_eq!(records["saleReturnItems"][0]["id"], "sri-old", "{exp}");
+    assert_eq!(
+        records["saleReturnItems"][0]["productNameSnapshot"],
+        Value::Null
+    );
+    // Delivery items are exported as stored, even when they cannot be parsed.
+    let items: Vec<&Value> = records["deliveryOrders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|order| &order["itemsSnapshot"])
+        .collect();
+    assert_eq!(
+        items,
+        [
+            &json!(r#"[{"name":"Pizza","qty":2}]"#),
+            &json!("{invalid"),
+            &Value::Null
+        ]
+    );
+
+    let prev = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "customers.previewPersonalDataDisposition",
+                Some(&json!({ "id": "cust-linked" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(prev["result"]["data"]["disposition"], "anonymize", "{prev}");
+
+    let del_linked = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("customers.delete", &json!({ "id": "cust-linked" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        del_linked["error"]["data"]["code"], "CONFLICT",
+        "{del_linked}"
+    );
+
+    let del_unlinked = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("customers.delete", &json!({ "id": "cust-unlinked" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        del_unlinked["result"]["data"]["success"], true,
+        "{del_unlinked}"
+    );
+
+    // Verify full audit chain integrity.
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn inventory_lots_and_transformations_contract() {
+    let shop = Shop::new(
+        "INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, initial_cost, tax_rate,
+            tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active,
+            version, sync_status, sync_version, created_at, updated_at
+         ) VALUES
+         ('p-lot-in', 't', 'Lomo Entero', 'LOMO-1', 40000, 20000, 20000, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+         ('p-lot-out', 't', 'Corte Medallon', 'MED-1', 55000, 0, 0, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+         ('p-byprod', 't', 'Recorte', 'REC-1', 12000, 0, 0, 0,
+          1, 0, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+         ('p-untouched', 't', 'Yogurt', 'YOG-1', 8000, 4000, 4000, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO devices (
+            id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+            identity_version, paired_site_id, is_active, created_at, updated_at
+         ) VALUES (
+            'dev-ops', 't', 'desktop', 'Ops PC', 'm', 'm', 1, NULL, 1,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-ops".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+    let admin_cmd = |path: &str, input: Value, idx: u8| {
+        let mut req = command(&admin_token, path, &input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-ops".parse().unwrap());
+        req
+    };
+
+    let exp5 = (chrono::Utc::now() + chrono::Duration::days(5))
+        .format("%Y-%m-%d")
+        .to_string();
+    let exp20 = (chrono::Utc::now() + chrono::Duration::days(20))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // 1. Receive lot + blend cost
+    let r1 = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-lot-in",
+                "lotNumber": "LOT-RAW-1",
+                "expiresAt": exp20,
+                "quantity": 10,
+                "unitCost": 20000
+            }),
+            1,
+        ),
+    )
+    .await;
+    let raw_lot_id = r1["result"]["data"]["lotId"].as_str().unwrap().to_string();
+    assert_eq!(r1["result"]["data"]["created"], true, "{r1}");
+
+    let r1b = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-lot-in",
+                "lotNumber": "LOT-RAW-1",
+                "expiresAt": exp20,
+                "quantity": 10,
+                "unitCost": 22000
+            }),
+            2,
+        ),
+    )
+    .await;
+    assert_eq!(r1b["result"]["data"]["created"], false, "{r1b}");
+    assert_eq!(r1b["result"]["data"]["unitCost"], 21000.0);
+
+    // 2. Receive untouched lot + adjustUntouchedUnitCost + suggestDiscount + activeSuggestions + dismiss
+    let ru = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-untouched",
+                "lotNumber": "LOT-YOG-1",
+                "expiresAt": exp5,
+                "quantity": 10,
+                "unitCost": 4000
+            }),
+            3,
+        ),
+    )
+    .await;
+    let yog_lot_id = ru["result"]["data"]["lotId"].as_str().unwrap().to_string();
+    let val_ver = ru["result"]["data"]["valuationVersion"].as_i64().unwrap();
+
+    let adj = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.adjustUntouchedUnitCost",
+            json!({
+                "lotId": yog_lot_id,
+                "newUnitCost": 4500,
+                "expectedVersion": val_ver,
+                "reason": "Corrected supplier invoice"
+            }),
+            4,
+        ),
+    )
+    .await;
+    assert_eq!(adj["result"]["data"]["unitCost"], 4500.0, "{adj}");
+    assert_eq!(adj["result"]["data"]["deltaCents"], 500000);
+
+    let list_lots = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryLots.list",
+                Some(&json!({ "siteId": "s", "productId": "p-untouched" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        list_lots["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let exp_lots = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("inventoryLots.expiring", Some(&json!({ "withinDays": 30 }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        exp_lots["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{exp_lots}"
+    );
+
+    let sug = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "inventoryLots.suggestDiscount",
+                &json!({ "lotId": yog_lot_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(sug["result"]["data"]["discountPct"], 30, "{sug}");
+    let sug_id = sug["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    // Cashiers can read activeSuggestions
+    let active_sugs = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("inventoryLots.activeSuggestions", None),
+        ),
+    )
+    .await;
+    assert_eq!(
+        active_sugs["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let dismissed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "inventoryLots.dismissSuggestion",
+                &json!({ "suggestionId": sug_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(dismissed["result"]["data"]["dismissed"], true);
+
+    // 3. inventoryTransformations: createRecipe -> updateRecipe -> listRecipes -> getRecipe -> execute -> list -> getById -> void
+    let rec = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.createRecipe",
+            json!({
+                "siteId": "s",
+                "name": "Desposte Lomo",
+                "kind": "cut",
+                "inputs": [{ "productId": "p-lot-in", "baseQuantity": 5 }],
+                "outputs": [
+                    { "productId": "p-lot-out", "expectedBaseQuantity": 4, "allocationWeight": 80, "role": "primary" },
+                    { "productId": "p-byprod", "expectedBaseQuantity": 0.5, "allocationWeight": 20, "role": "byproduct" }
+                ]
+            }),
+            5,
+        ),
+    )
+    .await;
+    let rec_id = rec["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(rec["result"]["data"]["version"], 0, "{rec}");
+
+    let rec_upd = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.updateRecipe",
+            json!({
+                "id": rec_id,
+                "version": 0,
+                "siteId": "s",
+                "name": "Desposte Lomo v2",
+                "kind": "cut",
+                "inputs": [{ "productId": "p-lot-in", "baseQuantity": 5 }],
+                "outputs": [
+                    { "productId": "p-lot-out", "expectedBaseQuantity": 4, "allocationWeight": 80, "role": "primary" },
+                    { "productId": "p-byprod", "expectedBaseQuantity": 0.5, "allocationWeight": 20, "role": "byproduct" }
+                ]
+            }),
+            6,
+        ),
+    )
+    .await;
+    assert_eq!(rec_upd["result"]["data"]["version"], 1, "{rec_upd}");
+    let rec_in_id = rec_upd["result"]["data"]["inputs"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rec_out0_id = rec_upd["result"]["data"]["outputs"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rec_out1_id = rec_upd["result"]["data"]["outputs"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let exec = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.execute",
+            json!({
+                "recipeId": rec_id,
+                "siteId": "s",
+                "inputs": [{
+                    "recipeInputId": rec_in_id,
+                    "baseQuantity": 5,
+                    "lotAllocations": [{ "lotId": raw_lot_id, "baseQuantity": 5 }]
+                }],
+                "outputs": [
+                    { "recipeOutputId": rec_out0_id, "baseQuantity": 4, "lot": { "lotNumber": "LOT-MED-1", "expiresAt": exp20 } },
+                    { "recipeOutputId": rec_out1_id, "baseQuantity": 0.5 }
+                ],
+                "waste": [{
+                    "recipeInputId": rec_in_id,
+                    "lotId": raw_lot_id,
+                    "baseQuantity": 0.5,
+                    "reason": "Trimming waste"
+                }]
+            }),
+            7,
+        ),
+    )
+    .await;
+    assert_eq!(exec["result"]["data"]["status"], "completed", "{exec}");
+    assert_eq!(exec["result"]["data"]["totalInputCost"], 105000.0);
+    let tx_id = exec["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let tx_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryTransformations.list",
+                Some(&json!({ "page": 1, "perPage": 20 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(tx_list["result"]["data"]["totalItems"], 1);
+
+    let voided = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.void",
+            json!({ "id": tx_id, "reason": "Operator mistyped output weight" }),
+            8,
+        ),
+    )
+    .await;
+    assert_eq!(voided["result"]["data"]["status"], "voided", "{voided}");
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn lot_expiry_rule_is_shared_by_search_radar_and_promotions() {
+    // A row written before the schema required an offset is read as UTC everywhere.
+    let legacy_expiry = (chrono::Utc::now() + chrono::Duration::days(5))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
+    let shop = Shop::new(&format!(
+        "UPDATE tenants SET settings = '{{\"discount\":{{\"expiryTiers\":[]}}}}' WHERE id = 't';
+         INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, initial_cost, tax_rate,
+            tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active,
+            version, sync_status, sync_version, created_at, updated_at
+         ) VALUES
+         ('p-legacy', 't', 'Kumis', 'KUM-1', 8000, 4000, 4000, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory_lots (
+            id, tenant_id, site_id, product_id, lot_number, expires_at, on_hand, unit_cost,
+            status, received_at, created_at, updated_at
+         ) VALUES
+         ('lot-legacy', 't', 's', 'p-legacy', 'LOT-KUM', '{legacy_expiry}', 4, 4000, 'active',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"
+    ));
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+
+    let found = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "products.search",
+                Some(&json!({ "q": "Kumis", "siteId": "s", "includeNextLot": true })),
+            ),
+        ),
+    )
+    .await;
+    let hint = &found["result"]["data"]["items"][0]["nextLot"];
+    assert_eq!(hint["lotNumber"], "LOT-KUM", "{found}");
+    assert_eq!(hint["daysToExpiry"], 5, "{found}");
+    // An empty tier list falls back to the default 30-day window.
+    assert_eq!(hint["nearExpiry"], true, "{found}");
+
+    let suggestion = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "inventoryLots.suggestDiscount",
+                &json!({ "lotId": "lot-legacy" }),
+            ),
+        ),
+    )
+    .await;
+    let suggestion_id = suggestion["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{suggestion}"));
+    let activated = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "promotions.activateExpirySuggestion",
+                &json!({ "suggestionId": suggestion_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        activated["result"]["data"]["status"], "active",
+        "{activated}"
+    );
+}
+
+#[tokio::test]
+async fn operations_center_and_alerts_contract() {
+    let shop = Shop::new(
+        "INSERT INTO webhook_subscriptions (
+            id, tenant_id, name, destination_url, event_types, enabled, created_at, updated_at
+         ) VALUES (
+            'sub-ops-1', 't', 'Ops Alert Hook', 'https://hooks.example.com/ops',
+            '[\"operational_alert.opened\",\"operational_alert.acknowledged\"]', 1,
+            '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'
+         );
+         INSERT INTO operational_alerts (
+            id, tenant_id, area, severity, status, sequence, count,
+            first_observed_at, last_observed_at, created_at, updated_at
+         ) VALUES (
+            'alert-1', 't', 'fiscal', 'danger', 'open', 1, 2,
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z',
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z'
+         );
+         INSERT INTO operational_alert_deliveries (
+            id, tenant_id, alert_id, subscription_id, transition, alert_sequence,
+            status, payload, payload_version, attempts, last_error, response_status,
+            priority, created_at, updated_at
+         ) VALUES (
+            'del-dlq-1', 't', 'alert-1', 'sub-ops-1', 'opened', 1,
+            'dead_letter', '{\"alertId\":\"alert-1\"}', 1, 3,
+            '{\"errorCode\":\"HTTP_502\"}', 502, 200,
+            '2026-06-15T10:01:00.000Z', '2026-06-15T10:06:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. needsAttention + role gating
+    let na = send(
+        &app,
+        signed(&admin_token, get_query("operations.needsAttention", None)),
+    )
+    .await;
+    assert_eq!(na["result"]["data"]["totalCount"], 0, "{na}");
+
+    let na_cashier = send(
+        &app,
+        signed(&cashier_token, get_query("operations.needsAttention", None)),
+    )
+    .await;
+    assert_eq!(na_cashier["error"]["data"]["code"], "FORBIDDEN");
+
+    // 2. today + dayCurve + morningRecap
+    let today = send(
+        &app,
+        signed(&admin_token, get_query("operations.today", None)),
+    )
+    .await;
+    assert!(
+        today["result"]["data"]["businessDate"].is_string(),
+        "{today}"
+    );
+    assert!(today["result"]["data"]["hourly"].is_array());
+    assert!(today["result"]["data"]["receivablesSummary"].is_object());
+
+    let curve = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "operations.dayCurve",
+                Some(&json!({ "date": "2026-06-15" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(curve["result"]["data"]["date"], "2026-06-15", "{curve}");
+    assert_eq!(
+        curve["result"]["data"]["hourly"].as_array().unwrap().len(),
+        24
+    );
+
+    let recap = send(
+        &app,
+        signed(&admin_token, get_query("operations.morningRecap", None)),
+    )
+    .await;
+    assert!(recap["result"]["data"]["date"].is_string(), "{recap}");
+    assert!(recap["result"]["data"]["yesterday"]["hourly"].is_array());
+
+    // 3. alertsOverview -> acknowledgeAlert (fresh + deduped) -> retryAlertDelivery
+    let ov = send(
+        &app,
+        signed(&admin_token, get_query("operations.alertsOverview", None)),
+    )
+    .await;
+    assert_eq!(ov["result"]["data"]["provisioned"], true, "{ov}");
+    assert_eq!(ov["result"]["data"]["alerts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ov["result"]["data"]["deliveries"][0]["lastErrorCode"],
+        "HTTP_502"
+    );
+
+    let ack1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.acknowledgeAlert",
+                &json!({ "alertId": "alert-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ack1["result"]["data"]["status"], "acknowledged", "{ack1}");
+    assert_eq!(ack1["result"]["data"]["deduped"], false);
+
+    let ack2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.acknowledgeAlert",
+                &json!({ "alertId": "alert-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ack2["result"]["data"]["deduped"], true, "{ack2}");
+
+    let retry = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.retryAlertDelivery",
+                &json!({ "deliveryId": "del-dlq-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(retry["result"]["data"]["status"], "queued", "{retry}");
+
+    // Retrying a non-dead_letter delivery returns CONFLICT
+    let retry_again = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.retryAlertDelivery",
+                &json!({ "deliveryId": "del-dlq-1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        retry_again["error"]["data"]["code"], "CONFLICT",
+        "{retry_again}"
+    );
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn review_regressions_parity_security_and_isolation() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+         VALUES ('s2', 't', 'co', 'Sucursal Norte', 1);
+         INSERT INTO tenants (id, name, slug, created_at, updated_at)
+         VALUES ('t2', 'Other Shop', 'other-shop', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO operational_alerts (
+            id, tenant_id, area, severity, status, sequence, count,
+            first_observed_at, last_observed_at, created_at, updated_at
+         ) VALUES (
+            't2-alert', 't2', 'fiscal', 'danger', 'open', 1, 1,
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z',
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z'
+         ), (
+            't-alert-resolved', 't', 'fiscal', 'warning', 'resolved', 1, 1,
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z',
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:05:00.000Z'
+         );
+         INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, initial_cost, tax_rate,
+            tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active,
+            version, sync_status, sync_version, created_at, updated_at
+         ) VALUES (
+            'p-lot-rev', 't', 'Leche Entera', 'LEC-REV', 5000, 3000, 3000, 0,
+            1, 1, 0, 'standard', 1, 0, 'pending', 0,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );
+         INSERT INTO devices (
+            id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+            identity_version, paired_site_id, is_active, created_at, updated_at
+         ) VALUES
+            ('dev-admin-rev', 't', 'desktop', 'Admin Desk', 'm', 'm', 1, NULL, 1, '2026-01-01', '2026-01-01'),
+            ('dev-paired-s1', 't', 'hub_client', 'Caja S1', 'm', 'm', 1, 's', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO manager_approval_requests (
+            id, tenant_id, site_id, requester_id, action, status, reason,
+            resource_type, resource_id, summary, decision_context,
+            required_approvals, approval_evidence, requested_at, expires_at,
+            created_at, updated_at
+         ) VALUES (
+            'mar-s2-1', 't', 's2', 'u', 'cash_drawer_open', 'pending', 'change',
+            'cash_drawer', 's2', '{\"label\":\"Drawer\"}', NULL, 1, '[]',
+            '2026-06-15T10:00:00.000Z', '2099-01-01T00:00:00.000Z',
+            '2026-06-15T10:00:00.000Z', '2026-06-15T10:00:00.000Z'
+         );
+         INSERT INTO customers (
+            id, tenant_id, name, email, phone, is_active, privacy_status, version, created_at, updated_at
+         ) VALUES (
+            'cust-allergy-1', 't', 'Ana Alergia', 'ana@t.co', '3001112222', 1, 'active', 0,
+            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );
+         INSERT INTO pharmacy_customer_allergies (
+            id, tenant_id, customer_id, active_ingredient, active_ingredient_normalized,
+            severity, created_by, created_at, updated_at
+         ) VALUES (
+            'alg-1', 't', 'cust-allergy-1', 'Penicilina', 'penicilina',
+            'severe', 'm', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );
+         INSERT INTO inventory_transformation_recipes (id, tenant_id, site_id, name, kind, created_by)
+         VALUES ('rec-s2', 't', 's2', 'Corte Norte', 'cut', 'm');
+         INSERT INTO audit_logs (
+            id, tenant_id, actor_id, action, resource_type, resource_id,
+            before, after, metadata, created_at
+         ) VALUES (
+            'al-unchained-alg', 't', 'm', 'pharmacy.allergy.create',
+            'pharmacy_customer_allergy', 'alg-1',
+            NULL, '{\"activeIngredient\":\"Penicilina\"}', NULL, '2026-01-01T00:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin-rev".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+    let admin_cmd = |path: &str, input: Value, idx: u8| {
+        let mut req = command(&admin_token, path, &input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin-rev".parse().unwrap());
+        req
+    };
+    let _ = send(
+        &app,
+        admin_cmd(
+            "modules.setActive",
+            json!({ "moduleId": "operations-center", "enabled": true }),
+            1,
+        ),
+    )
+    .await;
+    let _ = send(
+        &app,
+        admin_cmd(
+            "modules.setActive",
+            json!({ "moduleId": "companion", "enabled": true }),
+            2,
+        ),
+    )
+    .await;
+
+    // 1. Role guards run BEFORE input validation on inventoryLots.{list,expiring} and
+    //    inventoryTransformations.{listRecipes,list}.
+    let lots_list_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("inventoryLots.list", Some(&json!({}))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        lots_list_cashier["error"]["data"]["code"], "FORBIDDEN",
+        "{lots_list_cashier}"
+    );
+
+    let lots_exp_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "inventoryLots.expiring",
+                Some(&json!({ "withinDays": 9999 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        lots_exp_cashier["error"]["data"]["code"], "FORBIDDEN",
+        "{lots_exp_cashier}"
+    );
+
+    let tr_rec_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "inventoryTransformations.listRecipes",
+                Some(&json!({ "limit": 999 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        tr_rec_cashier["error"]["data"]["code"], "FORBIDDEN",
+        "{tr_rec_cashier}"
+    );
+
+    let tr_list_cashier = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("inventoryTransformations.list", Some(&json!({ "page": 0 }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        tr_list_cashier["error"]["data"]["code"], "FORBIDDEN",
+        "{tr_list_cashier}"
+    );
+
+    // 1b. Unknown input keys are ignored, as in the plain `z.object` schemas.
+    for (path, input) in [
+        (
+            "inventoryLots.list",
+            json!({ "siteId": "s", "productId": "p-lot-rev", "ignored": 1 }),
+        ),
+        ("inventoryLots.expiring", json!({ "ignored": 1 })),
+        ("inventoryTransformations.list", json!({ "ignored": 1 })),
+        (
+            "operations.dayCurve",
+            json!({ "date": "2026-06-15", "ignored": 1 }),
+        ),
+        (
+            "companion.snapshot",
+            json!({ "date": "2026-06-15", "ignored": 1 }),
+        ),
+    ] {
+        let res = send(&app, signed(&admin_token, get_query(path, Some(&input)))).await;
+        assert!(res["result"]["data"].is_object(), "{path}: {res}");
+    }
+
+    // 2. inventoryTransformations.list accepts perPage up to 200 (parity with paginationInput).
+    let tr_list_150 = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryTransformations.list",
+                Some(&json!({ "page": 1, "perPage": 150 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        tr_list_150["result"]["data"]["perPage"], 150,
+        "{tr_list_150}"
+    );
+
+    // 3. inventoryLots.receive trims expiresAt and rejects space-separated RFC3339 timestamps.
+    let bad_space_exp = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-lot-rev",
+                "lotNumber": "LOT-SPACE",
+                "expiresAt": "2026-12-31 10:00:00Z",
+                "quantity": 2,
+                "unitCost": 3000
+            }),
+            3,
+        ),
+    )
+    .await;
+    assert_eq!(
+        bad_space_exp["error"]["data"]["code"], "BAD_REQUEST",
+        "{bad_space_exp}"
+    );
+    assert!(
+        bad_space_exp["error"]["data"]["zodError"]["fieldErrors"]["expiresAt"].is_array(),
+        "{bad_space_exp}"
+    );
+
+    let trimmed_exp = send(
+        &app,
+        admin_cmd(
+            "inventoryLots.receive",
+            json!({
+                "siteId": "s",
+                "productId": "p-lot-rev",
+                "lotNumber": "LOT-TRIM",
+                "expiresAt": " 2027-12-31 ",
+                "quantity": 2,
+                "unitCost": 3000
+            }),
+            4,
+        ),
+    )
+    .await;
+    assert_eq!(
+        trimmed_exp["result"]["data"]["expiresAt"], "2027-12-31",
+        "{trimmed_exp}"
+    );
+
+    // 3b. inventoryTransformations: createRecipe -> listRecipes (batched) -> getRecipe + duplicate name.
+    let rec_created = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.createRecipe",
+            json!({
+                "name": "Corte Batched",
+                "kind": "cut",
+                "siteId": "s",
+                "ignored": true,
+                "inputs": [{ "productId": "p-lot-rev", "baseQuantity": 1, "ignored": true }],
+                "outputs": [{ "productId": "p-lot-rev", "expectedBaseQuantity": 1, "allocationWeight": 1, "role": "primary" }]
+            }),
+            5,
+        ),
+    )
+    .await;
+    let rec_id = rec_created["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{rec_created}"))
+        .to_string();
+
+    let rec_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryTransformations.listRecipes",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        rec_list["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{rec_list}"
+    );
+    assert_eq!(
+        rec_list["result"]["data"]["items"][0]["inputs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let rec_get = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "inventoryTransformations.getRecipe",
+                Some(&json!({ "id": rec_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        rec_get["result"]["data"]["name"], "Corte Batched",
+        "{rec_get}"
+    );
+
+    let rec_dup = send(
+        &app,
+        admin_cmd(
+            "inventoryTransformations.createRecipe",
+            json!({
+                "name": "Corte Batched",
+                "kind": "cut",
+                "siteId": "s",
+                "inputs": [{ "productId": "p-lot-rev", "baseQuantity": 1 }],
+                "outputs": [{ "productId": "p-lot-rev", "expectedBaseQuantity": 1, "allocationWeight": 1, "role": "primary" }]
+            }),
+            6,
+        ),
+    )
+    .await;
+    assert_eq!(
+        rec_dup["error"]["data"]["errorCode"], "TRANSFORMATION_RECIPE_NAME_DUPLICATE",
+        "{rec_dup}"
+    );
+
+    // 4. Paired-terminal record-site confinement trims padded record IDs before DB lookup.
+    let paired_admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let mut padded_req = post_mutation(
+        "managerApprovals.cancel",
+        &json!({ "requestId": " mar-s2-1 " }),
+    );
+    padded_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    padded_req
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let padded_cancel = send(&app, signed(&paired_admin_token, padded_req)).await;
+    assert_eq!(
+        padded_cancel["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{padded_cancel}"
+    );
+
+    let mut foreign_recipe = command(
+        &paired_admin_token,
+        "inventoryTransformations.updateRecipe",
+        &json!({
+            "id": "rec-s2",
+            "version": 0,
+            "name": "Corte Tomado",
+            "kind": "cut",
+            "siteId": "s",
+            "inputs": [{ "productId": "p-lot-rev", "baseQuantity": 1 }],
+            "outputs": [{ "productId": "p-lot-rev", "expectedBaseQuantity": 1, "allocationWeight": 1, "role": "primary" }]
+        }),
+        20,
+    );
+    foreign_recipe
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let foreign_recipe = send(&app, foreign_recipe).await;
+    assert_eq!(
+        foreign_recipe["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{foreign_recipe}"
+    );
+
+    // 4b. Paired-terminal multi-site rejection on operations.morningRecap and
+    //     cross-tenant site rejection on authority.createPairingCode & employeeShifts.clockIn.
+    let mut paired_recap_req = get_query("operations.morningRecap", None);
+    paired_recap_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    paired_recap_req
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let paired_recap = send(&app, signed(&paired_admin_token, paired_recap_req)).await;
+    assert_eq!(
+        paired_recap["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{paired_recap}"
+    );
+
+    let cross_site_code = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("authority.createPairingCode", &json!({ "siteId": "t2-s" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        cross_site_code["error"]["data"]["errorCode"], "AUTHORITY_SITE_NOT_FOUND",
+        "{cross_site_code}"
+    );
+
+    let cross_site_shift = send(
+        &app,
+        admin_cmd("employeeShifts.clockIn", json!({ "siteId": "t2-s" }), 7),
+    )
+    .await;
+    assert_eq!(
+        cross_site_shift["error"]["data"]["code"], "NOT_FOUND",
+        "{cross_site_shift}"
+    );
+
+    // 5. authority.consumePairingCode persists status = 'expired' on expired code.
+    let created_code = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("authority.createPairingCode", &json!({ "siteId": "s" })),
+        ),
+    )
+    .await;
+    let code_id = created_code["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let code_raw = created_code["result"]["data"]["code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let direct = Connection::open(&shop.config.db_path).unwrap();
+    direct
+        .execute(
+            "UPDATE device_pairing_codes SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1",
+            [&code_id],
+        )
+        .unwrap();
+    let expired_claim = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "authority.consumePairingCode",
+                &json!({ "code": code_raw, "deviceId": "dev-paired-s1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        expired_claim["error"]["data"]["errorCode"], "AUTHORITY_PAIRING_CODE_EXPIRED",
+        "{expired_claim}"
+    );
+    let persisted_status: String = direct
+        .query_row(
+            "SELECT status FROM device_pairing_codes WHERE id = ?1",
+            [&code_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(persisted_status, "expired");
+
+    // 6. customers.disposePersonalData redacts unchained allergy audit rows matched by resource_id.
+    let disposed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "customers.disposePersonalData",
+                &json!({
+                    "id": "cust-allergy-1",
+                    "version": 0,
+                    "confirmation": "Ana Alergia"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        disposed["result"]["data"]["disposition"], "deleted",
+        "{disposed}"
+    );
+    let (after_val, redacted_at): (Option<String>, Option<String>) = direct
+        .query_row(
+            "SELECT after, redacted_at FROM audit_logs WHERE id = 'al-unchained-alg'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        after_val.is_none(),
+        "unchained allergy audit row must be scrubbed"
+    );
+    assert!(redacted_at.is_some(), "redacted_at must be populated");
+
+    // 7. Cross-tenant isolation & resolved alert conflict on operations.acknowledgeAlert.
+    let cross_ack = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.acknowledgeAlert",
+                &json!({ "alertId": "t2-alert" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        cross_ack["error"]["data"]["code"], "NOT_FOUND",
+        "{cross_ack}"
+    );
+
+    let resolved_ack = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "operations.acknowledgeAlert",
+                &json!({ "alertId": "t-alert-resolved" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        resolved_ack["error"]["data"]["code"], "CONFLICT",
+        "{resolved_ack}"
+    );
+
+    // 8. operations.morningRecap emits DAY_CLOSE_SIGNOFF_INTEGRITY_FAILED on corrupted signoff.
+    let recap_date = send(
+        &app,
+        signed(&admin_token, get_query("operations.morningRecap", None)),
+    )
+    .await["result"]["data"]["date"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    direct
+        .execute(
+            "INSERT INTO day_close_signoffs (
+                id, tenant_id, business_date, schema_version, time_zone, currency_code,
+                signed_by_user_id, signed_by_name, signed_at, report_hash, report_snapshot
+             ) VALUES (
+                'dcs-bad-1', 't', ?1, 1, 'America/Bogota', 'COP', 'm', 'Manager',
+                '2026-06-15T23:59:00.000Z', 'tampered-hash', '{}'
+             )",
+            [&recap_date],
+        )
+        .unwrap();
+    let bad_recap = send(
+        &app,
+        signed(&admin_token, get_query("operations.morningRecap", None)),
+    )
+    .await;
+    assert_eq!(
+        bad_recap["error"]["data"]["errorCode"], "DAY_CLOSE_SIGNOFF_INTEGRITY_FAILED",
+        "{bad_recap}"
+    );
+
+    // 9. Lowercase / ICU timezone works in operations.today & companion.snapshot; invalid fails closed.
+    direct
+        .execute(
+            "INSERT OR REPLACE INTO tenant_locale_settings (
+                tenant_id, country_code, timezone_override, version, updated_at
+             ) VALUES ('t', 'CO', 'america/bogota', 1, '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    let lower_today = send(
+        &app,
+        signed(&admin_token, get_query("operations.today", None)),
+    )
+    .await;
+    assert!(
+        lower_today["result"]["data"]["businessDate"].is_string(),
+        "{lower_today}"
+    );
+
+    direct
+        .execute(
+            "UPDATE tenant_locale_settings SET timezone_override = 'Mars/Olympus' WHERE tenant_id = 't'",
+            [],
+        )
+        .unwrap();
+    let bad_tz_comp = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        bad_tz_comp["error"]["data"]["errorCode"], "TENANT_TIMEZONE_INVALID",
+        "{bad_tz_comp}"
+    );
+}

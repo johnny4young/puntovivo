@@ -133,9 +133,9 @@ enum CheckoutFiscalState {
     NumberingFevOnly,
 }
 
-struct SyncBacklog {
-    pending: i64,
-    conflicts: i64,
+pub(crate) struct SyncBacklog {
+    pub(crate) pending: i64,
+    pub(crate) conflicts: i64,
 }
 
 fn read_tenant_settings_raw(
@@ -575,7 +575,10 @@ fn count_non_cash_tenders(
     Ok(count_configured_payment_rails(settings) + destinations)
 }
 
-fn count_fiscal_outbox_failures(conn: &Connection, tenant_id: &str) -> Result<i64, DbError> {
+pub(crate) fn count_fiscal_outbox_failures(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<i64, DbError> {
     Ok(conn.query_row(
         "SELECT COUNT(id) FROM fiscal_outbox WHERE tenant_id = ?1 AND status IN ('rejected', 'dead_letter')",
         params![tenant_id],
@@ -596,7 +599,10 @@ fn count_active_receipt_printers(
     )?)
 }
 
-fn read_sync_backlog(conn: &Connection, tenant_id: &str) -> Result<SyncBacklog, DbError> {
+pub(crate) fn read_sync_backlog(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<SyncBacklog, DbError> {
     let pending: i64 = conn.query_row(
         "SELECT COUNT(id) FROM sync_outbox
          WHERE tenant_id = ?1 AND status IN ('queued', 'submitting', 'retrying')",

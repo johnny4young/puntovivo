@@ -22,6 +22,16 @@ use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 const QUANTITY_EPSILON: f64 = 1e-6;
+
+/// Balance left after a debit, with float residue inside the quantity tolerance settled to zero.
+pub(crate) fn settle_debited_balance(available: f64, requested: f64) -> f64 {
+    let remainder = available - requested;
+    if remainder.abs() <= QUANTITY_EPSILON {
+        0.0
+    } else {
+        remainder
+    }
+}
 const STOCK_EPSILON: f64 = 1e-9;
 
 /// Exact match of JS `roundQuantity(value, decimalPlaces)` (`Math.round(v * factor) / factor`).
@@ -60,7 +70,7 @@ pub(crate) fn to_cents_i128(value: f64) -> Option<i128> {
     Some(c as i128)
 }
 
-fn from_cents_f64(cents: i128) -> Result<f64, InventoryWriteError> {
+pub(crate) fn from_cents_f64(cents: i128) -> Result<f64, InventoryWriteError> {
     if cents.abs() > 9_007_199_254_740_991 {
         return Err(InventoryWriteError::ValueInvalid(
             "Inventory value exceeds the exact cent range".to_string(),
@@ -75,7 +85,7 @@ fn from_cents_f64(cents: i128) -> Result<f64, InventoryWriteError> {
     Ok(result)
 }
 
-fn legacy_inventory_value_cents(
+pub(crate) fn legacy_inventory_value_cents(
     quantity: f64,
     unit_cost: f64,
 ) -> Result<i128, InventoryWriteError> {
@@ -284,12 +294,12 @@ pub(crate) struct ProductValuationState {
     tenant_id: String,
     product_id: String,
     quantity: f64,
-    inventory_value_cents: i128,
-    cogs_value_cents: i128,
+    pub(crate) inventory_value_cents: i128,
+    pub(crate) cogs_value_cents: i128,
     initial_cost: f64,
     cost: f64,
     pub(crate) version: i64,
-    stored_inventory_cents: Option<i64>,
+    pub(crate) stored_inventory_cents: Option<i64>,
     stored_cogs_cents: Option<i64>,
     stored_quantity: Option<f64>,
 }
@@ -733,6 +743,13 @@ pub(crate) fn ensure_primary_inventory_balance_snapshot(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AppliedBalanceDelta {
+    pub(crate) inventory_value_delta_cents: Option<i64>,
+    pub(crate) cogs_value_delta_cents: Option<i64>,
+    pub(crate) valuation_version: Option<i64>,
+}
+
 /// Mirrors `applyInventoryBalanceDelta` from `services/inventory-balances/apply-delta.ts`.
 /// Returns `(inventory_value_delta_cents, cogs_value_delta_cents)` for movement freezing.
 #[allow(clippy::too_many_arguments)]
@@ -746,7 +763,7 @@ pub(crate) fn apply_inventory_balance_delta_in_tx(
     explicit_value_delta: Option<ValueDeltaCents>,
     now: &str,
 ) -> Result<(Option<i64>, Option<i64>), InventoryWriteError> {
-    apply_inventory_balance_delta_opts_in_tx(
+    let applied = apply_inventory_balance_delta_full_in_tx(
         tx,
         tenant_id,
         site_id,
@@ -755,8 +772,13 @@ pub(crate) fn apply_inventory_balance_delta_in_tx(
         initial_on_hand_if_missing,
         explicit_value_delta,
         false,
+        false,
         now,
-    )
+    )?;
+    Ok((
+        applied.inventory_value_delta_cents,
+        applied.cogs_value_delta_cents,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -771,6 +793,37 @@ pub(crate) fn apply_inventory_balance_delta_opts_in_tx(
     serial_aware: bool,
     now: &str,
 ) -> Result<(Option<i64>, Option<i64>), InventoryWriteError> {
+    let applied = apply_inventory_balance_delta_full_in_tx(
+        tx,
+        tenant_id,
+        site_id,
+        product_id,
+        delta,
+        initial_on_hand_if_missing,
+        explicit_value_delta,
+        false,
+        serial_aware,
+        now,
+    )?;
+    Ok((
+        applied.inventory_value_delta_cents,
+        applied.cogs_value_delta_cents,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_inventory_balance_delta_full_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    product_id: &str,
+    delta: f64,
+    initial_on_hand_if_missing: f64,
+    explicit_value_delta: Option<ValueDeltaCents>,
+    lot_aware: bool,
+    serial_aware: bool,
+    now: &str,
+) -> Result<AppliedBalanceDelta, InventoryWriteError> {
     if !delta.is_finite() {
         return Err(InventoryWriteError::BadRequest {
             error_code: Some("INVENTORY_QUANTITY_OUT_OF_RANGE"),
@@ -779,7 +832,11 @@ pub(crate) fn apply_inventory_balance_delta_opts_in_tx(
         });
     }
     if delta == 0.0 {
-        return Ok((Some(0), Some(0)));
+        return Ok(AppliedBalanceDelta {
+            inventory_value_delta_cents: Some(0),
+            cogs_value_delta_cents: Some(0),
+            valuation_version: None,
+        });
     }
 
     let prod_flags: Option<(String, bool, bool, bool)> = tx
@@ -801,7 +858,7 @@ pub(crate) fn apply_inventory_balance_delta_opts_in_tx(
         assert_aggregate_stock_mutation_allowed(
             &catalog_type,
             tracks_stock,
-            tracks_lots,
+            tracks_lots && !lot_aware,
             tracks_serials && !serial_aware,
             delta,
         )?;
@@ -890,12 +947,17 @@ pub(crate) fn apply_inventory_balance_delta_opts_in_tx(
                 None => plan_product_value_delta(&before, effective_delta)?,
             };
             let applied = apply_product_value_delta(tx, &before, effective_delta, val_delta)?;
-            Ok((
-                Some(applied.inventory_cents as i64),
-                Some(applied.cogs_cents as i64),
-            ))
+            Ok(AppliedBalanceDelta {
+                inventory_value_delta_cents: Some(applied.inventory_cents as i64),
+                cogs_value_delta_cents: Some(applied.cogs_cents as i64),
+                valuation_version: Some(before.version + 1),
+            })
         }
-        None => Ok((None, None)),
+        None => Ok(AppliedBalanceDelta {
+            inventory_value_delta_cents: None,
+            cogs_value_delta_cents: None,
+            valuation_version: None,
+        }),
     }
 }
 
