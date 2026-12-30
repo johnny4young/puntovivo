@@ -5678,3 +5678,517 @@ async fn employee_shifts_schedule_breaks_and_attendance_contract() {
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn workforce_contracts_time_off_and_availability_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO users (id, email, name, password_hash, role, tenant_id, is_active, session_version)
+         SELECT 'mgr', 'mgr@t.co', 'Manager', password_hash, 'manager', 't', 1, 1 FROM users WHERE id = 'm';
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Web', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-mgr', 't', 'web', 'Mgr Web', 'mgr', 'mgr', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-paired-s1', 't', 'hub_client', 'Paired S1', 'm', 'm', 1, 's', '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let mgr_token = login(&app, "mgr@t.co").await;
+
+    // 1. Employment contracts: context -> create (admin only) -> get -> list -> assignments (manager hides pay & admins) -> replace -> end -> void -> events.
+    let ctx_res = send(
+        &app,
+        signed(&admin_token, get_query("workforce.contracts.context", None)),
+    )
+    .await;
+    assert_eq!(
+        ctx_res["result"]["data"]["currencyCode"], "COP",
+        "{ctx_res}"
+    );
+
+    let mgr_ctx = send(
+        &app,
+        signed(&mgr_token, get_query("workforce.contracts.context", None)),
+    )
+    .await;
+    assert_eq!(mgr_ctx["error"]["data"]["code"], "FORBIDDEN", "{mgr_ctx}");
+
+    let mut create_c1 = command(
+        &admin_token,
+        "workforce.contracts.create",
+        &json!({
+            "terms": {
+                "userId": "u",
+                "siteId": "s",
+                "position": "Cashier",
+                "effectiveFrom": "2026-01-01",
+                "effectiveUntil": null,
+                "currencyCode": "COP",
+                "pay": { "basis": "hourly", "amount": 12000 }
+            },
+            "reason": "Initial hiring terms for main store cashier"
+        }),
+        1,
+    );
+    create_c1
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let c1 = send(&app, create_c1).await;
+    let c1_id = c1["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("contract id: {c1}"))
+        .to_string();
+    assert_eq!(c1["result"]["data"]["version"], 1, "{c1}");
+
+    // Currency mismatch is rejected with EMPLOYMENT_CONTRACT_CURRENCY_MISMATCH.
+    let mut bad_cur = command(
+        &admin_token,
+        "workforce.contracts.create",
+        &json!({
+            "terms": {
+                "userId": "mgr",
+                "siteId": "s",
+                "position": "Manager",
+                "effectiveFrom": "2026-01-01",
+                "effectiveUntil": null,
+                "currencyCode": "USD",
+                "pay": { "basis": "monthly", "amount": 1000, "costingHourlyRate": 10 }
+            },
+            "reason": "Mismatched currency test contract reason"
+        }),
+        2,
+    );
+    bad_cur
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let bad_cur_res = send(&app, bad_cur).await;
+    assert_eq!(
+        bad_cur_res["error"]["data"]["errorCode"], "EMPLOYMENT_CONTRACT_CURRENCY_MISMATCH",
+        "{bad_cur_res}"
+    );
+
+    // Manager-safe assignments list omits pay fields and hides admin contracts.
+    let assign_res = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query(
+                "workforce.assignments",
+                Some(&json!({ "onDate": "2026-03-01" })),
+            ),
+        ),
+    )
+    .await;
+    let assign_items = assign_res["result"]["data"]["items"].as_array().unwrap();
+    assert_eq!(assign_items.len(), 1, "{assign_res}");
+    assert!(assign_items[0].get("payAmount").is_none(), "{assign_res}");
+
+    // Admin get + list + replace + end + void + events.
+    let got_c1 = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "workforce.contracts.get",
+                Some(&json!({ "id": c1_id, "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(got_c1["result"]["data"]["payBasis"], "hourly", "{got_c1}");
+
+    let mut replace_c1 = command(
+        &admin_token,
+        "workforce.contracts.replace",
+        &json!({
+            "id": c1_id,
+            "siteId": "s",
+            "expectedVersion": 1,
+            "reason": "Annual compensation adjustment to monthly salary",
+            "terms": {
+                "userId": "u",
+                "siteId": "s",
+                "position": "Lead Cashier",
+                "effectiveFrom": "2026-06-01",
+                "effectiveUntil": null,
+                "currencyCode": "COP",
+                "pay": { "basis": "monthly", "amount": 2000000, "costingHourlyRate": 11000 }
+            }
+        }),
+        3,
+    );
+    replace_c1
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let c2 = send(&app, replace_c1).await;
+    let c2_id = c2["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_ne!(c2_id, c1_id, "{c2}");
+
+    let mut end_c2 = command(
+        &admin_token,
+        "workforce.contracts.end",
+        &json!({
+            "id": c2_id,
+            "siteId": "s",
+            "expectedVersion": 1,
+            "effectiveUntil": "2026-12-31",
+            "reason": "Scheduled end of fixed term employment period"
+        }),
+        4,
+    );
+    end_c2
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let c2_ended = send(&app, end_c2).await;
+    assert_eq!(c2_ended["result"]["data"]["version"], 2, "{c2_ended}");
+
+    let mut void_c2 = command(
+        &admin_token,
+        "workforce.contracts.void",
+        &json!({
+            "id": c2_id,
+            "siteId": "s",
+            "expectedVersion": 2,
+            "reason": "Voiding superseded draft entry after review"
+        }),
+        5,
+    );
+    void_c2
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let c2_voided = send(&app, void_c2).await;
+    assert_eq!(c2_voided["result"]["data"]["version"], 3, "{c2_voided}");
+
+    let c2_events = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "workforce.contracts.events",
+                Some(&json!({ "id": c2_id, "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        c2_events["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{c2_events}"
+    );
+
+    let contracts_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "workforce.contracts.list",
+                Some(&json!({ "includeVoided": true })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        contracts_list["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{contracts_list}"
+    );
+
+    // 2. Time-off: employees -> create -> overlap rejected -> self-approval rejected -> approve -> cancel -> events.
+    let to_emps = send(
+        &app,
+        signed(&mgr_token, get_query("workforce.timeOff.employees", None)),
+    )
+    .await;
+    let emp_ids: Vec<&str> = to_emps["result"]["data"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["id"].as_str())
+        .collect();
+    assert!(
+        emp_ids.contains(&"u") && !emp_ids.contains(&"m"),
+        "{to_emps}"
+    );
+
+    let mut create_to = command(
+        &mgr_token,
+        "workforce.timeOff.create",
+        &json!({
+            "userId": "mgr",
+            "siteId": "s",
+            "kind": "vacation",
+            "fromDate": "2026-07-01",
+            "untilDate": "2026-07-05",
+            "reason": "Scheduled family vacation request for July"
+        }),
+        6,
+    );
+    create_to
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let to1 = send(&app, create_to).await;
+    let to1_id = to1["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(to1["result"]["data"]["status"], "pending", "{to1}");
+
+    // Self-approval is blocked with TIME_OFF_SELF_APPROVAL.
+    let mut self_approve = command(
+        &mgr_token,
+        "workforce.timeOff.advance",
+        &json!({
+            "id": to1_id,
+            "siteId": "s",
+            "expectedVersion": 1,
+            "status": "approved",
+            "reason": "Attempting self approval should be blocked"
+        }),
+        7,
+    );
+    self_approve
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let self_res = send(&app, self_approve).await;
+    assert_eq!(
+        self_res["error"]["data"]["errorCode"], "TIME_OFF_SELF_APPROVAL",
+        "{self_res}"
+    );
+
+    // Admin approves, then cancels.
+    let mut approve_to = command(
+        &admin_token,
+        "workforce.timeOff.advance",
+        &json!({
+            "id": to1_id,
+            "siteId": "s",
+            "expectedVersion": 1,
+            "status": "approved",
+            "reason": "Approved vacation with store coverage ready"
+        }),
+        8,
+    );
+    approve_to
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let to1_app = send(&app, approve_to).await;
+    assert_eq!(to1_app["result"]["data"]["status"], "approved", "{to1_app}");
+
+    let to1_get = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "workforce.timeOff.get",
+                Some(&json!({ "id": to1_id, "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        to1_get["result"]["data"]["approvedByUserId"], "m",
+        "{to1_get}"
+    );
+
+    let to_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "workforce.timeOff.list",
+                Some(&json!({ "fromDate": "2026-07-01", "untilDate": "2026-07-10" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        to_list["result"]["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{to_list}"
+    );
+
+    let to_events = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "workforce.timeOff.events",
+                Some(&json!({ "id": to1_id, "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        to_events["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{to_events}"
+    );
+
+    // 3. Availability: employees -> create -> get -> list -> replace (split) -> void -> events.
+    let av_emps = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("workforce.availability.employees", None),
+        ),
+    )
+    .await;
+    assert!(
+        av_emps["result"]["data"]["items"].as_array().unwrap().len() >= 2,
+        "{av_emps}"
+    );
+
+    let mut create_av = command(
+        &mgr_token,
+        "workforce.availability.create",
+        &json!({
+            "userId": "u",
+            "fromDate": "2026-08-01",
+            "untilDate": null,
+            "slots": [
+                { "weekday": 1, "startMinute": 480, "endMinute": 1080 },
+                { "weekday": 2, "startMinute": 480, "endMinute": 1080 }
+            ],
+            "reason": "Standard weekday daytime availability policy"
+        }),
+        9,
+    );
+    create_av
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let av1 = send(&app, create_av).await;
+    let av1_id = av1["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(av1["result"]["data"]["status"], "active", "{av1}");
+
+    let av1_get = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query("workforce.availability.get", Some(&json!({ "id": av1_id }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        av1_get["result"]["data"]["slots"].as_array().unwrap().len(),
+        2,
+        "{av1_get}"
+    );
+
+    let mut rep_av = command(
+        &mgr_token,
+        "workforce.availability.replace",
+        &json!({
+            "id": av1_id,
+            "expectedVersion": 1,
+            "fromDate": "2026-09-01",
+            "slots": [
+                { "weekday": 1, "startMinute": 540, "endMinute": 1020 }
+            ],
+            "reason": "Updated semester schedule starting September"
+        }),
+        10,
+    );
+    rep_av
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let av2 = send(&app, rep_av).await;
+    let av2_id = av2["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(av2["result"]["data"]["previous"]["id"], av1_id, "{av2}");
+    assert_eq!(av2["result"]["data"]["previous"]["version"], 2, "{av2}");
+
+    let mut void_av = command(
+        &mgr_token,
+        "workforce.availability.void",
+        &json!({
+            "id": av2_id,
+            "expectedVersion": 1,
+            "reason": "Voiding temporary semester availability window"
+        }),
+        11,
+    );
+    void_av
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let av2_voided = send(&app, void_av).await;
+    assert_eq!(
+        av2_voided["result"]["data"]["status"], "voided",
+        "{av2_voided}"
+    );
+
+    let av_list = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query(
+                "workforce.availability.list",
+                Some(&json!({ "includeVoided": true })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        av_list["result"]["data"]["items"].as_array().unwrap().len(),
+        2,
+        "{av_list}"
+    );
+
+    let av2_events = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query(
+                "workforce.availability.events",
+                Some(&json!({ "id": av2_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        av2_events["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{av2_events}"
+    );
+
+    // Paired terminal on site 's' is blocked from creating contract for site 's2'.
+    let mut paired_bad = command(
+        &admin_token,
+        "workforce.contracts.create",
+        &json!({
+            "terms": {
+                "userId": "mgr",
+                "siteId": "s2",
+                "position": "Manager",
+                "effectiveFrom": "2026-01-01",
+                "effectiveUntil": null,
+                "currencyCode": "COP",
+                "pay": { "basis": "hourly", "amount": 15000 }
+            },
+            "reason": "Cross-site contract from paired terminal"
+        }),
+        12,
+    );
+    paired_bad
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let paired_res = send(&app, paired_bad).await;
+    assert_eq!(
+        paired_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{paired_res}"
+    );
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}

@@ -17,7 +17,7 @@ use chrono::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::dashboard::parse_supported_timezone;
+use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
 use crate::money::round_money;
 
 pub const SCHEDULE_ROLES: &[&str] = &["admin", "manager", "cashier", "viewer"];
@@ -155,10 +155,72 @@ pub fn overlap_seconds(
 }
 
 // ============================================================================
+// WORKFORCE CALENDAR & AVAILABILITY WINDOWS
+// ============================================================================
+
+/// Validates a business-calendar date (`YYYY-MM-DD`, never year `0000`).
+pub fn parse_workforce_date(date: &str) -> Option<NaiveDate> {
+    if date.starts_with("0000-") {
+        return None;
+    }
+    parse_canonical_date(date)
+}
+
+/// Resolves a half-open `[fromDate, untilDate)` time-off window in the business timezone,
+/// matching `resolveTimeOffWindow` in `services/labor/time-off.ts`.
+pub fn resolve_time_off_window_instants(
+    from_date: &str,
+    until_date: &str,
+    time_zone: &str,
+) -> Option<(String, String)> {
+    let from = parse_workforce_date(from_date)?;
+    let until = parse_workforce_date(until_date)?;
+    let days = until.signed_duration_since(from).num_days();
+    if !(1..=366).contains(&days) {
+        return None;
+    }
+    let tz = parse_supported_timezone(time_zone)?;
+    let start_iso = resolve_utc_day_window(from, tz)?.start_iso;
+    let last_day = until.pred_opt()?;
+    let end_iso = resolve_utc_day_window(last_day, tz)?.end_exclusive_iso;
+    if end_iso <= start_iso {
+        return None;
+    }
+    Some((start_iso, end_iso))
+}
+
+/// Resolves a `[fromDate, untilDate)` availability period (null `untilDate` = open-ended),
+/// matching `resolveAvailabilityWindow` in `services/labor/availability.ts`.
+pub fn resolve_availability_window_instants(
+    from_date: &str,
+    until_date: Option<&str>,
+    time_zone: &str,
+) -> Option<(String, Option<String>)> {
+    let from = parse_workforce_date(from_date)?;
+    let tz = parse_supported_timezone(time_zone)?;
+    let start_iso = resolve_utc_day_window(from, tz)?.start_iso;
+    let end_iso = match until_date {
+        None => None,
+        Some(raw) => {
+            let until = parse_workforce_date(raw)?;
+            if until <= from {
+                return None;
+            }
+            let iso = resolve_utc_day_window(until, tz)?.start_iso;
+            if iso <= start_iso {
+                return None;
+            }
+            Some(iso)
+        }
+    };
+    Some((start_iso, end_iso))
+}
+
+// ============================================================================
 // WEEKLY AVAILABILITY COMPILER (`services/labor/availability.ts`)
 // ============================================================================
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AvailabilitySlot {
     pub weekday: i64,
@@ -166,35 +228,42 @@ pub struct AvailabilitySlot {
     pub end_minute: i64,
 }
 
-pub fn availability_policy_allows_shift(
-    policy_starts_at: &str,
-    policy_ends_at: Option<&str>,
-    policy_time_zone: &str,
-    raw_slots_json: &str,
-    shift_starts_at: &str,
-    shift_ends_at: &str,
-) -> bool {
-    let Ok(slots) = serde_json::from_str::<Vec<AvailabilitySlot>>(raw_slots_json) else {
-        return false;
-    };
+/// Validates and canonically sorts weekly availability slots (max 56, no overlaps).
+pub fn validate_and_sort_availability_slots(
+    slots: &[AvailabilitySlot],
+) -> Result<Vec<AvailabilitySlot>, &'static str> {
     if slots.len() > 56 {
-        return false;
+        return Err("Too many availability slots");
     }
-    for s in &slots {
+    for s in slots {
         if !(1..=7).contains(&s.weekday)
             || !(0..=1439).contains(&s.start_minute)
             || !(1..=1440).contains(&s.end_minute)
             || s.end_minute <= s.start_minute
         {
-            return false;
+            return Err("Split overnight windows at midnight");
         }
     }
-    let mut ordered = slots.clone();
+    let mut ordered = slots.to_vec();
     ordered.sort_by_key(|s| (s.weekday, s.start_minute));
     for pair in ordered.windows(2) {
         if pair[0].weekday == pair[1].weekday && pair[0].end_minute > pair[1].start_minute {
-            return false;
+            return Err("Weekly availability windows must not overlap");
         }
+    }
+    Ok(ordered)
+}
+
+pub fn availability_slots_allow_shift(
+    policy_starts_at: &str,
+    policy_ends_at: Option<&str>,
+    policy_time_zone: &str,
+    slots: &[AvailabilitySlot],
+    shift_starts_at: &str,
+    shift_ends_at: &str,
+) -> bool {
+    if validate_and_sort_availability_slots(slots).is_err() {
+        return false;
     }
 
     let Some(tz) = parse_supported_timezone(policy_time_zone) else {
@@ -246,6 +315,27 @@ pub fn availability_policy_allows_shift(
         instant = (instant.div_euclid(60_000) + 1) * 60_000;
     }
     true
+}
+
+pub fn availability_policy_allows_shift(
+    policy_starts_at: &str,
+    policy_ends_at: Option<&str>,
+    policy_time_zone: &str,
+    raw_slots_json: &str,
+    shift_starts_at: &str,
+    shift_ends_at: &str,
+) -> bool {
+    let Ok(slots) = serde_json::from_str::<Vec<AvailabilitySlot>>(raw_slots_json) else {
+        return false;
+    };
+    availability_slots_allow_shift(
+        policy_starts_at,
+        policy_ends_at,
+        policy_time_zone,
+        &slots,
+        shift_starts_at,
+        shift_ends_at,
+    )
 }
 
 // ============================================================================

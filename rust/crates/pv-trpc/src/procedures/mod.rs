@@ -61,6 +61,9 @@ pub mod transfer_destinations;
 pub mod transfers;
 pub mod users;
 pub mod whats_new;
+pub mod workforce_availability;
+pub mod workforce_contracts;
+pub mod workforce_time_off;
 
 use axum::http::HeaderValue;
 use serde::{Deserialize, Deserializer};

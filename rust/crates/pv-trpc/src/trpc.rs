@@ -468,6 +468,28 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("operations.dayCurve", ProcedureKind::Query),
     ("operations.morningRecap", ProcedureKind::Query),
     ("operations.alertsOverview", ProcedureKind::Query),
+    ("workforce.assignments", ProcedureKind::Query),
+    ("workforce.contracts.context", ProcedureKind::Query),
+    ("workforce.contracts.list", ProcedureKind::Query),
+    ("workforce.contracts.get", ProcedureKind::Query),
+    ("workforce.contracts.events", ProcedureKind::Query),
+    ("workforce.contracts.create", ProcedureKind::Mutation),
+    ("workforce.contracts.end", ProcedureKind::Mutation),
+    ("workforce.contracts.replace", ProcedureKind::Mutation),
+    ("workforce.contracts.void", ProcedureKind::Mutation),
+    ("workforce.timeOff.employees", ProcedureKind::Query),
+    ("workforce.timeOff.list", ProcedureKind::Query),
+    ("workforce.timeOff.get", ProcedureKind::Query),
+    ("workforce.timeOff.events", ProcedureKind::Query),
+    ("workforce.timeOff.create", ProcedureKind::Mutation),
+    ("workforce.timeOff.advance", ProcedureKind::Mutation),
+    ("workforce.availability.employees", ProcedureKind::Query),
+    ("workforce.availability.list", ProcedureKind::Query),
+    ("workforce.availability.get", ProcedureKind::Query),
+    ("workforce.availability.events", ProcedureKind::Query),
+    ("workforce.availability.create", ProcedureKind::Mutation),
+    ("workforce.availability.replace", ProcedureKind::Mutation),
+    ("workforce.availability.void", ProcedureKind::Mutation),
     ("operations.acknowledgeAlert", ProcedureKind::Mutation),
     ("operations.retryAlertDelivery", ProcedureKind::Mutation),
 ];
@@ -1474,6 +1496,62 @@ async fn dispatch_rust_procedure(
             procedures::manager_approvals::decide_with_pin(state, ctx, input).await
         }
         "managerApprovals.cancel" => procedures::manager_approvals::cancel(state, ctx, input).await,
+        "workforce.assignments" => {
+            procedures::workforce_contracts::assignments(state, ctx, input).await
+        }
+        "workforce.contracts.context" => procedures::workforce_contracts::context(state, ctx).await,
+        "workforce.contracts.list" => {
+            procedures::workforce_contracts::list(state, ctx, input).await
+        }
+        "workforce.contracts.get" => procedures::workforce_contracts::get(state, ctx, input).await,
+        "workforce.contracts.events" => {
+            procedures::workforce_contracts::events(state, ctx, input).await
+        }
+        "workforce.contracts.create" => {
+            procedures::workforce_contracts::create(state, ctx, input).await
+        }
+        "workforce.contracts.end" => procedures::workforce_contracts::end(state, ctx, input).await,
+        "workforce.contracts.replace" => {
+            procedures::workforce_contracts::replace(state, ctx, input).await
+        }
+        "workforce.contracts.void" => {
+            procedures::workforce_contracts::void_contract(state, ctx, input).await
+        }
+        "workforce.timeOff.employees" => {
+            procedures::workforce_time_off::employees(state, ctx, input).await
+        }
+        "workforce.timeOff.list" => procedures::workforce_time_off::list(state, ctx, input).await,
+        "workforce.timeOff.get" => procedures::workforce_time_off::get(state, ctx, input).await,
+        "workforce.timeOff.events" => {
+            procedures::workforce_time_off::events(state, ctx, input).await
+        }
+        "workforce.timeOff.create" => {
+            procedures::workforce_time_off::create(state, ctx, input).await
+        }
+        "workforce.timeOff.advance" => {
+            procedures::workforce_time_off::advance(state, ctx, input).await
+        }
+        "workforce.availability.employees" => {
+            procedures::workforce_availability::employees(state, ctx, input).await
+        }
+        "workforce.availability.list" => {
+            procedures::workforce_availability::list(state, ctx, input).await
+        }
+        "workforce.availability.get" => {
+            procedures::workforce_availability::get(state, ctx, input).await
+        }
+        "workforce.availability.events" => {
+            procedures::workforce_availability::events(state, ctx, input).await
+        }
+        "workforce.availability.create" => {
+            procedures::workforce_availability::create(state, ctx, input).await
+        }
+        "workforce.availability.replace" => {
+            procedures::workforce_availability::replace(state, ctx, input).await
+        }
+        "workforce.availability.void" => {
+            procedures::workforce_availability::void_availability(state, ctx, input).await
+        }
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)

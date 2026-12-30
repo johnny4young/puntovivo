@@ -760,6 +760,9 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "registerIncidents.listOpen"
             | "sales.listDrafts"
             | "sequentials.list"
+            | "workforce.assignments"
+            | "workforce.contracts.list"
+            | "workforce.timeOff.list"
     )
 }
 
