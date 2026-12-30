@@ -527,13 +527,27 @@ pub async fn recover_with_code(
         let db = db.clone();
         let ip = ip.clone();
         let attempt_key = attempt_key.clone();
-        move || -> Result<&'static str, TrpcError> {
-            db.with_conn(|conn| assert_login_allowed(conn, &ip, &attempt_key))?;
-            Ok(dummy_password_hash_blocking())
+        move || -> Result<(&'static str, RecoveryReservation), TrpcError> {
+            let dummy_hash = dummy_password_hash_blocking();
+            // Check limits, reserve an in-flight slot, and count the attempt before queueing.
+            let reservation =
+                db.with_immediate_tx(|tx| -> Result<RecoveryReservation, TrpcError> {
+                    assert_login_allowed(tx, &ip, &attempt_key)?;
+                    let reservation = RecoveryReservation::try_reserve().ok_or_else(|| {
+                        TrpcError::new(
+                            TrpcCode::TooManyRequests,
+                            "Too many recovery attempts in progress. Try again shortly.",
+                        )
+                        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+                    })?;
+                    register_login_failure(tx, &ip, &attempt_key, now_epoch_ms())?;
+                    Ok(reservation)
+                })?;
+            Ok((dummy_hash, reservation))
         }
     };
-    let dummy_hash = match tokio::task::spawn_blocking(precheck).await {
-        Ok(Ok(hash)) => hash,
+    let (dummy_hash, reservation) = match tokio::task::spawn_blocking(precheck).await {
+        Ok(Ok(pair)) => pair,
         Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
         Err(e) => {
             return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -542,26 +556,6 @@ pub async fn recover_with_code(
             )));
         }
     };
-
-    let Some(reservation) = RecoveryReservation::try_reserve() else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::TooManyRequests,
-            "Too many recovery attempts in progress. Try again shortly.",
-        )
-        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")));
-    };
-
-    // Count the attempt as failed before it queues; a matching code clears the email bucket again.
-    {
-        let db = db.clone();
-        let ip = ip.clone();
-        let attempt_key = attempt_key.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = db
-                .with_conn(|conn| register_login_failure(conn, &ip, &attempt_key, now_epoch_ms()));
-        })
-        .await;
-    }
 
     let _recovery_permit = reservation.acquire().await;
     let slot = argon2_slot().await;

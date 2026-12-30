@@ -118,17 +118,18 @@ fn is_combining_mark(ch: char) -> bool {
 fn sku_token(value: &str) -> String {
     let mut cleaned = String::new();
     let mut prev_hyphen = true;
-    for ch in value.nfkd() {
+    for ch in value.nfd() {
         if is_combining_mark(ch) {
             continue;
         }
-        let up = ch.to_ascii_uppercase();
-        if up.is_ascii_alphanumeric() {
-            cleaned.push(up);
-            prev_hyphen = false;
-        } else if !prev_hyphen {
-            cleaned.push('-');
-            prev_hyphen = true;
+        for up in ch.to_uppercase() {
+            if up.is_ascii_alphanumeric() {
+                cleaned.push(up);
+                prev_hyphen = false;
+            } else if !prev_hyphen {
+                cleaned.push('-');
+                prev_hyphen = true;
+            }
         }
     }
     let trimmed = cleaned.trim_matches('-');
@@ -430,6 +431,7 @@ pub fn create_variant_matrix_tx(
         tracks_serials: bool,
         catalog_type: String,
         is_active: bool,
+        barcode: Option<String>,
         image_url: Option<String>,
         version: i64,
         sync_version: i64,
@@ -446,7 +448,7 @@ pub fn create_variant_matrix_tx(
                     initial_cost, currency_code, min_stock,
                     sell_by_fraction, fraction_step, fraction_minimum,
                     tracks_stock, tracks_lots, tracks_serials,
-                    catalog_type, COALESCE(is_active, 1), image_url,
+                    catalog_type, COALESCE(is_active, 1), barcode, image_url,
                     version, COALESCE(sync_version, 0), created_at
              FROM products
              WHERE id = ?1 AND tenant_id = ?2
@@ -486,10 +488,11 @@ pub fn create_variant_matrix_tx(
                     tracks_serials: r.get::<_, i64>(29)? != 0,
                     catalog_type: r.get(30)?,
                     is_active: r.get::<_, i64>(31)? != 0,
-                    image_url: r.get(32)?,
-                    version: r.get(33)?,
-                    sync_version: r.get(34)?,
-                    created_at: r.get(35)?,
+                    barcode: r.get(32)?,
+                    image_url: r.get(33)?,
+                    version: r.get(34)?,
+                    sync_version: r.get(35)?,
+                    created_at: r.get(36)?,
                 })
             },
         )
@@ -724,6 +727,7 @@ pub fn create_variant_matrix_tx(
                                       variant_values: Value,
                                       variant_signature: Option<&str>,
                                       is_active: bool,
+                                      barcode: Option<&str>,
                                       version: i64,
                                       sync_version: i64,
                                       created_at: &str,
@@ -766,7 +770,7 @@ pub fn create_variant_matrix_tx(
         m.insert("variantValues".into(), variant_values);
         m.insert("variantSignature".into(), json!(variant_signature));
         m.insert("isActive".into(), json!(is_active));
-        m.insert("barcode".into(), Value::Null);
+        m.insert("barcode".into(), json!(barcode));
         m.insert("imageUrl".into(), json!(parent.image_url));
         m.insert("version".into(), json!(version));
         m.insert("syncStatus".into(), json!("pending"));
@@ -789,6 +793,7 @@ pub fn create_variant_matrix_tx(
         Value::Null,
         None,
         false,
+        parent.barcode.as_deref(),
         next_parent_version,
         next_parent_sync_version,
         &parent.created_at,
@@ -937,6 +942,7 @@ pub fn create_variant_matrix_tx(
             item.values.clone(),
             Some(&item.signature),
             parent.is_active,
+            None,
             0,
             1,
             &now_iso,
@@ -1091,7 +1097,7 @@ pub fn set_bundle_components_tx(
                 details: None,
             });
         }
-        if !c.quantity.is_finite() || c.quantity <= 0.0 {
+        if !c.quantity.is_finite() || round_quantity(c.quantity, 6) <= 0.0 {
             return Err(ProductVariantError::BadRequest {
                 error_code: None,
                 message: "Component quantity must be positive".to_string(),
@@ -1275,5 +1281,16 @@ mod tests {
         assert_eq!(preview[0].sku, "CAM-01-M-CAFE");
         assert_eq!(preview[0].signature, r#"{"Talla":"M","Color":"Café"}"#);
         assert_eq!(preview[0].name, "Camiseta Básica · M / Café");
+    }
+
+    #[test]
+    fn sku_token_matches_js_nfd_and_unicode_uppercase() {
+        assert_eq!(sku_token("1º"), "1");
+        assert_eq!(sku_token("2ª"), "2");
+        assert_eq!(sku_token("Nº 1"), "N-1");
+        assert_eq!(sku_token("10m²"), "10M");
+        assert_eq!(sku_token("½ Litro"), "LITRO");
+        assert_eq!(sku_token("Café™"), "CAFE");
+        assert_eq!(sku_token("Maß"), "MASS");
     }
 }

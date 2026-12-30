@@ -6,7 +6,7 @@ use pv_db::employee_time_off::{
     create_time_off_tx, get_time_off, list_time_off, list_time_off_events,
 };
 use pv_db::employment_contracts::list_workforce_employees;
-use pv_db::labor_policy::{parse_iso_ms, parse_workforce_date};
+use pv_db::labor_policy::{is_utc_iso_datetime, parse_workforce_date};
 use pv_db::locale::BusinessClockError;
 use pv_db::{ensure_tenant_site, js_string_len};
 use serde::Deserialize;
@@ -38,8 +38,8 @@ fn sanitize_time_off_err(err: TrpcError) -> TrpcError {
 fn map_clock_err(err: BusinessClockError) -> TrpcError {
     match err {
         BusinessClockError::InvalidTimezone => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Tenant timezone configuration is invalid",
+            TrpcCode::PreconditionFailed,
+            "Tenant business timezone is unsupported",
         )
         .with_error_code("TENANT_TIMEZONE_INVALID"),
         BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => TrpcError::new(
@@ -368,7 +368,7 @@ pub async fn list(
         let cursor = match raw.cursor {
             None => None,
             Some(c) => {
-                if parse_iso_ms(&c.created_at).is_none() {
+                if !is_utc_iso_datetime(&c.created_at) {
                     return Err(
                         TrpcError::new(TrpcCode::BadRequest, "Invalid cursor.createdAt")
                             .with_zod_field_error("cursor", "Invalid ISO datetime"),

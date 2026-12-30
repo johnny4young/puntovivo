@@ -296,9 +296,8 @@ pub async fn clock_out(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    if let Some(v) = raw_input
-        && serde_json::from_value::<ClockOutInput>(v).is_err()
-    {
+    let is_valid = raw_input.is_some_and(|v| serde_json::from_value::<ClockOutInput>(v).is_ok());
+    if !is_valid {
         let err = TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid employeeShifts.clockOut input",
@@ -454,9 +453,8 @@ pub async fn breaks_start(
         Ok(CriticalCommandGate::Proceed(c)) => c,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    if let Some(v) = raw_input
-        && serde_json::from_value::<ClockOutInput>(v).is_err()
-    {
+    let is_valid = raw_input.is_some_and(|v| serde_json::from_value::<ClockOutInput>(v).is_ok());
+    if !is_valid {
         let err = TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid employeeShifts.breaks.start input",
@@ -555,9 +553,8 @@ pub async fn breaks_end(
         Ok(CriticalCommandGate::Proceed(c)) => c,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    if let Some(v) = raw_input
-        && serde_json::from_value::<ClockOutInput>(v).is_err()
-    {
+    let is_valid = raw_input.is_some_and(|v| serde_json::from_value::<ClockOutInput>(v).is_ok());
+    if !is_valid {
         let err = TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid employeeShifts.breaks.end input",

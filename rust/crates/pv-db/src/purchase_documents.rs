@@ -223,9 +223,16 @@ pub fn decode_and_verify_purchase_document(
             "Document payload is not valid base64".to_string(),
         ));
     }
+    if body_end == 0 {
+        return Err(PurchaseDocumentError::BadRequest(
+            "Document payload is empty".to_string(),
+        ));
+    }
     let decoded = BASE64_STANDARD
         .decode(cleaned.as_bytes())
-        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(cleaned.as_bytes()))
+        .or_else(|_| {
+            base64::engine::general_purpose::STANDARD_NO_PAD.decode(&cleaned.as_bytes()[..body_end])
+        })
         .map_err(|_| {
             PurchaseDocumentError::BadRequest("Document payload is not valid base64".to_string())
         })?;
@@ -300,7 +307,11 @@ pub fn attach_purchase_document_tx(
     );
     if let Err(err) = insert_res {
         if let rusqlite::Error::SqliteFailure(se, _) = &err
-            && se.code == rusqlite::ErrorCode::ConstraintViolation
+            && matches!(
+                se.extended_code,
+                rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                    | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+            )
         {
             return Err(PurchaseDocumentError::Conflict(
                 "This purchase already has an attached document",
@@ -423,5 +434,68 @@ mod tests {
             wrong_mime,
             Err(PurchaseDocumentError::BadRequest(_))
         ));
+    }
+
+    #[test]
+    fn padding_only_payload_reports_empty_and_non_canonical_padding_decodes() {
+        for raw in ["==", "="] {
+            let err = decode_and_verify_purchase_document(raw, "application/pdf").unwrap_err();
+            assert!(
+                matches!(err, PurchaseDocumentError::BadRequest(ref msg) if msg == "Document payload is empty"),
+                "expected empty error for {raw}, got {err:?}"
+            );
+        }
+        // "%PDF-1.7" is 8 bytes; verify non-canonical trailing '=' still decodes cleanly.
+        let pdf_9 = b"%PDF-1.7\n";
+        let unpadded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(pdf_9);
+        assert_eq!(unpadded.len() % 4, 0);
+        let pdf_7 = b"%PDF-1.";
+        let non_canonical = format!(
+            "{}=",
+            base64::engine::general_purpose::STANDARD_NO_PAD.encode(pdf_7)
+        );
+        let (decoded, _) =
+            decode_and_verify_purchase_document(&non_canonical, "application/pdf").unwrap();
+        assert_eq!(decoded, pdf_7);
+    }
+
+    #[test]
+    fn attach_document_only_maps_unique_constraints_to_conflict() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE purchases (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL);
+             CREATE TABLE purchase_documents (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                purchase_id TEXT NOT NULL,
+                file_name TEXT,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                payload_hash TEXT NOT NULL,
+                uploaded_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                CHECK (size_bytes < 5)
+             );
+             CREATE TABLE audit_logs (id TEXT PRIMARY KEY);
+             INSERT INTO purchases (id, tenant_id) VALUES ('p1', 't1');",
+        )
+        .unwrap();
+        let err = attach_purchase_document_tx(
+            &mut conn,
+            None,
+            "t1",
+            "u1",
+            "p1",
+            Some("inv.pdf"),
+            "application/pdf",
+            b"%PDF-1.7",
+            "0000",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, PurchaseDocumentError::Db(_)),
+            "CHECK constraint must not be mapped to Conflict, got {err:?}"
+        );
     }
 }

@@ -7,7 +7,7 @@ use pv_db::employee_shift_swaps::{
 };
 use pv_db::employee_shifts::EmployeeShiftCommandMeta;
 use pv_db::js_string_len;
-use pv_db::labor_policy::parse_iso_ms;
+use pv_db::labor_policy::is_utc_iso_datetime;
 use pv_db::locale::BusinessClockError;
 use serde::Deserialize;
 use serde_json::Value;
@@ -38,8 +38,8 @@ fn sanitize_schedule_err(err: TrpcError) -> TrpcError {
 fn map_clock_err(err: BusinessClockError) -> TrpcError {
     match err {
         BusinessClockError::InvalidTimezone => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Tenant timezone configuration is invalid",
+            TrpcCode::PreconditionFailed,
+            "Tenant business timezone is unsupported",
         )
         .with_error_code("TENANT_TIMEZONE_INVALID"),
         BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => TrpcError::new(
@@ -252,7 +252,7 @@ fn parse_shift_cursor(raw: Option<ShiftCursorRaw>) -> Result<Option<(String, Str
     match raw {
         None => Ok(None),
         Some(c) => {
-            if parse_iso_ms(&c.starts_at).is_none() {
+            if !is_utc_iso_datetime(&c.starts_at) {
                 return Err(
                     TrpcError::new(TrpcCode::BadRequest, "Invalid cursor.startsAt")
                         .with_zod_field_error("cursor", "Invalid ISO datetime"),
@@ -270,7 +270,7 @@ fn parse_request_cursor(
     match raw {
         None => Ok(None),
         Some(c) => {
-            if parse_iso_ms(&c.created_at).is_none() {
+            if !is_utc_iso_datetime(&c.created_at) {
                 return Err(
                     TrpcError::new(TrpcCode::BadRequest, "Invalid cursor.createdAt")
                         .with_zod_field_error("cursor", "Invalid ISO datetime"),

@@ -4,7 +4,7 @@
 //! - `packages/server/src/services/labor/schedule-plan-admission.ts`
 //! - `packages/server/src/application/workforce/schedule-plans.ts`
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use chrono::{Datelike, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -18,15 +18,15 @@ use crate::employee_shifts::EmployeeShiftCommandMeta;
 use crate::idempotency::complete_command_in_tx;
 use crate::labor_policy::{
     AvailabilitySlot, MAX_LIST_DAYS, MAX_SHIFT_DURATION_MS, add_calendar_days_strict,
-    availability_slots_allow_shift, manager_can_target, parse_iso_ms, parse_workforce_date,
-    visible_roles_for_actor, zoned_wall_time_to_iso,
+    availability_slots_allow_shift, manager_can_target, parse_canonical_time, parse_iso_ms,
+    parse_workforce_date, visible_roles_for_actor, zoned_wall_time_to_iso,
 };
 use crate::locale::{
     BusinessClockError, TenantBusinessClock, assert_tenant_business_clock_current,
     resolve_tenant_business_clock,
 };
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
-use crate::{DbError, nanoid_21, now_iso_utc};
+use crate::{DbError, js_string_len, nanoid_21, now_iso_utc};
 
 pub const MAX_RECURRENCE_RULES: usize = 100;
 pub const MAX_RECURRENCE_OCCURRENCES: usize = 1_000;
@@ -172,6 +172,34 @@ pub fn expand_schedule_recurrence(
     }
     if parse_supported_timezone(time_zone).is_none() {
         return Err(recurrence_invalid());
+    }
+
+    let mut seen_rule_ids: HashSet<&str> = HashSet::with_capacity(input.rules.len());
+    for rule in &input.rules {
+        let id = rule.id.trim();
+        let user_id = rule.user_id.trim();
+        if id.is_empty()
+            || !seen_rule_ids.insert(id)
+            || user_id.is_empty()
+            || !(1..=4).contains(&rule.interval_weeks)
+            || rule.weekdays.is_empty()
+            || !(0..=1).contains(&rule.end_day_offset)
+            || parse_canonical_time(&rule.start_time).is_none()
+            || parse_canonical_time(&rule.end_time).is_none()
+            || (rule.end_day_offset == 0 && rule.end_time <= rule.start_time)
+            || rule
+                .notes
+                .as_deref()
+                .is_some_and(|n| js_string_len(n.trim()) > 500)
+        {
+            return Err(recurrence_invalid());
+        }
+        let mut seen_days: HashSet<i64> = HashSet::with_capacity(rule.weekdays.len());
+        for &day in &rule.weekdays {
+            if !(1..=7).contains(&day) || !seen_days.insert(day) {
+                return Err(recurrence_invalid());
+            }
+        }
     }
 
     let mut pending: Vec<(&ScheduleRecurrenceRule, String)> = Vec::new();
@@ -744,6 +772,16 @@ fn assert_plan_preflight_current_tx(
 // READS
 // ============================================================================
 
+fn read_plan_snapshot_deferred(
+    conn: &mut Connection,
+    tenant_id: &str,
+    actor_role: &str,
+    id: &str,
+) -> Result<SchedulePlanSnapshot, SchedulePlanError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    read_plan_snapshot_conn(&tx, tenant_id, actor_role, id)
+}
+
 pub fn get_schedule_plan_display(
     conn: &mut Connection,
     tenant_id: &str,
@@ -1129,7 +1167,7 @@ pub fn regenerate_schedule_plan_tx(
     reason: &str,
 ) -> Result<SchedulePlanMutationResult, SchedulePlanError> {
     let clock = resolve_tenant_business_clock(conn, tenant_id, Utc::now())?;
-    let before = read_plan_snapshot_conn(conn, tenant_id, actor_role, id)?;
+    let before = read_plan_snapshot_deferred(conn, tenant_id, actor_role, id)?;
     assert_draft(&before, expected_version)?;
     let digest = plan_digest(&before);
     let user_ids: Vec<String> = recurrence.rules.iter().map(|r| r.user_id.clone()).collect();
@@ -1266,7 +1304,7 @@ pub fn publish_schedule_plan_tx(
     expected_version: i64,
 ) -> Result<SchedulePlanMutationResult, SchedulePlanError> {
     let clock = resolve_tenant_business_clock(conn, tenant_id, Utc::now())?;
-    let before = read_plan_snapshot_conn(conn, tenant_id, actor_role, id)?;
+    let before = read_plan_snapshot_deferred(conn, tenant_id, actor_role, id)?;
     assert_draft(&before, expected_version)?;
     let mut users_before: Vec<String> = before
         .plan
@@ -1388,4 +1426,65 @@ pub fn publish_schedule_plan_tx(
     )?;
     tx.commit()?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_rule() -> ScheduleRecurrenceRule {
+        ScheduleRecurrenceRule {
+            id: "r1".to_string(),
+            user_id: "u1".to_string(),
+            weekdays: vec![1, 3],
+            interval_weeks: 1,
+            start_time: "08:00".to_string(),
+            end_time: "12:00".to_string(),
+            end_day_offset: 0,
+            notes: None,
+        }
+    }
+
+    fn base_input(rules: Vec<ScheduleRecurrenceRule>) -> ScheduleRecurrenceInput {
+        ScheduleRecurrenceInput {
+            site_id: "s1".to_string(),
+            from_date: "2026-06-01".to_string(),
+            until_date: "2026-06-08".to_string(),
+            anchor_week_start: "2026-06-01".to_string(),
+            rules,
+        }
+    }
+
+    #[test]
+    fn expand_schedule_recurrence_rejects_invalid_rules_without_panicking() {
+        let mut zero_interval = base_rule();
+        zero_interval.interval_weeks = 0;
+        assert!(expand_schedule_recurrence(&base_input(vec![zero_interval]), "UTC").is_err());
+
+        let mut bad_day = base_rule();
+        bad_day.weekdays = vec![1, 8];
+        assert!(expand_schedule_recurrence(&base_input(vec![bad_day]), "UTC").is_err());
+
+        let mut dup_day = base_rule();
+        dup_day.weekdays = vec![1, 1];
+        assert!(expand_schedule_recurrence(&base_input(vec![dup_day]), "UTC").is_err());
+
+        let mut bad_offset = base_rule();
+        bad_offset.end_day_offset = 2;
+        assert!(expand_schedule_recurrence(&base_input(vec![bad_offset]), "UTC").is_err());
+
+        let mut reversed_time = base_rule();
+        reversed_time.start_time = "14:00".to_string();
+        reversed_time.end_time = "14:00".to_string();
+        assert!(expand_schedule_recurrence(&base_input(vec![reversed_time]), "UTC").is_err());
+
+        let mut long_notes = base_rule();
+        long_notes.notes = Some("a".repeat(501));
+        assert!(expand_schedule_recurrence(&base_input(vec![long_notes]), "UTC").is_err());
+
+        let r1 = base_rule();
+        let mut r2 = base_rule();
+        r2.weekdays = vec![2];
+        assert!(expand_schedule_recurrence(&base_input(vec![r1, r2]), "UTC").is_err());
+    }
 }

@@ -759,6 +759,22 @@ struct SwitchStaffInput {
     pin: String,
 }
 
+fn staff_pin_rate_limit_err(exc: pv_db::auth::RateLimitExceeded) -> TrpcError {
+    TrpcError::new(
+        TrpcCode::TooManyRequests,
+        format!(
+            "Too many credential attempts. Try again in {} seconds.",
+            exc.seconds_until_reset
+        ),
+    )
+    .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+    .with_details(json!({
+        "kind": exc.kind,
+        "max": exc.max,
+        "secondsUntilReset": exc.seconds_until_reset,
+    }))
+}
+
 pub async fn switch_staff(
     state: &AppState,
     ctx: &RequestContext,
@@ -824,20 +840,7 @@ pub async fn switch_staff(
                 if let Some(exc) =
                     check_staff_pin(conn, &tenant_id, &actor_id, &target_id, now_epoch_ms())?
                 {
-                    return Err(TrpcError::new(
-                        TrpcCode::TooManyRequests,
-                        format!(
-                            "Too many credential attempts. Try again in {} seconds.",
-                            exc.seconds_until_reset
-                        ),
-                    )
-                    .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
-                    .with_details(json!({
-                        "kind": exc.kind,
-                        "key": exc.key,
-                        "max": exc.max,
-                        "secondsUntilReset": exc.seconds_until_reset,
-                    })));
+                    return Err(staff_pin_rate_limit_err(exc));
                 }
                 Ok(())
             })?;
@@ -857,6 +860,19 @@ pub async fn switch_staff(
     let slot = argon2_slot().await;
 
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let exceeded = db.with_conn(|conn| {
+            check_staff_pin(
+                conn,
+                &tenant_id,
+                &actor.id,
+                &parsed.target_user_id,
+                now_epoch_ms(),
+            )
+        })?;
+        if let Some(exc) = exceeded {
+            drop(slot);
+            return Err(staff_pin_rate_limit_err(exc));
+        }
         let target = db
             .with_conn(|conn| find_switch_staff_target(conn, &tenant_id, &parsed.target_user_id))?;
         let verify_hash = target

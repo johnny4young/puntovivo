@@ -1004,8 +1004,11 @@ pub async fn get_variant_matrix_handler(
                 )
             })
             .map_err(map_product_variant_err)?;
-        let val = serde_json::to_value(matrix)
+        let mut val = serde_json::to_value(matrix)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        if let Some(parent_obj) = val.get_mut("parent").and_then(Value::as_object_mut) {
+            parent_obj.remove("siteStock");
+        }
         Ok(ProcedureOutput::ok(val))
     })
     .await;
@@ -1298,7 +1301,7 @@ pub async fn set_bundle_components_handler(
                 "Component product is required",
             )));
         }
-        if !item.quantity.is_finite() || item.quantity <= 0.0 {
+        if !item.quantity.is_finite() || (item.quantity * 1_000_000.0).round() <= 0.0 {
             return ProcedureOutcome::Handled(Err(TrpcError::new(
                 TrpcCode::BadRequest,
                 "Component quantity must be greater than zero",

@@ -78,8 +78,8 @@ fn map_reason(reason: EmploymentContractReason) -> TrpcError {
 fn map_clock_err(err: BusinessClockError) -> TrpcError {
     match err {
         BusinessClockError::InvalidTimezone => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Tenant timezone configuration is invalid",
+            TrpcCode::PreconditionFailed,
+            "Tenant business timezone is unsupported",
         )
         .with_error_code("TENANT_TIMEZONE_INVALID"),
         BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => TrpcError::new(
@@ -174,13 +174,13 @@ fn validate_contract_money(v: f64, field: &str) -> Result<f64, TrpcError> {
         return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid amount")
             .with_zod_field_error(field, "Amount must be a non-negative finite number"));
     }
-    if (round_money(v) - v).abs() > f64::EPSILON {
+    if round_money(v) != v {
         return Err(
             TrpcError::new(TrpcCode::BadRequest, "Use at most two decimal places")
                 .with_zod_field_error(field, "Use at most two decimal places"),
         );
     }
-    Ok(v)
+    Ok(if v == 0.0 { 0.0 } else { v })
 }
 
 fn validate_limit(raw: Option<i64>, default: i64) -> Result<i64, TrpcError> {

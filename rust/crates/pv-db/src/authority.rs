@@ -454,7 +454,7 @@ pub fn read_claimable_pairing_code(
         conn.execute(
             "UPDATE device_pairing_codes
              SET status = 'expired', updated_at = ?1
-             WHERE tenant_id = ?2 AND id = ?3",
+             WHERE tenant_id = ?2 AND id = ?3 AND status = 'pending'",
             params![now_iso, tenant_id, code_id],
         )?;
         return Ok(ReadClaimablePairingCodeOutcome::Expired);
@@ -504,7 +504,29 @@ pub fn claim_pairing_code_in_tx(
         });
     }
 
-    let now_iso = now_iso_utc();
+    let now = Utc::now();
+    let now_ms = now.timestamp_millis();
+    let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let current: Option<(String, String)> = tx
+        .query_row(
+            "SELECT status, expires_at FROM device_pairing_codes
+             WHERE tenant_id = ?1 AND id = ?2 LIMIT 1",
+            params![tenant_id, pairing_code.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((current_status, current_expires_at)) = current else {
+        return Err(AuthorityError::PairingCodeInvalid);
+    };
+    if current_status != "pending" {
+        return Err(AuthorityError::PairingCodeUsed {
+            status: current_status,
+        });
+    }
+    if parse_iso_ms(&current_expires_at).is_some_and(|exp| exp <= now_ms) {
+        return Err(AuthorityError::PairingCodeExpired);
+    }
+
     let claimed = tx.execute(
         "UPDATE device_pairing_codes
          SET status = 'claimed', claimed_by_device_id = ?1, claimed_at = ?2, updated_at = ?2
@@ -513,7 +535,7 @@ pub fn claim_pairing_code_in_tx(
     )?;
     if claimed != 1 {
         return Err(AuthorityError::PairingCodeUsed {
-            status: pairing_code.status.clone(),
+            status: current_status,
         });
     }
 
@@ -892,5 +914,75 @@ mod tests {
                 assert!(PAIRING_ALPHABET.contains(&b));
             }
         }
+    }
+
+    #[test]
+    fn pairing_code_expiry_guards_claimed_rows_and_rechecks_on_claim() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE device_pairing_codes (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                site_id TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                status TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                claimed_by_device_id TEXT,
+                claimed_at TEXT,
+                updated_at TEXT NOT NULL
+             );
+             CREATE TABLE devices (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                is_active INTEGER NOT NULL,
+                authority_role TEXT,
+                paired_site_id TEXT,
+                last_seen_at TEXT,
+                updated_at TEXT
+             );
+             INSERT INTO devices (id, tenant_id, kind, is_active) VALUES ('d1', 't1', 'hub_client', 1);
+             INSERT INTO device_pairing_codes (id, tenant_id, site_id, code_hash, status, expires_at, updated_at)
+             VALUES ('c1', 't1', 's1', 'unused', 'pending', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+
+        let tx = conn.transaction().unwrap();
+        let err = claim_pairing_code_in_tx(
+            &tx,
+            None,
+            "t1",
+            &ClaimablePairingCode {
+                id: "c1".to_string(),
+                site_id: "s1".to_string(),
+                status: "pending".to_string(),
+            },
+            "ABCD-2345",
+            "d1",
+            "u1",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, AuthorityError::PairingCodeExpired),
+            "expected PairingCodeExpired, got {err:?}"
+        );
+        tx.rollback().unwrap();
+
+        let hash = hash_pairing_code("t1", "ABCD-2345");
+        conn.execute(
+            "UPDATE device_pairing_codes SET code_hash = ?1, status = 'claimed' WHERE id = 'c1'",
+            [hash],
+        )
+        .unwrap();
+        let res = read_claimable_pairing_code(&conn, "t1", "ABCD-2345");
+        assert!(matches!(res, Err(AuthorityError::PairingCodeUsed { .. })));
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM device_pairing_codes WHERE id = 'c1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "claimed");
     }
 }

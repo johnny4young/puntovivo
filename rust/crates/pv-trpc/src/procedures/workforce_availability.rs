@@ -8,7 +8,8 @@ use pv_db::employee_availability::{
 use pv_db::employee_shifts::EmployeeShiftCommandMeta;
 use pv_db::js_string_len;
 use pv_db::labor_policy::{
-    AvailabilitySlot, parse_iso_ms, parse_workforce_date, validate_and_sort_availability_slots,
+    AvailabilitySlot, is_utc_iso_datetime, parse_workforce_date,
+    validate_and_sort_availability_slots,
 };
 use pv_db::locale::BusinessClockError;
 use serde::Deserialize;
@@ -43,8 +44,8 @@ fn sanitize_availability_err(err: TrpcError) -> TrpcError {
 fn map_clock_err(err: BusinessClockError) -> TrpcError {
     match err {
         BusinessClockError::InvalidTimezone => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Tenant timezone configuration is invalid",
+            TrpcCode::PreconditionFailed,
+            "Tenant business timezone is unsupported",
         )
         .with_error_code("TENANT_TIMEZONE_INVALID"),
         BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => TrpcError::new(
@@ -256,7 +257,7 @@ pub async fn list(
         let cursor = match raw.cursor {
             None => None,
             Some(c) => {
-                if parse_iso_ms(&c.created_at).is_none() {
+                if !is_utc_iso_datetime(&c.created_at) {
                     return Err(
                         TrpcError::new(TrpcCode::BadRequest, "Invalid cursor.createdAt")
                             .with_zod_field_error("cursor", "Invalid ISO datetime"),

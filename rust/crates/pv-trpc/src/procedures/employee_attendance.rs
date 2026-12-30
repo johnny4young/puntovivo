@@ -9,7 +9,7 @@ use pv_db::employee_attendance::{
     list_reconciliation_candidates, record_attendance_reconciliation_tx,
 };
 use pv_db::employee_shifts::EmployeeShiftCommandMeta;
-use pv_db::labor_policy::{parse_canonical_date, parse_canonical_time, parse_iso_ms};
+use pv_db::labor_policy::{is_utc_iso_datetime, is_yyyy_mm_dd_format, parse_canonical_time};
 use pv_db::locale::BusinessClockError;
 use pv_db::{ensure_tenant_site, js_string_len};
 use serde::Deserialize;
@@ -29,8 +29,8 @@ const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_990;
 fn map_clock_err(err: BusinessClockError) -> TrpcError {
     match err {
         BusinessClockError::InvalidTimezone => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Tenant timezone configuration is invalid",
+            TrpcCode::PreconditionFailed,
+            "Tenant business timezone is unsupported",
         )
         .with_error_code("TENANT_TIMEZONE_INVALID"),
         BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => TrpcError::new(
@@ -103,7 +103,7 @@ fn require_role(
 }
 
 fn validate_date(val: &str, field: &str) -> Result<(), TrpcError> {
-    if parse_canonical_date(val).is_none() {
+    if !is_yyyy_mm_dd_format(val) {
         return Err(TrpcError::new(TrpcCode::BadRequest, "Use YYYY-MM-DD")
             .with_zod_field_error(field, "Use YYYY-MM-DD"));
     }
@@ -173,6 +173,11 @@ pub async fn list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_role(state, ctx, "employeeShifts.attendance.list", false, None) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
     let parsed: RawListAttendanceInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -209,16 +214,15 @@ pub async fn list(
         Ok(v) => v,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    let (user, tenant_id) = match require_role(
-        state,
-        ctx,
-        "employeeShifts.attendance.list",
-        false,
-        site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let (Some(paired), Some(req_site)) = (ctx.paired_site_id.as_deref(), site_id.as_deref())
+        && req_site != paired
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "This terminal is paired to a different site and cannot operate on the requested site",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -275,6 +279,11 @@ pub async fn export(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_role(state, ctx, "employeeShifts.attendance.export", false, None) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
     let parsed: RawExportAttendanceInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -305,16 +314,15 @@ pub async fn export(
         Ok(v) => v,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    let (user, tenant_id) = match require_role(
-        state,
-        ctx,
-        "employeeShifts.attendance.export",
-        false,
-        site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let (Some(paired), Some(req_site)) = (ctx.paired_site_id.as_deref(), site_id.as_deref())
+        && req_site != paired
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "This terminal is paired to a different site and cannot operate on the requested site",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -354,6 +362,11 @@ pub async fn costs(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_user, tenant_id) =
+        match require_role(state, ctx, "employeeShifts.attendance.costs", true, None) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
     let parsed: RawExportAttendanceInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -384,16 +397,15 @@ pub async fn costs(
         Ok(v) => v,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    let (_user, tenant_id) = match require_role(
-        state,
-        ctx,
-        "employeeShifts.attendance.costs",
-        true,
-        site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let (Some(paired), Some(req_site)) = (ctx.paired_site_id.as_deref(), site_id.as_deref())
+        && req_site != paired
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "This terminal is paired to a different site and cannot operate on the requested site",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
@@ -468,6 +480,16 @@ pub async fn plan_actual_list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(
+        state,
+        ctx,
+        "employeeShifts.attendance.planActual.list",
+        false,
+        None,
+    ) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
     let parsed: RawListPlanActualInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -508,7 +530,7 @@ pub async fn plan_actual_list(
         None => None,
         Some(c) => {
             let cid = c.id.trim().to_string();
-            if cid.is_empty() || parse_iso_ms(&c.starts_at).is_none() {
+            if cid.is_empty() || !is_utc_iso_datetime(&c.starts_at) {
                 return ProcedureOutcome::Handled(Err(TrpcError::new(
                     TrpcCode::BadRequest,
                     "Invalid planActual cursor",
@@ -520,16 +542,15 @@ pub async fn plan_actual_list(
             })
         }
     };
-    let (user, tenant_id) = match require_role(
-        state,
-        ctx,
-        "employeeShifts.attendance.planActual.list",
-        false,
-        site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let (Some(paired), Some(req_site)) = (ctx.paired_site_id.as_deref(), site_id.as_deref())
+        && req_site != paired
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "This terminal is paired to a different site and cannot operate on the requested site",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {

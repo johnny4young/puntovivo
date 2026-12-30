@@ -6597,3 +6597,357 @@ async fn workforce_shift_swaps_and_schedule_plans_contract() {
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn pr887_review_regression_contract() {
+    let shop = Shop::new(
+        "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+         VALUES ('mgr', 't', 'mgr@t.co', 'Manager',
+                 (SELECT password_hash FROM users WHERE id = 'm'), 'manager');
+         INSERT INTO products (id, tenant_id, name, sku, barcode, price, cost, tracks_stock, is_active)
+         VALUES ('p-shirt', 't', 'Camisa', 'CAM-1', '7701234567897', 50000, 20000, 1, 1),
+                ('p-combo', 't', 'Combo', 'CMB-1', NULL, 15000, 0, 0, 1),
+                ('p-comp1', 't', 'Cafe', 'CAF-1', NULL, 5000, 2000, 1, 1);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, created_at, updated_at)
+         VALUES ('dev-u', 't', 'web', 'Cashier Web', 'u', 'u', 1, '2026-01-01', '2026-01-01'),
+                ('dev-m', 't', 'web', 'Admin Web', 'm', 'm', 1, '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let mgr_token = login(&app, "mgr@t.co").await;
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. auth.switchStaff rate-limit errorDetails omits internal composite key.
+    let mut set_pin_req = command(
+        &admin_token,
+        "users.setStaffPin",
+        &json!({ "id": "u", "pin": "482913" }),
+        1,
+    );
+    set_pin_req
+        .headers_mut()
+        .insert("x-device-id", "dev-m".parse().unwrap());
+    let set_pin = send(&app, set_pin_req).await;
+    assert!(set_pin.get("result").is_some(), "{set_pin}");
+    for _ in 0..5 {
+        let mut bad = signed(
+            &admin_token,
+            post_mutation(
+                "auth.switchStaff",
+                &json!({ "targetUserId": "u", "pin": "000000" }),
+            ),
+        );
+        bad.headers_mut()
+            .insert("x-device-id", "dev-m".parse().unwrap());
+        let resp = send(&app, bad).await;
+        assert_eq!(
+            resp["error"]["data"]["errorCode"], "AUTH_STAFF_PIN_INVALID",
+            "{resp}"
+        );
+    }
+    let mut throttled = signed(
+        &admin_token,
+        post_mutation(
+            "auth.switchStaff",
+            &json!({ "targetUserId": "u", "pin": "482913" }),
+        ),
+    );
+    throttled
+        .headers_mut()
+        .insert("x-device-id", "dev-m".parse().unwrap());
+    let throttled_resp = send(&app, throttled).await;
+    assert_eq!(
+        throttled_resp["error"]["data"]["errorCode"], "AUTH_RATE_LIMIT_EXCEEDED",
+        "{throttled_resp}"
+    );
+    assert!(
+        throttled_resp["error"]["data"]["errorDetails"]
+            .get("key")
+            .is_none(),
+        "must not leak internal key: {throttled_resp}"
+    );
+
+    // 2. auth.recoverWithCode concurrent burst enforces the 5-attempt cap atomically.
+    let mut handles = Vec::new();
+    for _ in 0..6 {
+        let router = app.clone();
+        handles.push(tokio::spawn(async move {
+            send(
+                &router,
+                post_mutation(
+                    "auth.recoverWithCode",
+                    &json!({
+                        "email": "burst@t.co",
+                        "recoveryCode": "AAAA-BBBB-CCCC-DDDD-EEEE",
+                        "newPassword": "NewPassword123!"
+                    }),
+                ),
+            )
+            .await
+        }));
+    }
+    let mut rate_limited = 0usize;
+    for h in handles {
+        let resp = h.await.unwrap();
+        if resp["error"]["data"]["errorCode"] == "AUTH_RATE_LIMIT_EXCEEDED" {
+            rate_limited += 1;
+        }
+    }
+    assert_eq!(
+        rate_limited, 1,
+        "exactly 1 of 6 concurrent recovery attempts must be rate limited"
+    );
+
+    // 3. createVariantMatrix preserves parent barcode in sync_outbox; getVariantMatrix omits siteStock.
+    let created = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "products.createVariantMatrix",
+                &json!({
+                    "parentProductId": "p-shirt",
+                    "axes": [{ "name": "Talla", "values": ["M"] }]
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        created["result"]["data"]["variants"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{created}"
+    );
+    let db = Connection::open(shop.config.db_path.clone()).unwrap();
+    let parent_payload: String = db
+        .query_row(
+            "SELECT payload FROM sync_outbox
+             WHERE entity_type = 'products' AND entity_id = 'p-shirt' AND operation = 'update'
+             ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let parent_json: Value = serde_json::from_str(&parent_payload).unwrap();
+    assert_eq!(parent_json["barcode"], "7701234567897", "{parent_json}");
+    let variant_id = created["result"]["data"]["variants"][0]["id"]
+        .as_str()
+        .unwrap();
+    let variant_payload: String = db
+        .query_row(
+            "SELECT payload FROM sync_outbox
+             WHERE entity_type = 'products' AND entity_id = ?1 AND operation = 'create'
+             ORDER BY rowid DESC LIMIT 1",
+            [variant_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let variant_json: Value = serde_json::from_str(&variant_payload).unwrap();
+    assert!(variant_json["barcode"].is_null(), "{variant_json}");
+
+    let matrix = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "products.getVariantMatrix",
+                Some(&json!({ "parentProductId": "p-shirt" })),
+            ),
+        ),
+    )
+    .await;
+    assert!(
+        matrix["result"]["data"]["parent"]
+            .get("siteStock")
+            .is_none(),
+        "getVariantMatrix parent must omit siteStock: {matrix}"
+    );
+
+    // 4. setBundleComponents rejects tiny positive quantities that round to 0.
+    let tiny_bundle = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "products.setBundleComponents",
+                &json!({
+                    "productId": "p-combo",
+                    "components": [{ "componentProductId": "p-comp1", "quantity": 1e-7 }]
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        tiny_bundle["error"]["data"]["code"], "BAD_REQUEST",
+        "{tiny_bundle}"
+    );
+
+    // 5. Invalid calendar date returns domain errorCode SCHEDULE_WINDOW_INVALID.
+    let mut bad_date = command(
+        &admin_token,
+        "employeeShifts.schedule.create",
+        &json!({
+            "userId": "u",
+            "siteId": "s",
+            "startDate": "2026-02-30",
+            "startTime": "08:00",
+            "endDate": "2026-02-30",
+            "endTime": "12:00"
+        }),
+        2,
+    );
+    bad_date
+        .headers_mut()
+        .insert("x-device-id", "dev-m".parse().unwrap());
+    let bad_date_resp = send(&app, bad_date).await;
+    assert_eq!(
+        bad_date_resp["error"]["data"]["errorCode"], "SCHEDULE_WINDOW_INVALID",
+        "{bad_date_resp}"
+    );
+
+    // 6. Role guards execute before input validation on attendance.costs.
+    let costs_forbidden = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query("employeeShifts.attendance.costs", Some(&json!({}))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        costs_forbidden["error"]["data"]["code"], "FORBIDDEN",
+        "{costs_forbidden}"
+    );
+
+    // 7. clockOut / breaks.start / breaks.end reject omitted input body.
+    for (idx, path) in [
+        "employeeShifts.clockOut",
+        "employeeShifts.breaks.start",
+        "employeeShifts.breaks.end",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let req = Request::post(format!("/api/trpc/{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {cashier_token}"))
+            .header("x-device-id", "dev-u")
+            .header(
+                "x-puntovivo-envelope",
+                json!({
+                    "operationId": format!("00000000-0000-4000-8000-00000000010{idx}"),
+                    "idempotencyKey": format!("11111111-1111-4000-8000-00000000010{idx}"),
+                    "clientCreatedAt": "2026-06-15T12:00:00.000Z"
+                })
+                .to_string(),
+            )
+            .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+            .body(Body::empty())
+            .unwrap();
+        let resp = send(&app, req).await;
+        assert_eq!(
+            resp["error"]["data"]["code"], "BAD_REQUEST",
+            "{path} must reject omitted input: {resp}"
+        );
+    }
+
+    // 8. workforce.contracts.create rejects sub-epsilon money values with BAD_REQUEST.
+    let mut bad_money = command(
+        &admin_token,
+        "workforce.contracts.create",
+        &json!({
+            "terms": {
+                "userId": "u",
+                "siteId": "s",
+                "contractType": "fixed_term",
+                "startsOn": "2026-06-01",
+                "endsOn": "2026-12-31",
+                "weeklyMinutes": 2400,
+                "pay": { "basis": "hourly", "amount": 1e-16 }
+            }
+        }),
+        3,
+    );
+    bad_money
+        .headers_mut()
+        .insert("x-device-id", "dev-m".parse().unwrap());
+    let bad_money_resp = send(&app, bad_money).await;
+    assert_eq!(
+        bad_money_resp["error"]["data"]["code"], "BAD_REQUEST",
+        "{bad_money_resp}"
+    );
+
+    // 9. Non-UTC cursors are rejected with BAD_REQUEST across attendance & workforce reads.
+    let offset_ts = "2026-06-01T10:00:00-05:00";
+    for (path, input) in [
+        (
+            "employeeShifts.attendance.planActual.list",
+            json!({
+                "fromDate": "2026-06-01",
+                "toDate": "2026-06-02",
+                "cursor": { "startsAt": offset_ts, "id": "abc" }
+            }),
+        ),
+        (
+            "workforce.timeOff.list",
+            json!({ "cursor": { "createdAt": offset_ts, "id": "abc" } }),
+        ),
+        (
+            "workforce.availability.list",
+            json!({ "cursor": { "createdAt": offset_ts, "id": "abc" } }),
+        ),
+        (
+            "workforce.shiftSwaps.mine",
+            json!({ "cursor": { "createdAt": offset_ts, "id": "abc" } }),
+        ),
+        (
+            "workforce.schedulePlans.list",
+            json!({ "cursor": { "createdAt": offset_ts, "id": "abc" } }),
+        ),
+    ] {
+        let resp = send(&app, signed(&admin_token, get_query(path, Some(&input)))).await;
+        assert_eq!(
+            resp["error"]["data"]["code"], "BAD_REQUEST",
+            "{path} must reject non-UTC cursor: {resp}"
+        );
+    }
+
+    // 10. Invalid tenant timezone returns PRECONDITION_FAILED (TENANT_TIMEZONE_INVALID), not 500.
+    db.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', 'Mars/Olympus')
+         ON CONFLICT(tenant_id) DO UPDATE SET timezone_override = 'Mars/Olympus'",
+        [],
+    )
+    .unwrap();
+    let mut bad_tz = command(
+        &admin_token,
+        "employeeShifts.schedule.create",
+        &json!({
+            "userId": "u",
+            "siteId": "s",
+            "startDate": "2026-06-15",
+            "startTime": "08:00",
+            "endDate": "2026-06-15",
+            "endTime": "12:00"
+        }),
+        4,
+    );
+    bad_tz
+        .headers_mut()
+        .insert("x-device-id", "dev-m".parse().unwrap());
+    let bad_tz_resp = send(&app, bad_tz).await;
+    assert_eq!(
+        bad_tz_resp["error"]["data"]["code"], "PRECONDITION_FAILED",
+        "{bad_tz_resp}"
+    );
+    assert_eq!(
+        bad_tz_resp["error"]["data"]["errorCode"], "TENANT_TIMEZONE_INVALID",
+        "{bad_tz_resp}"
+    );
+}

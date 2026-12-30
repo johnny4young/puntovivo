@@ -6,7 +6,7 @@ use pv_db::employee_schedules::{
     list_scheduled_shifts, update_scheduled_shift_tx,
 };
 use pv_db::employee_shifts::EmployeeShiftCommandMeta;
-use pv_db::labor_policy::{parse_canonical_date, parse_canonical_time};
+use pv_db::labor_policy::{is_yyyy_mm_dd_format, parse_canonical_time};
 use pv_db::locale::BusinessClockError;
 use pv_db::{ensure_tenant_site, js_string_len};
 use serde::Deserialize;
@@ -38,8 +38,8 @@ fn sanitize_schedule_err(err: TrpcError) -> TrpcError {
 fn map_clock_err(err: BusinessClockError) -> TrpcError {
     match err {
         BusinessClockError::InvalidTimezone => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Tenant timezone configuration is invalid",
+            TrpcCode::PreconditionFailed,
+            "Tenant business timezone is unsupported",
         )
         .with_error_code("TENANT_TIMEZONE_INVALID"),
         BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => TrpcError::new(
@@ -98,7 +98,7 @@ fn require_manager_or_admin(
 }
 
 fn validate_local_date(val: &str, field: &str) -> Result<(), TrpcError> {
-    if parse_canonical_date(val).is_none() {
+    if !is_yyyy_mm_dd_format(val) {
         return Err(TrpcError::new(TrpcCode::BadRequest, "Use YYYY-MM-DD")
             .with_zod_field_error(field, "Use YYYY-MM-DD"));
     }
@@ -162,6 +162,11 @@ pub async fn list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_manager_or_admin(state, ctx, "employeeShifts.schedule.list", None) {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
     let parsed: RawListScheduleInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -198,16 +203,15 @@ pub async fn list(
             Some(t)
         }
     };
-
-    let (user, tenant_id) = match require_manager_or_admin(
-        state,
-        ctx,
-        "employeeShifts.schedule.list",
-        site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let (Some(paired), Some(req_site)) = (ctx.paired_site_id.as_deref(), site_id.as_deref())
+        && req_site != paired
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "This terminal is paired to a different site and cannot operate on the requested site",
+        )
+        .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
+    }
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {

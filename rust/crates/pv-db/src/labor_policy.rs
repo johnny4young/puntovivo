@@ -100,10 +100,24 @@ pub fn zoned_wall_time_to_iso(date: &str, time: &str, time_zone: &str) -> Option
     )
 }
 
+pub fn is_yyyy_mm_dd_format(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
 pub fn parse_iso_ms(raw: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(raw)
         .ok()
         .map(|dt| dt.timestamp_millis())
+}
+
+pub fn is_utc_iso_datetime(raw: &str) -> bool {
+    raw.ends_with('Z') && raw.contains('T') && parse_iso_ms(raw).is_some()
 }
 
 pub fn calendar_date_in_tz(iso: &str, time_zone: &str) -> Option<String> {
