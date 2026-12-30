@@ -29,11 +29,12 @@ const PATCHED_FLOORS = {
   'cross-spawn': ['7.1.1'],
   dompurify: ['3.5.0'],
   'fast-uri': ['3.1.9', '4.2.3'],
-  glob: ['14.0.9'],
+  glob: ['15.0.15'],
   'ip-address': ['10.7.4'],
+  'js-yaml': ['4.3.3'],
   // Its default entry bundles brace-expansion, so this floor covers that copy too.
-  minimatch: ['11.0.25'],
-  'path-scurry': ['3.0.2'],
+  minimatch: ['11.0.31'],
+  'path-scurry': ['4.1.8'],
   tar: ['8.2.3'],
   undici: ['6.29.2', '7.30.4', '8.14.1'],
   ws: ['8.23.4'],
@@ -392,7 +393,7 @@ test('los consumidores HTTP usan un undici corregido dentro de su línea mayor',
 });
 
 // Only the packages section lists resolved versions; the lockfile's overrides
-// header repeats selectors such as glob@>=9.0.0 <14.0.9.
+// header repeats selectors such as glob@>=9.0.0 <15.0.15.
 const lockedPackages = readWorkspaceSection(lockfile, 'packages');
 for (const name of Object.keys(PATCHED_FLOORS)) {
   test(`el lockfile mantiene ${name} en su piso corregido o por encima`, () => {
@@ -495,6 +496,20 @@ test('glob brace parsing processes long comma groups without stack exhaustion', 
   const { braceExpand: expand } = require('minimatch');
   const count = 8_000;
   assert.deepEqual(expand('{' + '{a},'.repeat(count) + 'b}'), [...Array(count).fill('{a}'), 'b']);
+});
+
+test('the Sentry upload filter still works with the pinned glob', () => {
+  // It hands glob's Ignore a bare path object, which glob 15.0.16 and later reject.
+  const serverRequire = createRequire(new URL('../packages/server/package.json', import.meta.url));
+  const sentryRequire = createRequire(serverRequire.resolve('@sentry/node'));
+  const core = path.dirname(sentryRequire.resolve('@sentry/bundler-plugins/core'));
+  const { createUploadFilter } = require(path.join(core, 'upload-filter.js'));
+  const uploads = createUploadFilter({
+    sourcemaps: { assets: ['**/*.map'], ignore: ['vendor/**'] },
+  });
+  assert.equal(uploads('dist/app.js.map'), true);
+  assert.equal(uploads('vendor/lib.js.map'), false);
+  assert.equal(uploads('dist/app.js'), false);
 });
 
 test('Electron development and production packaging share the reviewed patched runtime', () => {
