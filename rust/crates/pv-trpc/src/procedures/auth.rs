@@ -2,7 +2,6 @@
 //! `auth.logout`, and `auth.switchableCashiers`.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
 
 use pv_db::auth::{
@@ -31,7 +30,6 @@ use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::context::{RequestContext, require_protected, require_tenant, verify_token_against_db};
-use crate::edge::rate_limit_network;
 use crate::envelope::{
     CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
     finish_critical_command_err_async, finish_critical_command_ok,
@@ -100,7 +98,8 @@ pub(crate) fn is_e2e_rate_limit_bypass() -> bool {
 type RateBuckets = HashMap<String, (u32, i64)>;
 
 /// Counts one call, or returns the milliseconds to wait once `max` is reached. A full map drops
-/// the bucket closest to expiry but never an exhausted one, which would lift its limit.
+/// the bucket closest to expiry, exhausted ones last. It never refuses a new key: a flood of
+/// invented addresses would lock every till out.
 fn hit_bucket(
     map: &mut RateBuckets,
     key: String,
@@ -109,16 +108,13 @@ fn hit_bucket(
     now_ms: i64,
 ) -> Result<(), i64> {
     map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
-    if map.len() >= RATE_LIMIT_MAX_BUCKETS && !map.contains_key(&key) {
-        let evicted = map
+    if map.len() >= RATE_LIMIT_MAX_BUCKETS
+        && !map.contains_key(&key)
+        && let Some(evicted) = map
             .iter()
-            .filter(|(_, (count, _))| *count < max)
-            .min_by_key(|(_, (_, reset_at))| *reset_at)
-            .map(|(k, _)| k.clone());
-        let Some(evicted) = evicted else {
-            let next_free = map.values().map(|(_, reset_at)| *reset_at).min();
-            return Err(next_free.unwrap_or(now_ms) - now_ms);
-        };
+            .min_by_key(|(_, (count, reset_at))| (*count >= max, *reset_at))
+            .map(|(k, _)| k.clone())
+    {
         map.remove(&evicted);
     }
     let (count, reset_at) = map.entry(key).or_insert((0, now_ms + window_ms));
@@ -127,16 +123,6 @@ fn hit_bucket(
     }
     *count += 1;
     Ok(())
-}
-
-/// The client a credential limit counts. Every till on a link shares `fe80::/64`, so those
-/// addresses stay whole; elsewhere one host can own a full /64.
-fn client_rate_key(client_ip: &str) -> String {
-    match client_ip.parse() {
-        Ok(IpAddr::V6(v6)) if v6.is_unicast_link_local() => client_ip.to_string(),
-        Ok(ip) => rate_limit_network(ip).to_string(),
-        Err(_) => client_ip.to_string(),
-    }
 }
 
 /// Process-local procedure rate-limit bucket mirroring `rateLimitFor` in
@@ -208,7 +194,7 @@ fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
         .unwrap_or_else(|e| e.into_inner());
     hit_bucket(
         &mut map,
-        client_rate_key(ip),
+        ip.to_string(),
         REFRESH_RATE_LIMIT_MAX,
         REFRESH_RATE_LIMIT_WINDOW_MS,
         now_ms,
@@ -1292,7 +1278,7 @@ pub async fn register_device(
     if let Err(err) = check_procedure_rate_limit(
         state.db.db_path_fingerprint(),
         "auth.registerDevice",
-        &format!("ip={}", client_rate_key(&ctx.client_ip)),
+        &format!("ip={}", ctx.client_ip),
         10,
         60 * 60_000,
     ) {
@@ -1534,7 +1520,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_full_procedure_never_forgets_a_throttled_bucket() {
+    fn a_full_procedure_forgets_a_throttled_bucket_last() {
         const FLOOD: usize = RATE_LIMIT_MAX_BUCKETS + 1;
         const MINUTE: i64 = 60_000;
         let hit = |db: &str, procedure: &str, key: &str, max, window_ms| {
@@ -1593,24 +1579,31 @@ mod tests {
             15 * MINUTE
         ));
 
-        // With every bucket exhausted, a newcomer waits instead of displacing one.
-        for i in 0..RATE_LIMIT_MAX_BUCKETS {
+        // With every bucket exhausted, a newcomer still gets in: the first to expire makes room.
+        assert!(hit("flood-full", "auth.registerDevice", "first", 1, MINUTE));
+        for i in 1..RATE_LIMIT_MAX_BUCKETS {
             assert!(hit(
                 "flood-full",
                 "auth.registerDevice",
                 &i.to_string(),
                 1,
-                MINUTE
+                60 * MINUTE
             ));
         }
-        assert!(!hit(
+        assert!(hit(
             "flood-full",
             "auth.registerDevice",
             "newcomer",
             1,
-            MINUTE
+            60 * MINUTE
         ));
-        assert!(!hit("flood-full", "auth.registerDevice", "0", 1, MINUTE));
+        assert!(!hit(
+            "flood-full",
+            "auth.registerDevice",
+            "1",
+            1,
+            60 * MINUTE
+        ));
     }
 
     #[test]

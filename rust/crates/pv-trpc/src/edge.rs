@@ -62,16 +62,12 @@ impl RateLimiter {
     }
 }
 
-/// The network a client is counted under. IPv6 counts by /64, as in `@fastify/rate-limit`.
-pub(crate) fn rate_limit_network(ip: IpAddr) -> IpAddr {
-    match ip {
+/// The address a request is counted under. IPv6 counts by /64, as in `@fastify/rate-limit`.
+fn rate_key(headers: &HeaderMap, peer: Option<SocketAddr>, authority_mode: &str) -> IpAddr {
+    match resolve_client_ip(headers, peer, authority_mode) {
         IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & (u128::MAX << 64))),
         v4 => v4,
     }
-}
-
-fn rate_key(headers: &HeaderMap, peer: Option<SocketAddr>, authority_mode: &str) -> IpAddr {
-    rate_limit_network(resolve_client_ip(headers, peer, authority_mode))
 }
 
 /// Only API calls have a budget: one page load can ask for more files than the limit allows.
