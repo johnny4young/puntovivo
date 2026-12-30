@@ -5,7 +5,8 @@
 //! OS process and renders `apps/web/dist` inside the platform WebView
 //! (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux) via `tao` + `wry`.
 
-use std::net::SocketAddr;
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -83,6 +84,100 @@ fn resolve_web_dist_dir() -> Option<PathBuf> {
     None
 }
 
+/// A failure that ends the process. `Display` is the log line; `user_message` is the dialog.
+#[derive(Debug)]
+enum StartupError {
+    PortTaken(SocketAddr),
+    UpstreamIsSelf(SocketAddr),
+    ExternalUrl,
+    Backend(String),
+}
+
+impl fmt::Display for StartupError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PortTaken(addr) => write!(f, "{addr} is already in use by another program"),
+            Self::UpstreamIsSelf(addr) => write!(
+                f,
+                "PUNTOVIVO_FASTIFY_UPSTREAM points at {addr}, the address of this app; start Fastify on another port and point the variable at it"
+            ),
+            Self::ExternalUrl => write!(
+                f,
+                "refused non-loopback PUNTOVIVO_DESKTOP_URL; only http:// loopback origins are allowed"
+            ),
+            Self::Backend(detail) => f.write_str(detail),
+        }
+    }
+}
+
+impl StartupError {
+    fn user_message(&self) -> String {
+        match self {
+            Self::PortTaken(addr) => format!(
+                "Otro programa está usando el puerto {}, que Puntovivo necesita. Cierre ese programa u otra ventana de Puntovivo y vuelva a intentarlo.",
+                addr.port()
+            ),
+            Self::UpstreamIsSelf(addr) => format!(
+                "Fastify está configurado en el puerto {}, el mismo que usa Puntovivo. Inicie Fastify en otro puerto y actualice PUNTOVIVO_FASTIFY_UPSTREAM.",
+                addr.port()
+            ),
+            Self::ExternalUrl => "PUNTOVIVO_DESKTOP_URL debe ser una dirección http:// de este equipo. Corríjala o quítela y vuelva a intentarlo.".to_string(),
+            Self::Backend(detail) => format!(
+                "Reinicie el equipo y vuelva a intentarlo. Si el problema continúa, envíe este detalle a soporte:\n\n{detail}"
+            ),
+        }
+    }
+}
+
+/// Automated runs and sessions without a display have nobody to close a dialog.
+fn can_show_dialog(is_set: impl Fn(&str) -> bool) -> bool {
+    let has_display =
+        cfg!(any(windows, target_os = "macos")) || is_set("DISPLAY") || is_set("WAYLAND_DISPLAY");
+    has_display && !is_set("CI") && !is_set("PUNTOVIVO_DESKTOP_SMOKE_MS")
+}
+
+fn exit_with(err: &StartupError) -> ! {
+    eprintln!("pv-desktop failed to start: {err}");
+    if can_show_dialog(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty())) {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("No se pudo abrir Puntovivo")
+            .set_description(err.user_message())
+            .show();
+    }
+    std::process::exit(1);
+}
+
+/// The page opens at `localhost`, so a program on any loopback address has the port, even one
+/// that would let 127.0.0.1 be bound next to it.
+async fn is_port_taken(port: u16) -> bool {
+    for ip in [
+        IpAddr::from(Ipv4Addr::LOCALHOST),
+        Ipv6Addr::LOCALHOST.into(),
+    ] {
+        let connect = tokio::net::TcpStream::connect((ip, port));
+        if matches!(
+            tokio::time::timeout(Duration::from_millis(200), connect).await,
+            Ok(Ok(_))
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+async fn listen(addr: SocketAddr) -> Result<tokio::net::TcpListener, StartupError> {
+    if addr.port() != 0 && is_port_taken(addr.port()).await {
+        return Err(StartupError::PortTaken(addr));
+    }
+    tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => StartupError::PortTaken(addr),
+            _ => StartupError::Backend(format!("bind {addr} failed: {e}")),
+        })
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -98,10 +193,13 @@ fn main() {
     let explicit_port = std::env::var("PUNTOVIVO_RS_PORT")
         .ok()
         .is_some_and(|s| !s.trim().is_empty());
-    // Prefer 127.0.0.1:8090 so the bundled web app stays same-origin with its
-    // default API URL, falling back to an ephemeral loopback port if occupied.
+    // The bundled web app calls the API at this port, so no other one can replace it.
     if !explicit_port {
         cfg.bind_addr = "127.0.0.1:8090".parse().expect("valid loopback addr");
+    }
+    // Checked before binding, so it fails the same way whether or not Fastify is already up.
+    if cfg.forwards_to(cfg.bind_addr) {
+        exit_with(&StartupError::UpstreamIsSelf(cfg.bind_addr));
     }
     if std::env::var("PUNTOVIVO_DB_POOL_SIZE").is_err() {
         cfg.db_pool_size = 2;
@@ -120,7 +218,7 @@ fn main() {
     }
 
     // Boot embedded pv-trpc HTTP server on a background Tokio runtime inside this same process.
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<SocketAddr, String>>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<SocketAddr, StartupError>>();
     let server_cfg = cfg.clone();
     std::thread::Builder::new()
         .name("pv-embedded-server".to_string())
@@ -132,41 +230,29 @@ fn main() {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    let _ = ready_tx.send(Err(format!("tokio runtime: {e}")));
+                    let _ =
+                        ready_tx.send(Err(StartupError::Backend(format!("tokio runtime: {e}"))));
                     return;
                 }
             };
 
             rt.block_on(async move {
-                let listener = match tokio::net::TcpListener::bind(server_cfg.bind_addr).await {
+                let listener = match listen(server_cfg.bind_addr).await {
                     Ok(l) => l,
-                    Err(_) if !explicit_port => {
-                        match tokio::net::TcpListener::bind("127.0.0.1:0").await {
-                            Ok(l) => l,
-                            Err(e) => {
-                                let _ = ready_tx.send(Err(format!("bind failed: {e}")));
-                                return;
-                            }
-                        }
-                    }
                     Err(e) => {
-                        let _ = ready_tx.send(Err(format!("bind failed: {e}")));
+                        let _ = ready_tx.send(Err(e));
                         return;
                     }
                 };
                 let local_addr = match listener.local_addr() {
                     Ok(a) => a,
                     Err(e) => {
-                        let _ = ready_tx.send(Err(format!("local_addr failed: {e}")));
+                        let _ = ready_tx.send(Err(StartupError::Backend(format!(
+                            "local_addr failed: {e}"
+                        ))));
                         return;
                     }
                 };
-                if server_cfg.forwards_to(local_addr) {
-                    let _ = ready_tx.send(Err(format!(
-                        "PUNTOVIVO_FASTIFY_UPSTREAM points at {local_addr}, the address of this app; start Fastify on another port or set PUNTOVIVO_RS_PORT"
-                    )));
-                    return;
-                }
                 let mut runtime_cfg = server_cfg;
                 for origin in [
                     format!("http://{local_addr}"),
@@ -180,7 +266,9 @@ fn main() {
                 let state = match AppState::open(runtime_cfg) {
                     Ok(s) => s,
                     Err(e) => {
-                        let _ = ready_tx.send(Err(format!("database open failed: {e}")));
+                        let _ = ready_tx.send(Err(StartupError::Backend(format!(
+                            "database open failed: {e}"
+                        ))));
                         return;
                     }
                 };
@@ -201,14 +289,10 @@ fn main() {
 
     let addr = match ready_rx.recv() {
         Ok(Ok(addr)) => addr,
-        Ok(Err(msg)) => {
-            eprintln!("pv-desktop failed to start embedded backend: {msg}");
-            std::process::exit(1);
-        }
-        Err(_) => {
-            eprintln!("pv-desktop embedded backend thread terminated unexpectedly");
-            std::process::exit(1);
-        }
+        Ok(Err(err)) => exit_with(&err),
+        Err(_) => exit_with(&StartupError::Backend(
+            "embedded backend thread terminated unexpectedly".to_string(),
+        )),
     };
 
     let default_origin = if addr.ip().is_loopback() {
@@ -224,10 +308,7 @@ fn main() {
             if extract_http_origin(&custom).is_some_and(|o| is_loopback_http_origin(&o)) {
                 custom
             } else {
-                eprintln!(
-                    "pv-desktop refused non-loopback PUNTOVIVO_DESKTOP_URL; only http:// loopback origins are allowed"
-                );
-                std::process::exit(1);
+                exit_with(&StartupError::ExternalUrl);
             }
         }
         None => format!("{default_origin}/"),
@@ -312,6 +393,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_port_held_on_any_loopback_address_is_taken() {
+        for holder in ["127.0.0.1:0", "[::1]:0", "[::]:0", "0.0.0.0:0"] {
+            let held = tokio::net::TcpListener::bind(holder).await.unwrap();
+            let port = held.local_addr().unwrap().port();
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            let refused = listen(addr).await;
+            assert!(
+                matches!(refused, Err(StartupError::PortTaken(taken)) if taken == addr),
+                "{holder}: {refused:?}"
+            );
+            drop(held);
+            assert_eq!(listen(addr).await.unwrap().local_addr().unwrap(), addr);
+        }
+    }
+
+    #[test]
+    fn dialogs_stay_out_of_automated_runs() {
+        let with = |vars: &'static [&str]| can_show_dialog(|name| vars.contains(&name));
+        assert!(with(&["DISPLAY"]));
+        assert!(!with(&["DISPLAY", "CI"]));
+        assert!(!with(&["DISPLAY", "PUNTOVIVO_DESKTOP_SMOKE_MS"]));
+    }
 
     #[test]
     fn validates_loopback_origins_and_blocks_external_navigation() {

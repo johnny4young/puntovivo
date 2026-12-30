@@ -31,6 +31,7 @@ jsonwebtoken = "9"
 percent-encoding = "2"
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "modern_sqlite"] }
 serde = { version = "1", features = ["derive"] }
 # Audit hashes cover JSON in insertion order, as JavaScript serializes it.

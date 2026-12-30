@@ -188,6 +188,8 @@ impl ServerConfig {
     }
 
     /// Whether the Fastify upstream is `addr` itself, which would forward requests in a loop.
+    /// `localhost` counts even if Fastify listens on `::1`: once Fastify stops, the client
+    /// falls back to 127.0.0.1.
     pub fn forwards_to(&self, addr: SocketAddr) -> bool {
         let Some(url) = self
             .upstream_fastify_url
