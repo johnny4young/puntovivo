@@ -1,12 +1,12 @@
 /**
- * Pre-release full-day multi-site QA journey: administering a veterinary clinic
- * ("Clínica Veterinaria Huellas Vitales") from a completely clean installation.
+ * Pre-release full-day multi-site QA journey: administering a multi-site retail
+ * & drugstore/hardware POS operation ("Comercializadora La Central") from a completely clean installation.
  *
  * Covers onboarding, recovery codes, multi-site topology, 5 operational actors,
  * RBAC, staff switch, full workforce/HR lifecycle (contracts, availability,
  * time-off, recurring schedule plans, shift swaps, clock-in/breaks/attendance/
- * reconciliation/corrections), veterinary catalog (service, lot-tracked vaccine,
- * variant matrix, bundle), procurement + invoice PDF attachment + supplier
+ * reconciliation/corrections), multi-vertical POS catalog (non-stock service, lot-tracked
+ * pharmacy item, hardware variant matrix, bundle combo), procurement + invoice PDF attachment + supplier
  * payables, inter-site stock transfer, customers + credit + quotations, multi-site
  * POS (park/resume, cash, split, credit, bundle, partial return, void, cash
  * movements, isolated multi-site sessions), 16-route Light/Dark UI sweep,
@@ -31,7 +31,7 @@ interface TrpcErrorPayload {
   };
 }
 
-class VetActorClient {
+class PosActorClient {
   private accessToken: string | null = null;
   private cookies = new Map<string, string>();
   public deviceId: string | null = null;
@@ -206,7 +206,7 @@ function copDenominations(total: number): Array<{ value: number; count: number }
   return out;
 }
 
-function assertVeterinarySqliteConsistency(
+function assertMultisitePosSqliteConsistency(
   databasePath: string,
   expected: {
     site1Id: string;
@@ -250,9 +250,9 @@ function assertVeterinarySqliteConsistency(
 
     for (const row of saleRows) {
       if (row.site_id === expected.site1Id) {
-        expect(row.sale_number, `Sede Norte prefix for ${row.sale_number}`).toMatch(/^VN-/);
+        expect(row.sale_number, `Sede Norte prefix for ${row.sale_number}`).toMatch(/^SN-/);
       } else if (row.site_id === expected.site2Id) {
-        expect(row.sale_number, `Sede Sur prefix for ${row.sale_number}`).toMatch(/^VS-/);
+        expect(row.sale_number, `Sede Sur prefix for ${row.sale_number}`).toMatch(/^SS-/);
       }
       const recomputed =
         row.subtotal -
@@ -333,7 +333,7 @@ function assertVeterinarySqliteConsistency(
       expect(totalRow?.total ?? 0).toBeCloseTo(b.sum_on_hand, 4);
     }
 
-    // Customer credit ledger exact balance (positive = receivable owed to clinic)
+    // Customer credit ledger exact balance (positive = receivable owed to store)
     const carlosBalance = db
       .prepare(
         `SELECT COALESCE(SUM(amount), 0) AS debt
@@ -377,14 +377,14 @@ function assertVeterinarySqliteConsistency(
   }
 }
 
-test('veterinary clinic multi-site full-day clean-install QA journey @isolated-journey', async ({
+test('multi-site retail POS full-day clean-install QA journey @isolated-journey', async ({
   page,
   installation,
 }, info) => {
   test.setTimeout(240_000);
 
   // ==========================================================================
-  // ACT 1: Clean-Install Onboarding in Spanish (Clínica Veterinaria Huellas Vitales)
+  // ACT 1: Clean-Install Onboarding in Spanish (Comercializadora La Central)
   // ==========================================================================
   await page.goto('/login');
   const tracker = attachClientIssueTracker(page);
@@ -393,36 +393,32 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   await page.reload();
   await expect(page.locator('#setup-businessName')).toBeVisible();
 
-  await page.locator('#setup-businessName').fill('Clínica Veterinaria Huellas Vitales');
+  await page.locator('#setup-businessName').fill('Comercializadora La Central');
   await page.locator('#setup-siteName').fill('Sede Norte');
   await page.locator('#setup-countryCode').selectOption('CO');
   await page.locator('#setup-presetId').selectOption('retail');
   await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 
-  await page.locator('#setup-ownerName').fill('Dra. Sofía Morales');
-  await page.locator('#setup-email').fill('sofia@huellasvitales.co');
-  await page.locator('#setup-password').fill('VetAdmin2026!');
-  await page.locator('#setup-confirmPassword').fill('VetAdmin2026!');
+  await page.locator('#setup-ownerName').fill('Sofía Morales');
+  await page.locator('#setup-email').fill('sofia@lacentralpos.co');
+  await page.locator('#setup-password').fill('PosAdmin2026!');
+  await page.locator('#setup-confirmPassword').fill('PosAdmin2026!');
   await page.locator('#setup-token').fill(installation.token);
   await page.getByRole('button', { name: 'Crear mi espacio de trabajo', exact: true }).click();
 
   await expect(page.getByTestId('setup-recovery-codes')).toBeVisible({ timeout: 30_000 });
   await page.getByTestId('setup-recovery-confirm').click();
-  await expect(page.getByRole('button', { name: /Dra\. Sofía Morales/ })).toBeVisible({
+  await expect(page.getByRole('button', { name: /Sofía Morales/ })).toBeVisible({
     timeout: 30_000,
   });
 
   // ==========================================================================
   // ACT 2: Multi-Site Topology, Sequentials, 5 Actors, RBAC, Recovery & Staff Switch
   // ==========================================================================
-  const admin = new VetActorClient(installation.apiUrl);
-  const adminUser = await admin.login(
-    'sofia@huellasvitales.co',
-    'VetAdmin2026!',
-    'Admin Norte Web'
-  );
+  const admin = new PosActorClient(installation.apiUrl);
+  const adminUser = await admin.login('sofia@lacentralpos.co', 'PosAdmin2026!', 'Admin Norte Web');
 
-  // Enable optional modules useful for a clinic with quotations, home delivery & touch checkout.
+  // Enable optional modules useful for multi-site retail with quotations, delivery & touch POS.
   for (const mod of ['quotations', 'delivery', 'pos-touch']) {
     await admin.mutate('modules.setActive', { moduleId: mod, enabled: true });
   }
@@ -435,10 +431,10 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   expect(recStatus.remainingCount).toBe(5);
   await admin.mutate('auth.updateAccountRecoveryPolicy', {
     allowOsAuth: true,
-    currentPassword: 'VetAdmin2026!',
+    currentPassword: 'PosAdmin2026!',
   });
   const freshBatch = await admin.mutate<{ codes: string[] }>('auth.generateRecoveryCode', {
-    currentPassword: 'VetAdmin2026!',
+    currentPassword: 'PosAdmin2026!',
   });
   expect(freshBatch.codes).toHaveLength(5);
   const confirmedBatch = await admin.mutate<{ confirmed: boolean; remainingCount: number }>(
@@ -465,46 +461,46 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   await admin.mutate('sequentials.upsert', {
     siteId: site1.id,
     documentType: 'sale',
-    prefix: 'VN-',
+    prefix: 'SN-',
     currentValue: 0,
   });
   await admin.mutate('sequentials.upsert', {
     siteId: site2.id,
     documentType: 'sale',
-    prefix: 'VS-',
+    prefix: 'SS-',
     currentValue: 0,
   });
   const dupSeq = await admin.mutateExpectError('sequentials.upsert', {
     siteId: site2.id,
     documentType: 'sale',
-    prefix: 'VN-',
+    prefix: 'SN-',
     currentValue: 0,
   });
   expect(dupSeq.error.data?.errorCode).toBe('SEQUENTIAL_PREFIX_DUPLICATE');
 
   // Create remaining 4 actors: Manager, Cashier Norte, Cashier Sur, Viewer.
   const managerRow = await admin.mutate<{ id: string }>('users.create', {
-    name: 'Dr. Andrés Rojas',
-    email: 'andres@huellasvitales.co',
-    password: 'VetManager2026!',
+    name: 'Andrés Rojas',
+    email: 'andres@lacentralpos.co',
+    password: 'PosManager2026!',
     role: 'manager',
   });
   const cashierNorteRow = await admin.mutate<{ id: string }>('users.create', {
     name: 'Camila Pérez',
-    email: 'camila@huellasvitales.co',
-    password: 'VetCashier2026!',
+    email: 'camila@lacentralpos.co',
+    password: 'PosCashier2026!',
     role: 'cashier',
   });
   const cashierSurRow = await admin.mutate<{ id: string }>('users.create', {
     name: 'Mateo Vargas',
-    email: 'mateo@huellasvitales.co',
-    password: 'VetCashier2026!',
+    email: 'mateo@lacentralpos.co',
+    password: 'PosCashier2026!',
     role: 'cashier',
   });
   await admin.mutate<{ id: string }>('users.create', {
     name: 'Laura Gómez',
-    email: 'laura@huellasvitales.co',
-    password: 'VetViewer2026!',
+    email: 'laura@lacentralpos.co',
+    password: 'PosViewer2026!',
     role: 'viewer',
   });
 
@@ -514,20 +510,20 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   await admin.mutate('users.setStaffPin', { id: cashierNorteRow.id, pin: '482913' });
   await admin.mutate('users.setStaffPin', { id: cashierSurRow.id, pin: '739154' });
 
-  const manager = new VetActorClient(installation.apiUrl);
-  await manager.login('andres@huellasvitales.co', 'VetManager2026!', 'Manager Clinic Web');
+  const manager = new PosActorClient(installation.apiUrl);
+  await manager.login('andres@lacentralpos.co', 'PosManager2026!', 'Manager Store Web');
   manager.siteId = site1.id;
 
-  const cashierNorte = new VetActorClient(installation.apiUrl);
-  await cashierNorte.login('camila@huellasvitales.co', 'VetCashier2026!', 'POS Norte');
+  const cashierNorte = new PosActorClient(installation.apiUrl);
+  await cashierNorte.login('camila@lacentralpos.co', 'PosCashier2026!', 'POS Norte');
   cashierNorte.siteId = site1.id;
 
-  const cashierSur = new VetActorClient(installation.apiUrl);
-  await cashierSur.login('mateo@huellasvitales.co', 'VetCashier2026!', 'POS Sur');
+  const cashierSur = new PosActorClient(installation.apiUrl);
+  await cashierSur.login('mateo@lacentralpos.co', 'PosCashier2026!', 'POS Sur');
   cashierSur.siteId = site2.id;
 
-  const viewer = new VetActorClient(installation.apiUrl);
-  await viewer.login('laura@huellasvitales.co', 'VetViewer2026!', 'Auditor Web');
+  const viewer = new PosActorClient(installation.apiUrl);
+  await viewer.login('laura@lacentralpos.co', 'PosViewer2026!', 'Auditor Web');
   viewer.siteId = site1.id;
 
   // RBAC verification: viewer & cashier cannot create sites or read compensation contracts.
@@ -538,7 +534,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   expect(viewerDenied.error.data?.code).toBe('FORBIDDEN');
   const cashierDenied = await cashierNorte.mutateExpectError('users.create', {
     name: 'Intruso',
-    email: 'intruso@huellasvitales.co',
+    email: 'intruso@lacentralpos.co',
     password: 'BadPassword123!',
     role: 'cashier',
   });
@@ -546,10 +542,10 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
 
   // Password change round-trip for viewer & staff switch PIN round-trip on POS Norte.
   await viewer.mutate('auth.changePassword', {
-    currentPassword: 'VetViewer2026!',
-    newPassword: 'VetViewerNew2026!',
+    currentPassword: 'PosViewer2026!',
+    newPassword: 'PosViewerNew2026!',
   });
-  await viewer.login('laura@huellasvitales.co', 'VetViewerNew2026!', 'Auditor Web');
+  await viewer.login('laura@lacentralpos.co', 'PosViewerNew2026!', 'Auditor Web');
   viewer.siteId = site1.id;
 
   const switchedToMateo = await cashierNorte.mutate<{ token: string; user: { id: string } }>(
@@ -579,13 +575,13 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       terms: {
         userId: cashierNorteRow.id,
         siteId: site1.id,
-        position: 'Recepcionista Veterinaria',
+        position: 'Cajera de Punto de Venta',
         effectiveFrom: '2026-01-01',
         effectiveUntil: null,
         currencyCode: 'COP',
         pay: { basis: 'hourly', amount: 12000 },
       },
-      reason: 'Vinculación inicial recepción clínica veterinaria',
+      reason: 'Vinculación inicial de caja sede principal',
     },
     { envelope: true }
   );
@@ -595,11 +591,11 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       id: cCamila.id,
       siteId: site1.id,
       expectedVersion: cCamila.version,
-      reason: 'Ajuste salarial semestral por desempeño clínico',
+      reason: 'Ajuste salarial semestral por desempeño en caja',
       terms: {
         userId: cashierNorteRow.id,
         siteId: site1.id,
-        position: 'Recepcionista Senior',
+        position: 'Cajera Senior',
         effectiveFrom: '2026-06-01',
         effectiveUntil: null,
         currencyCode: 'COP',
@@ -628,7 +624,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       fromDate: '2026-01-01',
       untilDate: null,
       slots: fullDaySlots,
-      reason: 'Disponibilidad diurna clínica lunes a sábado',
+      reason: 'Disponibilidad diurna tienda lunes a sábado',
     },
     { envelope: true }
   );
@@ -639,7 +635,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       expectedVersion: avCamila.version,
       fromDate: '2026-02-01',
       slots: fullDaySlots,
-      reason: 'Confirmación disponibilidad vigente clínica',
+      reason: 'Confirmación disponibilidad vigente en punto de venta',
     },
     { envelope: true }
   );
@@ -656,7 +652,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       kind: 'vacation',
       fromDate: vacFrom,
       untilDate: vacUntil,
-      reason: 'Vacaciones programadas con reemplazo médico listo',
+      reason: 'Vacaciones programadas con cobertura de supervisión lista',
     },
     { envelope: true }
   );
@@ -679,7 +675,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       siteId: site1.id,
       expectedVersion: toReq.version,
       status: 'approved',
-      reason: 'Aprobado por dirección médica veterinaria',
+      reason: 'Aprobado por administración general',
     },
     { envelope: true }
   );
@@ -688,7 +684,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   const plan1 = await manager.mutate<{ id: string; version: number; occurrenceCount: number }>(
     'workforce.schedulePlans.create',
     {
-      title: 'Turnos Clínica Semana',
+      title: 'Turnos Tienda Semana',
       recurrence: {
         siteId: site1.id,
         fromDate: nextMonday,
@@ -703,7 +699,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
             startTime: '08:00',
             endTime: '16:00',
             endDayOffset: 0,
-            notes: 'Apertura clínica',
+            notes: 'Apertura tienda',
           },
           {
             id: 'r-mateo',
@@ -713,7 +709,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
             startTime: '08:00',
             endTime: '16:00',
             endDayOffset: 0,
-            notes: 'Apoyo consultorio',
+            notes: 'Apoyo mostrador',
           },
         ],
       },
@@ -726,8 +722,8 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     {
       id: plan1.id,
       expectedVersion: plan1.version,
-      title: 'Turnos Clínica Semana Ajustado',
-      reason: 'Ajuste de hora de inicio según agenda quirúrgica',
+      title: 'Turnos Tienda Semana Ajustado',
+      reason: 'Ajuste de hora de inicio según horario comercial',
       recurrence: {
         siteId: site1.id,
         fromDate: nextMonday,
@@ -742,7 +738,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
             startTime: '09:00',
             endTime: '17:00',
             endDayOffset: 0,
-            notes: 'Apertura clínica 09:00',
+            notes: 'Apertura tienda 09:00',
           },
           {
             id: 'r-mateo',
@@ -752,7 +748,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
             startTime: '09:00',
             endTime: '17:00',
             endDayOffset: 0,
-            notes: 'Apoyo consultorio 09:00',
+            notes: 'Apoyo mostrador 09:00',
           },
         ],
       },
@@ -783,7 +779,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       requestedShiftId: cands.items[0]!.id,
       offeredVersion: camilaShifts.items[0]!.version,
       requestedVersion: cands.items[0]!.version,
-      reason: 'Cita médica personal el lunes en la mañana',
+      reason: 'Diligencia personal el lunes en la mañana',
     },
     { envelope: true }
   );
@@ -843,7 +839,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   );
 
   // ==========================================================================
-  // ACT 4: Veterinary Catalog, Variants, Bundles, Lots, Procurement + PDF, Payables & Transfer
+  // ACT 4: Multi-Vertical POS Catalog (Service, Pharmacy Lot, Hardware Variants, Combo), Procurement + PDF, Payables & Transfer
   // ==========================================================================
   const unitsList = await admin.query<{ items: Array<{ id: string; abbreviation: string }> }>(
     'units.list',
@@ -853,25 +849,25 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   expect(baseUnit).toBeTruthy();
 
   const catServicios = await admin.mutate<{ id: string }>('categories.create', {
-    name: 'Servicios Clínicos',
+    name: 'Servicios y Domicilios',
   });
-  const catVacunas = await admin.mutate<{ id: string }>('categories.create', {
-    name: 'Vacunas y Biológicos',
+  const catDrogueria = await admin.mutate<{ id: string }>('categories.create', {
+    name: 'Droguería y Salud',
   });
-  const catAlimentos = await admin.mutate<{ id: string }>('categories.create', {
-    name: 'Alimentos Mascotas',
+  const catFerreteria = await admin.mutate<{ id: string }>('categories.create', {
+    name: 'Ferretería y Pinturas',
   });
-  const providerVet = await admin.mutate<{ id: string }>('providers.create', {
-    name: 'Distribuidora VetPro SAS',
+  const providerMain = await admin.mutate<{ id: string }>('providers.create', {
+    name: 'Distribuidora Andina SAS',
     taxId: '900812345-6',
     phone: '3105551234',
-    email: 'ventas@vetpro.co',
+    email: 'ventas@distandina.co',
   });
 
-  // 1) Clinical service (no stock tracking)
-  const prodConsulta = await admin.mutate<{ id: string; sku: string }>('products.create', {
-    name: 'Consulta Veterinaria General',
-    sku: 'VET-CON-01',
+  // 1) Non-stock service (salon / installation / delivery fee)
+  const prodServicio = await admin.mutate<{ id: string; sku: string }>('products.create', {
+    name: 'Servicio de Instalación Express',
+    sku: 'POS-SRV-01',
     categoryId: catServicios.id,
     price: 65_000,
     cost: 0,
@@ -879,12 +875,12 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     tracksStock: false,
   });
 
-  // 2) Lot-tracked vaccine
-  const prodVacuna = await admin.mutate<{ id: string; sku: string }>('products.create', {
-    name: 'Vacuna Antirrábica Canina',
-    sku: 'VET-VAC-RAB',
-    categoryId: catVacunas.id,
-    providerId: providerVet.id,
+  // 2) Lot-tracked drugstore/pharmacy product
+  const prodMedicamento = await admin.mutate<{ id: string; sku: string }>('products.create', {
+    name: 'Acetaminofén 500mg Caja x 20',
+    sku: 'POS-DRG-01',
+    categoryId: catDrogueria.id,
+    providerId: providerMain.id,
     price: 45_000,
     cost: 18_000,
     taxRate: 0,
@@ -892,12 +888,12 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     tracksLots: true,
   });
 
-  // 3) Variant matrix: Concentrado Perro Adulto (1kg / 5kg / 15kg)
-  const concParent = await admin.mutate<{ id: string }>('products.create', {
-    name: 'Concentrado Perro Adulto',
-    sku: 'VET-CONC-PARENT',
-    categoryId: catAlimentos.id,
-    providerId: providerVet.id,
+  // 3) Variant matrix: Pintura Vinilo Acrílico (1/4 Galón / 1 Galón / 5 Galones)
+  const pinturaParent = await admin.mutate<{ id: string }>('products.create', {
+    name: 'Pintura Vinilo Acrílico',
+    sku: 'POS-PIN-PARENT',
+    categoryId: catFerreteria.id,
+    providerId: providerMain.id,
     price: 28_000,
     cost: 16_000,
     taxRate: 0,
@@ -908,35 +904,35 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     parentProductId: string;
     variants: Array<{ id: string; sku: string; name: string }>;
   }>('products.createVariantMatrix', {
-    parentProductId: concParent.id,
-    axes: [{ name: 'Presentación', values: ['1kg', '5kg', '15kg'] }],
+    parentProductId: pinturaParent.id,
+    axes: [{ name: 'Presentación', values: ['1/4 Galón', '1 Galón', '5 Galones'] }],
   });
   expect(variantMatrix.variants).toHaveLength(3);
-  const conc1kg = variantMatrix.variants[0]!;
-  const conc5kg = variantMatrix.variants[1]!;
+  const pinturaCuarto = variantMatrix.variants[0]!;
+  const pinturaGalon = variantMatrix.variants[1]!;
   const matrixRead = await admin.query<{ variants: Array<{ id: string }> }>(
     'products.getVariantMatrix',
-    { parentProductId: concParent.id }
+    { parentProductId: pinturaParent.id }
   );
   expect(matrixRead.variants).toHaveLength(3);
 
-  // 4) Standard retail item for bundle: Collar Antipulgas Perro
-  const prodCollar = await admin.mutate<{ id: string; sku: string }>('products.create', {
-    name: 'Collar Antipulgas Perro',
-    sku: 'VET-COL-01',
-    categoryId: catAlimentos.id,
-    providerId: providerVet.id,
+  // 4) Standard retail item for bundle: Rodillo Profesional 9 Pulgadas
+  const prodRodillo = await admin.mutate<{ id: string; sku: string }>('products.create', {
+    name: 'Rodillo Profesional 9 Pulgadas',
+    sku: 'POS-ROD-01',
+    categoryId: catFerreteria.id,
+    providerId: providerMain.id,
     price: 35_000,
     cost: 12_000,
     taxRate: 0,
     tracksStock: true,
   });
 
-  // 5) Bundle: Kit Cachorro Bienvenida (1x Collar Antipulgas + 1x Concentrado 1kg)
-  const prodKit = await admin.mutate<{ id: string; sku: string }>('products.create', {
-    name: 'Kit Cachorro Bienvenida',
-    sku: 'VET-KIT-01',
-    categoryId: catAlimentos.id,
+  // 5) Bundle: Combo Pintor Completo (1x Rodillo + 1x Pintura 1/4 Galón)
+  const prodCombo = await admin.mutate<{ id: string; sku: string }>('products.create', {
+    name: 'Combo Pintor Completo',
+    sku: 'POS-CMB-01',
+    categoryId: catFerreteria.id,
     price: 68_000,
     cost: 28_000,
     taxRate: 0,
@@ -945,24 +941,24 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   });
   // Guardrail: lot-tracked products cannot be embedded inside a bundle.
   const lotInBundle = await admin.mutateExpectError('products.setBundleComponents', {
-    productId: prodKit.id,
+    productId: prodCombo.id,
     components: [
-      { componentProductId: prodVacuna.id, quantity: 1 },
-      { componentProductId: conc1kg.id, quantity: 1 },
+      { componentProductId: prodMedicamento.id, quantity: 1 },
+      { componentProductId: pinturaCuarto.id, quantity: 1 },
     ],
   });
   expect(lotInBundle.error.data?.code).toBe('BAD_REQUEST');
 
   await admin.mutate('products.setBundleComponents', {
-    productId: prodKit.id,
+    productId: prodCombo.id,
     components: [
-      { componentProductId: prodCollar.id, quantity: 1 },
-      { componentProductId: conc1kg.id, quantity: 1 },
+      { componentProductId: prodRodillo.id, quantity: 1 },
+      { componentProductId: pinturaCuarto.id, quantity: 1 },
     ],
   });
   const bundleRead = await admin.query<Array<{ componentProductId: string }>>(
     'products.getBundleComponents',
-    { productId: prodKit.id }
+    { productId: prodCombo.id }
   );
   expect(bundleRead).toHaveLength(2);
 
@@ -970,25 +966,25 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   const purchase1 = await admin.mutate<{ id: string }>(
     'purchases.create',
     {
-      providerId: providerVet.id,
+      providerId: providerMain.id,
       documentType: 'invoice',
-      documentNumber: 'FV-VET-1001',
-      notes: 'Abastecimiento inicial clínica Sede Norte',
+      documentNumber: 'FV-AND-1001',
+      notes: 'Abastecimiento inicial Sede Norte',
       items: [
         {
-          productId: conc1kg.id,
+          productId: pinturaCuarto.id,
           unitId: baseUnit.id,
           quantity: 10,
           costPerUnit: 16_000,
         },
         {
-          productId: conc5kg.id,
+          productId: pinturaGalon.id,
           unitId: baseUnit.id,
           quantity: 12,
           costPerUnit: 16_000,
         },
         {
-          productId: prodCollar.id,
+          productId: prodRodillo.id,
           unitId: baseUnit.id,
           quantity: 10,
           costPerUnit: 12_000,
@@ -997,12 +993,10 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     },
     { envelope: true }
   );
-  const samplePdfB64 = Buffer.from('%PDF-1.4\n%HuellasVitalesFactura1001\n%%EOF').toString(
-    'base64'
-  );
+  const samplePdfB64 = Buffer.from('%PDF-1.4\n%LaCentralFactura1001\n%%EOF').toString('base64');
   await admin.mutate('purchases.attachDocument', {
     purchaseId: purchase1.id,
-    fileName: 'factura-vetpro-1001.pdf',
+    fileName: 'factura-andina-1001.pdf',
     mimeType: 'application/pdf',
     documentBase64: samplePdfB64,
   });
@@ -1010,15 +1004,15 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     'purchases.getDocument',
     { purchaseId: purchase1.id }
   );
-  expect(docRead.fileName).toBe('factura-vetpro-1001.pdf');
+  expect(docRead.fileName).toBe('factura-andina-1001.pdf');
   expect(docRead.documentBase64).toBe(samplePdfB64);
 
   const payableInv = await admin.mutate<{ id: string }>(
     'providerPayables.createInvoice',
     {
-      providerId: providerVet.id,
+      providerId: providerMain.id,
       purchaseId: purchase1.id,
-      documentNumber: 'FV-VET-1001',
+      documentNumber: 'FV-AND-1001',
       issuedAt: todayIso,
       dueAt: addDaysIso(todayIso, 30),
       amount: 472_000,
@@ -1037,23 +1031,23 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   await admin.mutate(
     'providerPayables.recordPayment',
     {
-      providerId: providerVet.id,
+      providerId: providerMain.id,
       amount: 172_000,
       method: 'transfer',
-      reference: 'TRF-VET-01',
+      reference: 'TRF-AND-01',
       paidAt: todayIso,
       allocations: [{ invoiceId: payableInv.id, amount: 172_000 }],
     },
     { envelope: true }
   );
 
-  // Receive vaccine lot with future expiry into Sede Norte.
+  // Receive pharmacy lot with future expiry into Sede Norte.
   await admin.mutate(
     'inventoryLots.receive',
     {
       siteId: site1.id,
-      productId: prodVacuna.id,
-      lotNumber: 'RAB-2026-A',
+      productId: prodMedicamento.id,
+      lotNumber: 'LOT-2026-A',
       quantity: 10,
       unitCost: 18_000,
       expiresAt: addDaysIso(todayIso, 365),
@@ -1061,7 +1055,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     { envelope: true }
   );
 
-  // Inter-site stock transfer: move 4 units of Concentrado 5kg from Sede Norte -> Sede Sur.
+  // Inter-site stock transfer: move 4 units of Pintura 1 Galón from Sede Norte -> Sede Sur.
   await admin.mutate(
     'transfers.create',
     {
@@ -1069,41 +1063,41 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       toSiteId: site2.id,
       defer: false,
       notes: 'Reposición diaria Sede Sur',
-      items: [{ productId: conc5kg.id, quantity: 4 }],
+      items: [{ productId: pinturaGalon.id, quantity: 4 }],
     },
     { envelope: true }
   );
 
   // ==========================================================================
-  // ACT 5: Multi-Site Day-to-Day Clinic Operations (Customers, Quotations, POS, Returns, Voids, Close)
+  // ACT 5: Multi-Site Day-to-Day POS Operations (Customers, Quotations, POS, Returns, Voids, Close)
   // ==========================================================================
   const custCarlos = await admin.mutate<{ id: string }>('customers.create', {
-    name: 'Carlos Mendoza (Mascota: Max)',
+    name: 'Carlos Mendoza',
     phone: '3112223344',
     email: 'carlos@correo.co',
     creditLimit: 300_000,
   });
   await admin.mutate('customers.create', {
-    name: 'Elena Ruiz (Mascota: Luna)',
+    name: 'Elena Ruiz',
     phone: '3129998877',
     email: 'elena@correo.co',
   });
 
-  // Quotation for annual vaccination plan: cashier is denied, manager succeeds.
+  // Quotation for commercial installation & supply order: cashier is denied, manager succeeds.
   const cashierQuotDenied = await cashierNorte.mutateExpectError('quotations.create', {
     customerId: custCarlos.id,
     siteId: site1.id,
-    items: [{ productId: prodConsulta.id, quantity: 1, unitPrice: 65_000 }],
+    items: [{ productId: prodServicio.id, quantity: 1, unitPrice: 65_000 }],
   });
   expect(cashierQuotDenied.error.data?.code).toBe('FORBIDDEN');
 
   await manager.mutate('quotations.create', {
     customerId: custCarlos.id,
     siteId: site1.id,
-    notes: 'Plan anual vacunación y control para Max',
+    notes: 'Cotización de instalación y suministro mensual',
     items: [
-      { productId: prodConsulta.id, quantity: 1, unitPrice: 65_000 },
-      { productId: prodVacuna.id, quantity: 1, unitPrice: 45_000 },
+      { productId: prodServicio.id, quantity: 1, unitPrice: 65_000 },
+      { productId: prodMedicamento.id, quantity: 1, unitPrice: 45_000 },
     ],
   });
 
@@ -1111,24 +1105,24 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   await cashierNorte.mutate<{ id: string }>(
     'cashSessions.open',
     {
-      registerName: 'Caja Recepción Norte',
+      registerName: 'Caja Principal Norte',
       openingFloat: 100_000,
       denominations: copDenominations(100_000),
     },
     { envelope: true }
   );
-  // Paid out 15,000 COP for clinic cleaning supplies.
+  // Paid out 15,000 COP for store cleaning supplies.
   await cashierNorte.mutate(
     'cashSessions.recordMovement',
     {
       type: 'paid_out',
       amount: 15_000,
-      note: 'Insumos de desinfección consultorio 1',
+      note: 'Insumos de aseo punto de venta 1',
     },
     { envelope: true }
   );
 
-  // Sale 1 (Sede Norte): Cash sale — Consulta (65,000) + 2x Concentrado 5kg (56,000) = 121,000 COP
+  // Sale 1 (Sede Norte): Cash sale — Servicio (65,000) + 2x Pintura 1 Galón (56,000) = 121,000 COP
   const sale1 = await cashierNorte.mutate<{
     id: string;
     total: number;
@@ -1139,15 +1133,15 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
       paymentMethod: 'cash',
       amountReceived: 121_000,
       items: [
-        { productId: prodConsulta.id, unitId: baseUnit.id, quantity: 1, unitPrice: 65_000 },
-        { productId: conc5kg.id, unitId: baseUnit.id, quantity: 2, unitPrice: 28_000 },
+        { productId: prodServicio.id, unitId: baseUnit.id, quantity: 1, unitPrice: 65_000 },
+        { productId: pinturaGalon.id, unitId: baseUnit.id, quantity: 2, unitPrice: 28_000 },
       ],
     },
     { envelope: true }
   );
   expect(sale1.total).toBe(121_000);
 
-  // Sale 2 (Sede Norte): Split tender (40,000 Cash + 28,000 Card = 68,000 COP) for Bundle Kit Cachorro
+  // Sale 2 (Sede Norte): Split tender (40,000 Cash + 28,000 Card = 68,000 COP) for Bundle Combo Pintor
   const sale2 = await cashierNorte.mutate<{ id: string; total: number }>(
     'sales.create',
     {
@@ -1155,7 +1149,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
         { method: 'cash', amount: 40_000 },
         { method: 'card', amount: 28_000 },
       ],
-      items: [{ productId: prodKit.id, unitId: baseUnit.id, quantity: 1, unitPrice: 68_000 }],
+      items: [{ productId: prodCombo.id, unitId: baseUnit.id, quantity: 1, unitPrice: 68_000 }],
     },
     { envelope: true }
   );
@@ -1166,8 +1160,8 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     customerId: custCarlos.id,
     paymentMethod: 'credit' as const,
     items: [
-      { productId: prodConsulta.id, unitId: baseUnit.id, quantity: 1, unitPrice: 65_000 },
-      { productId: prodVacuna.id, unitId: baseUnit.id, quantity: 1, unitPrice: 45_000 },
+      { productId: prodServicio.id, unitId: baseUnit.id, quantity: 1, unitPrice: 65_000 },
+      { productId: prodMedicamento.id, unitId: baseUnit.id, quantity: 1, unitPrice: 45_000 },
     ],
   };
   const creditBlocked = await cashierNorte.mutateExpectError('sales.create', creditPayload, {
@@ -1179,7 +1173,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     'managerApprovals.request',
     {
       action: 'credit_sale',
-      reason: 'Cliente habitual solicita consulta y vacuna a crédito para Max',
+      reason: 'Cliente habitual solicita servicio y pedido a crédito',
       resourceType: 'sale_checkout',
       checkoutContext: {
         mode: 'fresh',
@@ -1187,14 +1181,14 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
         customerId: custCarlos.id,
         items: [
           {
-            productId: prodConsulta.id,
+            productId: prodServicio.id,
             unitId: baseUnit.id,
             quantity: 1,
             unitPrice: 65_000,
             discount: 0,
           },
           {
-            productId: prodVacuna.id,
+            productId: prodMedicamento.id,
             unitId: baseUnit.id,
             quantity: 1,
             unitPrice: 45_000,
@@ -1244,26 +1238,26 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     {
       customerId: custCarlos.id,
       amount: 50_000,
-      note: 'Abono inicial consulta y vacuna Max',
+      note: 'Abono inicial factura a crédito Carlos',
     },
     { envelope: true }
   );
 
-  // Partial return on Sale 1: return 1x Concentrado 5kg (28,000 COP cash refund) with manager PIN approval
+  // Partial return on Sale 1: return 1x Pintura 1 Galón (28,000 COP cash refund) with manager PIN approval
   const sale1Detail = await cashierNorte.query<{ items: Array<{ id: string; productId: string }> }>(
     'sales.getById',
     { id: sale1.id }
   );
-  const concLine = sale1Detail.items.find(i => i.productId === conc5kg.id)!;
+  const paintLine = sale1Detail.items.find(i => i.productId === pinturaGalon.id)!;
   const refundApproval = await cashierNorte.mutate<{ id: string }>(
     'managerApprovals.request',
     {
       action: 'sale_refund',
-      reason: 'Cliente cambió por presentación 1kg',
+      reason: 'Cliente cambió por presentación 1/4 galón',
       resourceType: 'sale',
       resourceId: sale1.id,
       summary: {
-        label: 'Devolución parcial Concentrado 5kg',
+        label: 'Devolución parcial Pintura 1 Galón',
         amount: 28_000,
         currencyCode: 'COP',
       },
@@ -1284,9 +1278,9 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     'sales.returnSale',
     {
       id: sale1.id,
-      items: [{ saleItemId: concLine.id, quantity: 1 }],
+      items: [{ saleItemId: paintLine.id, quantity: 1 }],
       destination: 'original',
-      reason: 'Cliente cambió por presentación 1kg',
+      reason: 'Cliente cambió por presentación 1/4 galón',
       approvalRequestId: refundApproval.id,
     },
     { envelope: true }
@@ -1298,7 +1292,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     {
       paymentMethod: 'cash',
       amountReceived: 28_000,
-      items: [{ productId: conc1kg.id, unitId: baseUnit.id, quantity: 1, unitPrice: 28_000 }],
+      items: [{ productId: pinturaCuarto.id, unitId: baseUnit.id, quantity: 1, unitPrice: 28_000 }],
     },
     { envelope: true }
   );
@@ -1306,11 +1300,11 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     'managerApprovals.request',
     {
       action: 'sale_void',
-      reason: 'Error de digitación en caja recepción',
+      reason: 'Error de digitación en caja principal',
       resourceType: 'sale',
       resourceId: sale4.id,
       summary: {
-        label: 'Anulación venta Concentrado 1kg',
+        label: 'Anulación venta Pintura 1/4 Galón',
         amount: 28_000,
         currencyCode: 'COP',
       },
@@ -1331,7 +1325,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     'sales.void',
     {
       id: sale4.id,
-      reason: 'Error de digitación en caja recepción',
+      reason: 'Error de digitación en caja principal',
       approvalRequestId: voidApproval.id,
     },
     { envelope: true }
@@ -1355,7 +1349,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   await cashierSur.mutate<{ id: string }>(
     'cashSessions.open',
     {
-      registerName: 'Caja Pet Shop Sur',
+      registerName: 'Caja Mostrador Sur',
       openingFloat: 50_000,
       denominations: copDenominations(50_000),
     },
@@ -1366,7 +1360,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     {
       paymentMethod: 'cash',
       amountReceived: 56_000,
-      items: [{ productId: conc5kg.id, unitId: baseUnit.id, quantity: 2, unitPrice: 28_000 }],
+      items: [{ productId: pinturaGalon.id, unitId: baseUnit.id, quantity: 2, unitPrice: 28_000 }],
     },
     { envelope: true }
   );
@@ -1378,14 +1372,14 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     {
       status: 'draft',
       paymentMethod: 'card',
-      items: [{ productId: prodConsulta.id, unitId: baseUnit.id, quantity: 1, unitPrice: 65_000 }],
+      items: [{ productId: prodServicio.id, unitId: baseUnit.id, quantity: 1, unitPrice: 65_000 }],
     },
     { envelope: true }
   );
   expect(draftSur.status).toBe('draft');
   await cashierSur.mutate(
     'sales.suspend',
-    { saleId: draftSur.id, label: 'Consulta Luna en curso' },
+    { saleId: draftSur.id, label: 'Pedido Elena en preparación' },
     { envelope: true }
   );
   await cashierSur.mutate('sales.resume', { saleId: draftSur.id }, { envelope: true });
@@ -1422,7 +1416,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     { envelope: true }
   );
 
-  // Switch browser back to Sede Norte before sweeping all clinic management views.
+  // Switch browser back to Sede Norte before sweeping all store management views.
   await siteTrigger.click();
   await page.getByRole('option', { name: 'Sede Norte', exact: true }).click();
   await expect(siteTrigger).toHaveText('Sede Norte');
@@ -1449,14 +1443,14 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     '/company',
   ];
 
-  // Sweep every operational route in Light mode and assert live veterinary domain data renders.
+  // Sweep every operational route in Light mode and assert live store domain data renders.
   const routeTextAssertions: Partial<Record<string, RegExp>> = {
-    '/products': /Consulta Veterinaria General|Vacuna Antirrábica Canina/,
+    '/products': /Servicio de Instalación Express|Acetaminofén 500mg Caja x 20/,
     '/customers': /Carlos Mendoza/,
     '/sites': /Sede Norte[\s\S]*Sede Sur|Sede Sur[\s\S]*Sede Norte/,
-    '/users': /Dr\. Andrés Rojas|Camila Pérez/,
-    '/quotations': /Carlos Mendoza|Plan anual/,
-    '/provider-payables': /Distribuidora VetPro|FV-VET-1001/,
+    '/users': /Andrés Rojas|Camila Pérez/,
+    '/quotations': /Carlos Mendoza|instalación/,
+    '/provider-payables': /Distribuidora Andina|FV-AND-1001/,
   };
 
   for (const route of routesToAudit) {
@@ -1501,7 +1495,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
   expect(chain.checkedCount).toBeGreaterThan(25);
 
   // Direct independent SQLite database consistency audit.
-  const evidence = assertVeterinarySqliteConsistency(installation.databasePath, {
+  const evidence = assertMultisitePosSqliteConsistency(installation.databasePath, {
     site1Id: site1.id,
     site2Id: site2.id,
     site1CashExpected,
@@ -1510,7 +1504,7 @@ test('veterinary clinic multi-site full-day clean-install QA journey @isolated-j
     expectedCarlosDebt: 60_000,
   });
 
-  await info.attach('veterinary-multisite-qa-evidence', {
+  await info.attach('multisite-pos-qa-evidence', {
     body: JSON.stringify({
       usingRustFrontDoor: installation.usingRustFrontDoor,
       adminUserId: adminUser.id,
