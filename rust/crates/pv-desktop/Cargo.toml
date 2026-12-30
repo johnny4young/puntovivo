@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 axum.workspace = true
 pv-trpc = { path = "../pv-trpc" }
+rfd.workspace = true
 tao.workspace = true
 tokio.workspace = true
 tracing.workspace = true

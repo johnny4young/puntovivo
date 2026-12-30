@@ -344,6 +344,69 @@ pub enum GetSaleRecordOutcome {
 /// exists. Fastify reads and writes the same shape (`commandResultRef.ts`).
 pub const COMMAND_RESULT_REF_KEY: &str = "__puntovivoCommandResult";
 
+/// Compact deferred replay reference for single-sale lifecycle commands
+/// (`sales.getForReprint`, `sales.suspend`, `sales.resume`, etc.).
+pub fn create_sale_resource_command_result_ref(sale_id: &str) -> Value {
+    json!({
+        COMMAND_RESULT_REF_KEY: {
+            "schemaVersion": 1,
+            "kind": "sale_resource",
+            "saleId": sale_id,
+        }
+    })
+}
+
+/// Compact deferred replay reference for `sales.returnSale`.
+pub fn create_sale_return_command_result_ref(sale_id: &str) -> Value {
+    json!({
+        COMMAND_RESULT_REF_KEY: {
+            "schemaVersion": 1,
+            "kind": "sale_return",
+            "saleId": sale_id,
+        }
+    })
+}
+
+/// Returns true when reading this sale requires Fastify-only enrichment
+/// (fiscal documents or transfer-confirmation lifecycle deposits).
+pub fn sale_record_needs_fastify_fallback(
+    conn: &Connection,
+    tenant_id: &str,
+    sale_id: &str,
+) -> Result<bool, DbError> {
+    let has_fiscal_doc: Option<String> = conn
+        .query_row(
+            "SELECT fd.id FROM fiscal_documents fd
+             WHERE fd.tenant_id = ?1
+               AND (
+                 (fd.source IN ('sale', 'void') AND fd.source_id = ?2)
+                 OR (fd.source = 'return' AND fd.source_id IN (
+                     SELECT sr.id FROM sale_returns sr
+                     WHERE sr.tenant_id = ?1 AND sr.sale_id = ?2
+                 ))
+               )
+             LIMIT 1",
+            params![tenant_id, sale_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if has_fiscal_doc.is_some() {
+        return Ok(true);
+    }
+
+    let has_transfer_lifecycle: Option<String> = conn
+        .query_row(
+            "SELECT id FROM sale_payments
+             WHERE tenant_id = ?1 AND sale_id = ?2
+               AND method = 'transfer' AND confirmation_status IS NOT NULL
+             LIMIT 1",
+            params![tenant_id, sale_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(has_transfer_lifecycle.is_some())
+}
+
 /// Rebuilds the response of an already committed sale command from its stored reference.
 /// `None` means Fastify has to answer the replay.
 pub fn resolve_sale_result_ref(
@@ -355,7 +418,7 @@ pub fn resolve_sale_result_ref(
         return Ok(Some(result_ref));
     };
     let kind = payload["kind"].as_str();
-    let (Some(1), Some("sale_completion" | "sale_resource"), Some(sale_id)) = (
+    let (Some(1), Some("sale_completion" | "sale_resource" | "sale_return"), Some(sale_id)) = (
         payload["schemaVersion"].as_i64(),
         kind,
         payload["saleId"].as_str(),
@@ -608,40 +671,8 @@ pub fn get_sale_record(
         return Ok(GetSaleRecordOutcome::NotFound);
     };
 
-    // Fast-check Strangler fallback triggers:
-    // 1) Any fiscal document attached to this sale or its returns.
-    let has_fiscal_doc: Option<String> = conn
-        .query_row(
-            "SELECT fd.id FROM fiscal_documents fd
-             WHERE fd.tenant_id = ?1
-               AND (
-                 (fd.source IN ('sale', 'void') AND fd.source_id = ?2)
-                 OR (fd.source = 'return' AND fd.source_id IN (
-                     SELECT sr.id FROM sale_returns sr
-                     WHERE sr.tenant_id = ?1 AND sr.sale_id = ?2
-                 ))
-               )
-             LIMIT 1",
-            params![tenant_id, sale_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if has_fiscal_doc.is_some() {
-        return Ok(GetSaleRecordOutcome::FallbackToFastify);
-    }
-
-    // 2) Any transfer payment with confirmation lifecycle (bank-deposit accumulation).
-    let has_transfer_lifecycle: Option<String> = conn
-        .query_row(
-            "SELECT id FROM sale_payments
-             WHERE tenant_id = ?1 AND sale_id = ?2
-               AND method = 'transfer' AND confirmation_status IS NOT NULL
-             LIMIT 1",
-            params![tenant_id, sale_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if has_transfer_lifecycle.is_some() {
+    // Fast-check Strangler fallback triggers before hydrating lines and payments.
+    if sale_record_needs_fastify_fallback(conn, tenant_id, sale_id)? {
         return Ok(GetSaleRecordOutcome::FallbackToFastify);
     }
 

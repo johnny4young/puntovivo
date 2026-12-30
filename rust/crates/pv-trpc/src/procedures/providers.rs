@@ -1,9 +1,10 @@
-//! Supplier / provider procedures (`providers.{list,getById,search,create,update,delete}`).
+//! Supplier / provider procedures (`providers.{list,getById,search,create,update,delete,listCategoryAssignments,replaceCategoryAssignments}`).
 
+use pv_db::js_string_len;
 use pv_db::providers::{
     CreateProviderArgs, ListProvidersInput, ProviderWriteError, UpdateProviderArgs,
-    create_provider_tx, delete_provider_tx, get_provider_by_id, list_providers, search_providers,
-    update_provider_tx,
+    create_provider_tx, delete_provider_tx, get_provider_by_id, list_provider_category_assignments,
+    list_providers, replace_provider_category_assignments_tx, search_providers, update_provider_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn default_page() -> i64 {
     1
@@ -46,16 +47,42 @@ fn require_admin(
 
 fn normalize_strict_email(raw: &str) -> Result<String, TrpcError> {
     let trimmed = raw.trim().to_ascii_lowercase();
-    let valid = trimmed.len() >= 3
-        && !trimmed.contains(char::is_whitespace)
-        && trimmed.split_once('@').is_some_and(|(local, domain)| {
-            !local.is_empty()
-                && !domain.is_empty()
-                && !domain.contains('@')
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        });
+    let valid = trimmed.split_once('@').is_some_and(|(local, domain)| {
+        if local.is_empty()
+            || domain.is_empty()
+            || domain.contains('@')
+            || local.starts_with('.')
+            || local.contains("..")
+        {
+            return false;
+        }
+        let local_bytes = local.as_bytes();
+        let last_local = local_bytes[local_bytes.len() - 1];
+        let last_local_ok =
+            last_local.is_ascii_alphanumeric() || matches!(last_local, b'_' | b'+' | b'-');
+        let all_local_ok = local_bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'\'' | b'+' | b'-' | b'.'));
+        if !last_local_ok || !all_local_ok {
+            return false;
+        }
+        let labels: Vec<&str> = domain.split('.').collect();
+        if labels.len() < 2 {
+            return false;
+        }
+        let tld = labels[labels.len() - 1];
+        if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return false;
+        }
+        labels[..labels.len() - 1].iter().all(|label| {
+            let bytes = label.as_bytes();
+            !bytes.is_empty()
+                && bytes[0].is_ascii_alphanumeric()
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        })
+    });
     if !valid {
         return Err(
             TrpcError::new(TrpcCode::BadRequest, "Invalid email address")
@@ -325,11 +352,17 @@ pub async fn providers_search(
 #[serde(rename_all = "camelCase")]
 struct RawCreateProviderInput {
     name: String,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     tax_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     phone: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     email: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     address: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     city_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     contact_name: Option<String>,
     #[serde(default = "default_true")]
     is_active: bool,
@@ -340,6 +373,11 @@ pub async fn providers_create(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "providers.create") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawCreateProviderInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -358,7 +396,7 @@ pub async fn providers_create(
             .with_zod_field_error("name", "Name is required")));
         }
     };
-    if parsed.name.is_empty() || parsed.name.chars().count() > 255 {
+    if parsed.name.is_empty() || js_string_len(&parsed.name) > 255 {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Name is required",
@@ -373,13 +411,11 @@ pub async fn providers_create(
         None => None,
     };
 
-    let (_, tenant_id) = match require_admin(state, ctx, "providers.create") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
     let db = state.db.clone();
-    let device_id = ctx.request_device_id.clone();
+    let device_id = ctx
+        .bound_device_id
+        .clone()
+        .or_else(|| ctx.request_device_id.clone());
     let opt_env = ctx
         .command_envelope_header
         .as_deref()
@@ -448,6 +484,11 @@ pub async fn providers_update(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "providers.update") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawUpdateProviderInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -481,7 +522,7 @@ pub async fn providers_update(
         .with_zod_field_error("version", "version must be non-negative")));
     }
     if let Some(ref name) = parsed.name
-        && (name.is_empty() || name.chars().count() > 255)
+        && (name.is_empty() || js_string_len(name) > 255)
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -498,13 +539,11 @@ pub async fn providers_update(
         },
     };
 
-    let (_, tenant_id) = match require_admin(state, ctx, "providers.update") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
     let db = state.db.clone();
-    let device_id = ctx.request_device_id.clone();
+    let device_id = ctx
+        .bound_device_id
+        .clone()
+        .or_else(|| ctx.request_device_id.clone());
     let opt_env = ctx
         .command_envelope_header
         .as_deref()
@@ -554,6 +593,11 @@ pub async fn providers_delete(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "providers.delete") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawIdInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -580,14 +624,12 @@ pub async fn providers_delete(
         .with_zod_field_error("id", "ID is required")));
     }
 
-    let (_, tenant_id) = match require_admin(state, ctx, "providers.delete") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
     let db = state.db.clone();
     let id = parsed.id;
-    let device_id = ctx.request_device_id.clone();
+    let device_id = ctx
+        .bound_device_id
+        .clone()
+        .or_else(|| ctx.request_device_id.clone());
     let opt_env = ctx
         .command_envelope_header
         .as_deref()
@@ -606,6 +648,170 @@ pub async fn providers_delete(
         })
         .map_err(map_provider_write_err)?;
         Ok(ProcedureOutput::ok(json!({ "success": true, "id": id })))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawListCategoryAssignmentsInput {
+    provider_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReplaceCategoryAssignmentsInput {
+    provider_id: String,
+    category_ids: Vec<String>,
+}
+
+pub async fn providers_list_category_assignments(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "providers.listCategoryAssignments") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let parsed: RawListCategoryAssignmentsInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid providers.listCategoryAssignments input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Provider ID is required",
+            )
+            .with_zod_field_error("providerId", "Provider ID is required")));
+        }
+    };
+    if parsed.provider_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Provider ID is required",
+        )
+        .with_zod_field_error("providerId", "Provider ID is required")));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let out = db
+            .with_conn(|conn| {
+                list_provider_category_assignments(conn, &tenant_id, &parsed.provider_id)
+            })
+            .map_err(map_provider_write_err)?;
+        let val = serde_json::to_value(out)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn providers_replace_category_assignments(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "providers.replaceCategoryAssignments") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let parsed: RawReplaceCategoryAssignmentsInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid providers.replaceCategoryAssignments input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Provider ID is required",
+            )
+            .with_zod_field_error("providerId", "Provider ID is required")));
+        }
+    };
+    if parsed.provider_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Provider ID is required",
+        )
+        .with_zod_field_error("providerId", "Provider ID is required")));
+    }
+    if parsed.category_ids.len() > 1000 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "At most 1000 category IDs are allowed",
+        )
+        .with_zod_field_error("categoryIds", "Array must contain at most 1000 element(s)")));
+    }
+    if parsed.category_ids.iter().any(String::is_empty) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Category ID is required",
+        )
+        .with_zod_field_error("categoryIds", "Category ID is required")));
+    }
+
+    let db = state.db.clone();
+    let device_id = ctx
+        .bound_device_id
+        .clone()
+        .or_else(|| ctx.request_device_id.clone());
+    let opt_env = ctx
+        .command_envelope_header
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<crate::envelope::CommandEnvelope>(s).ok());
+    let provider_id = parsed.provider_id;
+    let category_ids = parsed.category_ids;
+
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let unique_ids = db
+            .with_conn(|conn| {
+                replace_provider_category_assignments_tx(
+                    conn,
+                    &tenant_id,
+                    &provider_id,
+                    &category_ids,
+                    device_id.as_deref(),
+                    opt_env.as_ref().map(|e| e.operation_id.as_str()),
+                    opt_env.as_ref().map(|e| e.idempotency_key.as_str()),
+                )
+            })
+            .map_err(map_provider_write_err)?;
+        Ok(ProcedureOutput::ok(json!({
+            "success": true,
+            "providerId": provider_id,
+            "categoryIds": unique_ids,
+        })))
     })
     .await;
 

@@ -1,5 +1,5 @@
-//! HTTP contract tests for POS configuration, controls, and supervisor approvals
-//! (`passwordPolicy`, `lossPrevention`, `registerIncidents`, `setupReadiness`, `managerApprovals`).
+//! HTTP contract tests for POS controls, cash handoffs, sales drafts/returns,
+//! restaurant/delivery/reservations, fiscal numbering, serials, retention, and shell namespaces.
 
 #[path = "../../pv-db/tests/common/mod.rs"]
 mod common;
@@ -571,4 +571,2576 @@ async fn a_pin_failure_that_cannot_be_recorded_is_an_internal_error() {
         res["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
         "{res}"
     );
+}
+
+#[tokio::test]
+async fn sales_drafts_enforce_roles_paired_site_and_lifecycle_roundtrip() {
+    let shop = Shop::new(
+        "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+         SELECT 'v', 't', 'v@t.co', 'Viewer', password_hash, 'viewer' FROM users WHERE id = 'u';
+         INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'u', 'R1', 500, 500, '[]'),
+                ('cs2', 't', 's2', 'm', 'R2', 500, 500, '[]');
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, total,
+                            currency_code, payment_method)
+         VALUES ('draft-1', 't', 'cs1', 'D-001', 'draft', 'u', 'u', 'd', 1000, 0, 1000, 'COP', 'cash'),
+                ('sale-s2', 't', 'cs2', 'V-S2-1', 'completed', 'm', NULL, NULL, 1000, 0, 1000, 'COP', 'cash');
+         INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, total)
+         VALUES ('si-1', 'draft-1', 'p', 1, 1000, 1000);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-paired', 't', 'hub_client', 'Till Paired', 'u', 'u', 1, 's', '2026-01-01', '2026-01-01'),
+                ('dev-admin', 't', 'web', 'Admin Desk', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let cashier_token = login_on_seeded_device(&app).await;
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let viewer_token = login(&app, "v@t.co").await;
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Role guards precede input validation.
+    let viewer_reprint = send(
+        &app,
+        signed(
+            &viewer_token,
+            post_mutation("sales.getForReprint", &json!({ "saleId": "" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        viewer_reprint["error"]["data"]["code"], "FORBIDDEN",
+        "{viewer_reprint}"
+    );
+    let cashier_carry = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation("sales.carryOver", &json!({ "saleId": "" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        cashier_carry["error"]["data"]["code"], "FORBIDDEN",
+        "{cashier_carry}"
+    );
+
+    // Paired terminal cannot touch a foreign-site sale via any sales draft/reprint procedure.
+    let mut paired_login = post_mutation(
+        "auth.login",
+        &json!({ "email": "u@t.co", "password": PASSWORD }),
+    );
+    paired_login
+        .headers_mut()
+        .insert("x-device-id", "dev-paired".parse().unwrap());
+    let paired_token = send(&app, paired_login).await["result"]["data"]["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let mut foreign_preview = signed(
+        &paired_token,
+        get_query(
+            "sales.previewDiscard",
+            Some(&json!({ "saleId": "sale-s2" })),
+        ),
+    );
+    foreign_preview
+        .headers_mut()
+        .insert("x-device-id", "dev-paired".parse().unwrap());
+    foreign_preview
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let foreign_res = send(&app, foreign_preview).await;
+    assert_eq!(
+        foreign_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{foreign_res}"
+    );
+
+    // Suspend -> previewDiscard -> resume (and idempotent own-device recovery) roundtrip.
+    let suspended = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.suspend",
+            &json!({ "saleId": "draft-1", "label": "Cliente Ana" }),
+            10,
+        ),
+    )
+    .await;
+    assert_eq!(
+        suspended["result"]["data"]["suspendedLabel"], "Cliente Ana",
+        "{suspended}"
+    );
+
+    let preview = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "sales.previewDiscard",
+                Some(&json!({ "saleId": "draft-1" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(preview["result"]["data"]["controlled"], false, "{preview}");
+    assert_eq!(
+        preview["result"]["data"]["approval"]["required"], false,
+        "{preview}"
+    );
+
+    // Admin carries over the parked draft on admin's device.
+    let carried = send(
+        &app,
+        admin_cmd("sales.carryOver", &json!({ "saleId": "draft-1" }), 11),
+    )
+    .await;
+    assert_eq!(carried["result"]["data"]["id"], "draft-1", "{carried}");
+    assert!(carried["result"]["data"]["carriedOverAt"].is_string());
+
+    // Admin reprints foreign-site completed sale; reprintCount increments to 1 and replays idempotently.
+    let reprinted = send(
+        &app,
+        admin_cmd(
+            "sales.getForReprint",
+            &json!({ "saleId": "sale-s2", "reason": "customer_request" }),
+            12,
+        ),
+    )
+    .await;
+    assert_eq!(
+        reprinted["result"]["data"]["reprintCount"], 1,
+        "{reprinted}"
+    );
+
+    let replay_reprint = send(
+        &app,
+        admin_cmd(
+            "sales.getForReprint",
+            &json!({ "saleId": "sale-s2", "reason": "customer_request" }),
+            12,
+        ),
+    )
+    .await;
+    assert_eq!(
+        replay_reprint["result"]["data"]["reprintCount"], 1,
+        "idempotent replay must not increment reprintCount twice: {replay_reprint}"
+    );
+
+    // Resume draft-1 back onto admin device and verify returnableToday returns sale-s2 on site s2.
+    let resumed = send(
+        &app,
+        admin_cmd("sales.resume", &json!({ "saleId": "draft-1" }), 13),
+    )
+    .await;
+    assert!(
+        resumed["result"]["data"]["suspendedAt"].is_null(),
+        "{resumed}"
+    );
+    let mut ret_req = signed(&admin_token, get_query("sales.returnableToday", None));
+    ret_req
+        .headers_mut()
+        .insert("x-site-id", "s2".parse().unwrap());
+    let ret_today = send(&app, ret_req).await;
+    assert_eq!(
+        ret_today["result"]["data"][0]["id"], "sale-s2",
+        "{ret_today}"
+    );
+}
+
+#[tokio::test]
+async fn sales_discard_and_complete_draft_handle_stock_cash_and_replay() {
+    let shop = Shop::new(
+        "INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'u', 'R1', 5000, 5000, '[]');
+         UPDATE inventory_balances SET on_hand = 10
+         WHERE tenant_id = 't' AND site_id = 's' AND product_id = 'p';
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status)
+         VALUES ('draft-disc', 't', 'cs1', 'D-DISC', 'draft', 'u', 'u', 'd', 1000, 0, 0, 1000, 'COP', 'cash', 'pending'),
+                ('draft-comp', 't', 'cs1', 'D-COMP', 'draft', 'u', 'u', 'd', 2000, 0, 0, 2000, 'COP', 'cash', 'pending');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, catalog_unit_price1, catalog_unit_price2,
+                                 catalog_unit_price3, tax_rate, tax_kind, tax_amount,
+                                 cost_at_sale, total, tracks_stock_snapshot)
+         VALUES ('si-disc', 'draft-disc', 'p', 'un', 1, 2, 500, 500, 500, 500, 0, 'iva', 0, 200, 1000, 1),
+                ('si-comp', 'draft-comp', 'p', 'un', 1, 2, 1000, 1000, 1000, 1000, 0, 'iva', 0, 400, 2000, 1);",
+    );
+    let app = shop.router();
+    let token = login_on_seeded_device(&app).await;
+
+    // Discard draft-disc -> status cancelled, stock goes 10 -> 12, idempotent replay returns same.
+    let discarded = send(
+        &app,
+        command(
+            &token,
+            "sales.discardDraft",
+            &json!({ "saleId": "draft-disc", "reason": "Cliente cancelo" }),
+            20,
+        ),
+    )
+    .await;
+    assert_eq!(
+        discarded["result"]["data"]["status"], "cancelled",
+        "{discarded}"
+    );
+    let discarded_replay = send(
+        &app,
+        command(
+            &token,
+            "sales.discardDraft",
+            &json!({ "saleId": "draft-disc", "reason": "Cliente cancelo" }),
+            20,
+        ),
+    )
+    .await;
+    assert_eq!(
+        discarded_replay["result"]["data"],
+        discarded["result"]["data"]
+    );
+
+    // Complete draft-comp with cash 5000 -> change 3000, status completed, idempotent replay identical.
+    let completed = send(
+        &app,
+        command(
+            &token,
+            "sales.completeDraft",
+            &json!({
+                "saleId": "draft-comp",
+                "paymentMethod": "cash",
+                "paymentStatus": "paid",
+                "amountReceived": 5000
+            }),
+            21,
+        ),
+    )
+    .await;
+    assert_eq!(
+        completed["result"]["data"]["status"], "completed",
+        "{completed}"
+    );
+    assert_eq!(completed["result"]["data"]["change"], 3000.0, "{completed}");
+    assert_eq!(
+        completed["result"]["data"]["loyaltyPointsEarned"], 0,
+        "{completed}"
+    );
+
+    let completed_replay = send(
+        &app,
+        command(
+            &token,
+            "sales.completeDraft",
+            &json!({
+                "saleId": "draft-comp",
+                "paymentMethod": "cash",
+                "paymentStatus": "paid",
+                "amountReceived": 5000
+            }),
+            21,
+        ),
+    )
+    .await;
+    assert_eq!(
+        completed_replay["result"]["data"]["id"], "draft-comp",
+        "{completed_replay}"
+    );
+    assert_eq!(
+        completed_replay["result"]["data"]["change"], 3000.0,
+        "{completed_replay}"
+    );
+}
+
+#[tokio::test]
+async fn sales_preview_and_partial_then_full_return_reconcile_totals_and_replay() {
+    let shop = Shop::new(
+        "INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'm', 'R1', 50000, 52000, '[]');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');
+         UPDATE inventory_balances SET on_hand = 8
+         WHERE tenant_id = 't' AND site_id = 's' AND product_id = 'p';
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-ret', 't', 'cs1', 'V-RET-1', 'completed', 'm', 2000, 0, 0, 2000, 'COP', 'cash', 'paid');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-ret', 'sale-ret', 'p', 'un', 1, 2, 1000, 0, 'iva', 0, 400, 2000, 1);
+         INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount)
+         VALUES ('sp-ret', 't', 'sale-ret', 'cash', 2000);",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Preview partial return of 1 unit -> 1000 COP cash, partially_refunded, no approval needed for admin.
+    let mut prev_req = signed(
+        &admin_token,
+        get_query(
+            "sales.previewReturn",
+            Some(&json!({
+                "id": "sale-ret",
+                "items": [{ "saleItemId": "si-ret", "quantity": 1 }]
+            })),
+        ),
+    );
+    prev_req
+        .headers_mut()
+        .insert("x-site-id", "s".parse().unwrap());
+    let preview = send(&app, prev_req).await;
+    assert_eq!(
+        preview["result"]["data"]["refundAmount"], 1000.0,
+        "{preview}"
+    );
+    assert_eq!(
+        preview["result"]["data"]["nextReturnState"], "partially_refunded",
+        "{preview}"
+    );
+    assert_eq!(
+        preview["result"]["data"]["approval"]["required"], false,
+        "{preview}"
+    );
+
+    // Execute partial return (1 unit) and verify idempotent replay.
+    let partial_input = json!({
+        "id": "sale-ret",
+        "items": [{ "saleItemId": "si-ret", "quantity": 1 }],
+        "reason": "Producto defectuoso"
+    });
+    let part_res = send(&app, admin_cmd("sales.returnSale", &partial_input, 30)).await;
+    assert_eq!(
+        part_res["result"]["data"]["returnState"], "partially_refunded",
+        "{part_res}"
+    );
+    assert_eq!(
+        part_res["result"]["data"]["returnedAmount"], 1000.0,
+        "{part_res}"
+    );
+    assert_eq!(
+        part_res["result"]["data"]["returnableAmount"], 1000.0,
+        "{part_res}"
+    );
+
+    let part_replay = send(&app, admin_cmd("sales.returnSale", &partial_input, 30)).await;
+    assert_eq!(
+        part_replay["result"]["data"]["returnedAmount"], 1000.0,
+        "idempotent replay must not refund twice: {part_replay}"
+    );
+
+    // Execute remaining return (items omitted -> full remaining balance) -> refunded, returnableAmount = 0.
+    let full_res = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({ "id": "sale-ret", "reason": "Resto devuelto" }),
+            31,
+        ),
+    )
+    .await;
+    assert_eq!(
+        full_res["result"]["data"]["returnState"], "refunded",
+        "{full_res}"
+    );
+    assert_eq!(
+        full_res["result"]["data"]["returnedAmount"], 2000.0,
+        "{full_res}"
+    );
+    assert_eq!(
+        full_res["result"]["data"]["returnableAmount"], 0.0,
+        "{full_res}"
+    );
+}
+
+#[tokio::test]
+async fn shell_settings_logos_observability_and_provider_assignments_contract() {
+    let shop = Shop::new(
+        "INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO categories (id, tenant_id, name, created_at, updated_at)
+         VALUES ('cat1', 't', 'Bebidas', '2026-01-01', '2026-01-01'),
+                ('cat2', 't', 'Abarrotes', '2026-01-01', '2026-01-01');
+         INSERT INTO providers (id, tenant_id, name, is_active, version, created_at, updated_at)
+         VALUES ('prov1', 't', 'Distribuidora Sur', 1, 1, '2026-01-01', '2026-01-01');
+         INSERT INTO whats_new_entries (id, tenant_id, version, title, body, published_at, created_at)
+         VALUES ('wn-null', NULL, '0.1.0', 'Legacy', 'Must never leak', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let cashier_token = login(&app, "u@t.co").await;
+
+    // 1. Public observability.reportWebVital works anonymously (no cookie, no bearer)
+    //    and enforces CSRF when a stale refresh cookie is present without a matching CSRF header.
+    let anon_vital = send(
+        &app,
+        post_mutation(
+            "observability.reportWebVital",
+            &json!({
+                "metric": "FCP",
+                "value": 120.5,
+                "rating": "good",
+                "route": "/login",
+                "deviceClass": "mid"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        anon_vital["result"]["data"]["accepted"], true,
+        "{anon_vital}"
+    );
+
+    let mut csrf_blocked_req = post_mutation(
+        "observability.reportWebVital",
+        &json!({
+            "metric": "FCP",
+            "value": 120.5,
+            "rating": "good",
+            "route": "/login",
+            "deviceClass": "mid"
+        }),
+    );
+    csrf_blocked_req
+        .headers_mut()
+        .insert("cookie", "puntovivo_refresh=expired".parse().unwrap());
+    let csrf_blocked = send(&app, csrf_blocked_req).await;
+    assert!(
+        csrf_blocked["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("CSRF_VALIDATION_FAILED"),
+        "{csrf_blocked}"
+    );
+
+    // Authenticated tenant starts opted out -> reportWebVital and reportTaskMeasurement return accepted: false.
+    let opted_out_vital = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "observability.reportWebVital",
+                &json!({
+                    "metric": "LCP",
+                    "value": 980,
+                    "rating": "good",
+                    "route": "/sales",
+                    "deviceClass": "low"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        opted_out_vital["result"]["data"]["accepted"], false,
+        "{opted_out_vital}"
+    );
+
+    // 2. Enable telemetryOptIn directly (companies.updateTelemetryOptIn stays on Fastify
+    //    so consent revocation clears Fastify's per-process opt-in cache immediately).
+    Connection::open(&shop.config.db_path)
+        .unwrap()
+        .execute(
+            "UPDATE tenants
+             SET settings = json_set(COALESCE(settings, '{}'), '$.telemetryOptIn', json('true'))
+             WHERE id = 't'",
+            [],
+        )
+        .unwrap();
+
+    // Now authenticated web vital + task measurement are accepted and retrievable.
+    let auth_vital = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "observability.reportWebVital",
+                &json!({
+                    "metric": "INP",
+                    "value": 42,
+                    "rating": "good",
+                    "route": "/sales",
+                    "deviceClass": "low"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(auth_vital["result"]["data"]["accepted"], true);
+
+    let bad_task = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "observability.reportTaskMeasurement",
+                &json!({
+                    "task": "complete_sale",
+                    "route": "/products",
+                    "taskVersion": 1,
+                    "outcome": "success",
+                    "recoveryOutcome": "not_needed",
+                    "deviceClass": "low",
+                    "durationMs": 500,
+                    "timeToFirstUsableControlMs": 100,
+                    "timeToFirstProgressMs": 200,
+                    "interactionsToFirstProgress": 1,
+                    "interactionCount": 3,
+                    "backtrackCount": 0,
+                    "validationErrorCount": 0,
+                    "recoveryAttemptCount": 0
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_task["error"]["data"]["code"], "BAD_REQUEST");
+
+    let ok_task = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation(
+                "observability.reportTaskMeasurement",
+                &json!({
+                    "task": "complete_sale",
+                    "route": "/sales",
+                    "taskVersion": 1,
+                    "outcome": "success",
+                    "recoveryOutcome": "not_needed",
+                    "deviceClass": "low",
+                    "durationMs": 500,
+                    "timeToFirstUsableControlMs": 100,
+                    "timeToFirstProgressMs": 200,
+                    "interactionsToFirstProgress": 1,
+                    "interactionCount": 3,
+                    "backtrackCount": 0,
+                    "validationErrorCount": 0,
+                    "recoveryAttemptCount": 0
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ok_task["result"]["data"]["accepted"], true, "{ok_task}");
+
+    let recent_vitals = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "observability.recentWebVitals",
+                Some(&json!({ "limit": 10 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        recent_vitals["result"]["data"].as_array().unwrap().len(),
+        1,
+        "only tenant-scoped vital is visible (anonymous row excluded): {recent_vitals}"
+    );
+    let recent_tasks = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "observability.recentTaskMeasurements",
+                Some(&json!({ "limit": 10 })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        recent_tasks["result"]["data"].as_array().unwrap().len(),
+        1,
+        "{recent_tasks}"
+    );
+
+    // 3. surfaces.list returns 6 surfaces (pos-desktop always enabled; kds off by default).
+    let surfaces = send(&app, signed(&admin_token, get_query("surfaces.list", None))).await;
+    let list = surfaces["result"]["data"]["surfaces"].as_array().unwrap();
+    assert_eq!(list.len(), 6, "{surfaces}");
+    assert_eq!(list[0]["id"], "pos-desktop");
+    assert_eq!(list[0]["enabled"], true);
+
+    // 4. whatsNew: publish -> listUnseen excludes NULL tenant rows -> markSeen hides it.
+    let published = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "whatsNew.publish",
+                &json!({ "version": "2.0.0", "title": "Nuevo POS", "body": "Rapido" }),
+            ),
+        ),
+    )
+    .await;
+    let entry_id = published["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unseen_before = send(
+        &app,
+        signed(&cashier_token, get_query("whatsNew.listUnseen", None)),
+    )
+    .await;
+    let unseen_arr = unseen_before["result"]["data"].as_array().unwrap();
+    assert_eq!(
+        unseen_arr.len(),
+        1,
+        "NULL-tenant row must not leak: {unseen_before}"
+    );
+    assert_eq!(unseen_arr[0]["id"], entry_id);
+
+    let ack = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation("whatsNew.markSeen", &json!({ "entryId": entry_id })),
+        ),
+    )
+    .await;
+    assert_eq!(ack["result"]["data"]["ok"], true);
+    let unseen_after = send(
+        &app,
+        signed(&cashier_token, get_query("whatsNew.listUnseen", None)),
+    )
+    .await;
+    assert_eq!(unseen_after["result"]["data"].as_array().unwrap().len(), 0);
+
+    // 5. restaurantSettings: gated behind dine-in module -> activate -> get/update works.
+    let blocked_rs = send(
+        &app,
+        signed(&admin_token, get_query("restaurantSettings.get", None)),
+    )
+    .await;
+    assert_eq!(
+        blocked_rs["error"]["data"]["errorCode"], "MODULE_NOT_ACTIVATED",
+        "{blocked_rs}"
+    );
+    let mut enable_req = command(
+        &admin_token,
+        "modules.setActive",
+        &json!({ "moduleId": "dine-in", "enabled": true }),
+        40,
+    );
+    enable_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let enable_dine_in = send(&app, enable_req).await;
+    assert_eq!(
+        enable_dine_in["result"]["data"]["enabled"], true,
+        "{enable_dine_in}"
+    );
+
+    let rs_get = send(
+        &app,
+        signed(&admin_token, get_query("restaurantSettings.get", None)),
+    )
+    .await;
+    assert_eq!(rs_get["result"]["data"]["serviceChargeRate"], 0.0);
+    assert_eq!(rs_get["result"]["data"]["maxRate"], 30.0);
+
+    let rs_upd = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantSettings.update",
+                &json!({ "serviceChargeRate": 10.5 }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(rs_upd["result"]["data"]["serviceChargeRate"], 10.5);
+
+    // 6. logos: rejects javascript: URL, creates valid logo, propagates update to assigned company,
+    //    blocks delete while assigned, deletes after unassign.
+    let bad_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "logos.create",
+                &json!({ "name": "XSS", "imageUrl": "javascript:alert(1)" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_logo["error"]["data"]["code"], "BAD_REQUEST");
+
+    let created_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "logos.create",
+                &json!({ "name": "Principal", "imageUrl": "https://cdn.example.com/logo.png" }),
+            ),
+        ),
+    )
+    .await;
+    let logo_id = created_logo["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let set_comp_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("companies.setLogo", &json!({ "logoId": logo_id })),
+        ),
+    )
+    .await;
+    assert_eq!(set_comp_logo["result"]["data"]["logoId"], logo_id);
+
+    let updated_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "logos.update",
+                &json!({ "id": logo_id, "imageUrl": "https://cdn.example.com/logo-v2.png" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        updated_logo["result"]["data"]["imageUrl"],
+        "https://cdn.example.com/logo-v2.png"
+    );
+
+    let company_now = send(
+        &app,
+        signed(&admin_token, get_query("companies.getCurrent", None)),
+    )
+    .await;
+    assert_eq!(
+        company_now["result"]["data"]["logoUrl"],
+        "https://cdn.example.com/logo-v2.png"
+    );
+
+    let blocked_del = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("logos.delete", &json!({ "id": logo_id })),
+        ),
+    )
+    .await;
+    assert_eq!(blocked_del["error"]["data"]["code"], "BAD_REQUEST");
+
+    let _ = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("companies.setLogo", &json!({ "logoId": null })),
+        ),
+    )
+    .await;
+    let deleted_logo = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("logos.delete", &json!({ "id": logo_id })),
+        ),
+    )
+    .await;
+    assert_eq!(deleted_logo["result"]["data"]["success"], true);
+
+    // 7. providers category assignments: replace (with dedup) -> list -> replace diff -> clear.
+    let rep1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "providers.replaceCategoryAssignments",
+                &json!({ "providerId": "prov1", "categoryIds": ["cat1", "cat2", "cat1"] }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        rep1["result"]["data"]["categoryIds"],
+        json!(["cat1", "cat2"])
+    );
+
+    let listed = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "providers.listCategoryAssignments",
+                Some(&json!({ "providerId": "prov1" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        listed["result"]["data"]["items"][0]["name"], "Abarrotes",
+        "must be ordered by category name ASC: {listed}"
+    );
+    assert_eq!(
+        listed["result"]["data"]["categoryIds"],
+        json!(["cat2", "cat1"])
+    );
+
+    // Verify audit chain integrity after module toggle.
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+    assert_eq!(chain["result"]["data"]["checkedCount"], 1, "{chain}");
+}
+
+#[tokio::test]
+async fn restaurant_tables_serials_transfer_destinations_and_data_retention_contract() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-paired-s1', 't', 'hub_client', 'Paired S1', 'u', 'u', 1, 's', '2026-01-01', '2026-01-01');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost,
+                               tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active)
+         VALUES ('p-ser', 't', 'Router Pro', 'RTR-1', 150000, 90000, 1, 0, 1, 'standard', 1);
+         INSERT INTO sync_outbox (id, tenant_id, status, entity_type, entity_id, operation,
+                                  conflict_policy, payload, payload_version, attempts, priority,
+                                  created_at, updated_at)
+         VALUES ('so-old', 't', 'synced', 'products', 'p', 'update', 'auto_lww', '{}', 4, 0, 0,
+                 '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let paired_cashier_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "u@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    // 1. restaurantTables gated behind dine-in -> enable dine-in -> CRUD + paired-site guard.
+    let blocked_tables = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("restaurantTables.list", Some(&json!({ "siteId": "s" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        blocked_tables["error"]["data"]["errorCode"],
+        "MODULE_NOT_ACTIVATED"
+    );
+
+    let mut enable_req = command(
+        &admin_token,
+        "modules.setActive",
+        &json!({ "moduleId": "dine-in", "enabled": true }),
+        50,
+    );
+    enable_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let enabled = send(&app, enable_req).await;
+    assert_eq!(enabled["result"]["data"]["enabled"], true, "{enabled}");
+
+    let t1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s", "name": "Mesa 1", "seatCount": 4, "area": "Terraza" }),
+            ),
+        ),
+    )
+    .await;
+    let t1_id = t1["result"]["data"]["id"].as_str().unwrap().to_string();
+    let t2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s2", "name": "Mesa S2", "seatCount": 2 }),
+            ),
+        ),
+    )
+    .await;
+    let t2_id = t2["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    // Paired cashier on site 's' cannot read table on site 's2'.
+    let mut foreign_table_req = signed(
+        &paired_cashier_token,
+        get_query("restaurantTables.getById", Some(&json!({ "id": t2_id }))),
+    );
+    foreign_table_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let foreign_res = send(&app, foreign_table_req).await;
+    assert_eq!(
+        foreign_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{foreign_res}"
+    );
+
+    // Duplicate active name -> CONFLICT; update + archive idempotent.
+    let dup = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s", "name": "Mesa 1" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        dup["error"]["data"]["errorCode"],
+        "RESTAURANT_TABLE_NAME_DUPLICATE"
+    );
+
+    let summary = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "restaurantTables.listSummary",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(summary["result"]["data"]["totalItems"], 1, "{summary}");
+    assert_eq!(summary["result"]["data"]["items"][0]["state"], "free");
+
+    let arch1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("restaurantTables.archive", &json!({ "id": t1_id })),
+        ),
+    )
+    .await;
+    assert_eq!(arch1["result"]["data"]["isActive"], false);
+    let arch2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("restaurantTables.archive", &json!({ "id": t1_id })),
+        ),
+    )
+    .await;
+    assert_eq!(arch2["result"]["data"]["isActive"], false);
+
+    // 2. productSerials: strict ISO date rejection, receive, cashier cost masking, lookup.
+    let tracked = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("productSerials.hasTrackedProducts", None),
+        ),
+    )
+    .await;
+    assert_eq!(tracked["result"]["data"]["hasTrackedProducts"], true);
+
+    let bad_date = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "productSerials.receive",
+                &json!({
+                    "siteId": "s",
+                    "productId": "p-ser",
+                    "serialNumbers": ["sn-001"],
+                    "unitCost": 90000,
+                    "warrantyExpiresAt": "2026-02-30"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_date["error"]["data"]["code"], "BAD_REQUEST");
+
+    let rec = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "productSerials.receive",
+                &json!({
+                    "siteId": "s",
+                    "productId": "p-ser",
+                    "serialNumbers": ["sn-001", "sn-002"],
+                    "unitCost": 90000,
+                    "warrantyExpiresAt": "2027-12-31"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(rec["result"]["data"]["count"], 2, "{rec}");
+    assert_eq!(rec["result"]["data"]["items"][0]["serialNumber"], "SN-001");
+
+    let mut cashier_list_req = signed(
+        &paired_cashier_token,
+        get_query(
+            "productSerials.list",
+            Some(&json!({ "siteId": "s", "productId": "p-ser", "sellableOnly": true })),
+        ),
+    );
+    cashier_list_req
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let cashier_list = send(&app, cashier_list_req).await;
+    assert_eq!(
+        cashier_list["result"]["data"]["items"][0]["unitCost"],
+        Value::Null,
+        "cashier must not see serial unitCost: {cashier_list}"
+    );
+
+    let lookup = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "productSerials.lookup",
+                Some(&json!({ "serialNumber": "sn-001" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        lookup["result"]["data"]["items"][0]["productSku"], "RTR-1",
+        "{lookup}"
+    );
+
+    // 3. transferDestinations: set, duplicate check, reorder, forCharge, remove.
+    let set1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.set",
+                &json!({
+                    "siteId": "s",
+                    "kind": "nequi",
+                    "account": "+57 300 123 4567",
+                    "holderName": "Tienda Test"
+                }),
+            ),
+        ),
+    )
+    .await;
+    let d1_id = set1["result"]["data"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(set1["result"]["data"][0]["account"], "3001234567");
+
+    let set2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.set",
+                &json!({
+                    "siteId": "s",
+                    "kind": "bank_account",
+                    "account": "1234567890",
+                    "bankName": "Bancolombia",
+                    "accountType": "savings"
+                }),
+            ),
+        ),
+    )
+    .await;
+    let d2_id = set2["result"]["data"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let reordered = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.reorder",
+                &json!({ "siteId": "s", "ids": [d2_id, d1_id] }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(reordered["result"]["data"][0]["id"], d2_id);
+
+    let charge = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "transferDestinations.forCharge",
+                Some(&json!({ "siteId": "s", "amount": 25000, "locale": "es" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(charge["result"]["data"]["autoConfirm"], false, "{charge}");
+    assert_eq!(
+        charge["result"]["data"]["destinations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        charge["result"]["data"]["destinations"][0]["qr"]["amountIncluded"],
+        true
+    );
+
+    let removed = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "transferDestinations.remove",
+                &json!({ "siteId": "s", "id": d2_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(removed["result"]["data"].as_array().unwrap().len(), 1);
+    assert_eq!(removed["result"]["data"][0]["position"], 0);
+
+    // 4. dataRetention: get, preview (sees so-old), update (validates privacy >= op), runNow.
+    let bad_ret = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "dataRetention.update",
+                &json!({
+                    "operationalAuditDays": 500,
+                    "privacyAuditDays": 400,
+                    "aiAuditDays": 90,
+                    "syncedOutboxDays": 14
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(bad_ret["error"]["data"]["code"], "BAD_REQUEST");
+
+    let upd_ret = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "dataRetention.update",
+                &json!({
+                    "operationalAuditDays": 400,
+                    "privacyAuditDays": 500,
+                    "aiAuditDays": 90,
+                    "syncedOutboxDays": 14
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(upd_ret["result"]["data"]["policy"]["syncedOutboxDays"], 14);
+
+    let prev_ret = send(
+        &app,
+        signed(&admin_token, get_query("dataRetention.preview", None)),
+    )
+    .await;
+    assert_eq!(
+        prev_ret["result"]["data"]["syncedOutboxRows"]["count"], 1,
+        "{prev_ret}"
+    );
+
+    let sweep = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("dataRetention.runNow", &json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        sweep["result"]["data"]["deleted"]["syncedOutboxRows"], 1,
+        "{sweep}"
+    );
+
+    // Audit chain intact across all 4 namespaces!
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn fiscal_numbering_delivery_orders_and_reservations_contract() {
+    let shop = Shop::new(
+        "INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs1', 't', 's', 'm', 'R1', 50000, 52000, '[]');
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-del', 't', 'cs1', 'V-DEL-1', 'completed', 'm', 2000, 0, 0, 2000, 'COP', 'cash', 'paid');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-del', 'sale-del', 'p', 'un', 1, 2, 1000, 0, 'iva', 0, 400, 2000, 1);",
+    );
+    let app = shop.router();
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Enable dine-in & delivery modules.
+    for (idx, module_id) in [(60u8, "dine-in"), (61u8, "delivery")] {
+        let res = send(
+            &app,
+            admin_cmd(
+                "modules.setActive",
+                &json!({ "moduleId": module_id, "enabled": true }),
+                idx,
+            ),
+        )
+        .await;
+        assert_eq!(res["result"]["data"]["enabled"], true, "{res}");
+    }
+
+    // 1. fiscalNumbering: create active DEE + scheduled DEE -> overlap rejected -> activate -> retire -> remove.
+    let fn1 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.create",
+                &json!({
+                    "siteId": "s",
+                    "kind": "DEE",
+                    "resolutionNumber": "18760000001",
+                    "resolutionDate": "2026-01-01",
+                    "prefix": "POS",
+                    "fromNumber": 1,
+                    "toNumber": 500,
+                    "validFrom": "2026-01-01",
+                    "validUntil": "2027-12-31",
+                    "environment": "habilitacion"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(fn1["result"]["data"]["status"], "active", "{fn1}");
+    let fn1_id = fn1["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let fn_overlap = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.create",
+                &json!({
+                    "siteId": "s",
+                    "kind": "DEE",
+                    "resolutionNumber": "18760000002",
+                    "resolutionDate": "2026-01-01",
+                    "prefix": "POS",
+                    "fromNumber": 450,
+                    "toNumber": 600,
+                    "validFrom": "2026-01-01",
+                    "validUntil": "2027-12-31",
+                    "environment": "habilitacion"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        fn_overlap["error"]["data"]["errorCode"],
+        "FISCAL_NUMBERING_RANGE_OVERLAP"
+    );
+
+    let fn2 = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.create",
+                &json!({
+                    "siteId": "s",
+                    "kind": "DEE",
+                    "resolutionNumber": "18760000003",
+                    "resolutionDate": "2026-01-01",
+                    "prefix": "POS",
+                    "fromNumber": 501,
+                    "toNumber": 1000,
+                    "validFrom": "2026-01-01",
+                    "validUntil": "2027-12-31",
+                    "environment": "habilitacion"
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(fn2["result"]["data"]["status"], "scheduled", "{fn2}");
+    let fn2_id = fn2["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let usage = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("fiscalNumbering.usage", Some(&json!({}))),
+        ),
+    )
+    .await;
+    assert_eq!(usage["result"]["data"][0]["hasScheduledSuccessor"], false);
+
+    let act = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("fiscalNumbering.activate", &json!({ "id": fn2_id })),
+        ),
+    )
+    .await;
+    assert_eq!(act["result"]["data"]["status"], "active", "{act}");
+
+    let ret = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "fiscalNumbering.retire",
+                &json!({ "id": fn2_id, "reason": "Reemplazo de prueba" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ret["result"]["data"]["status"], "retired", "{ret}");
+
+    let rem = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("fiscalNumbering.remove", &json!({ "id": fn1_id })),
+        ),
+    )
+    .await;
+    assert_eq!(rem["result"]["data"]["id"], fn1_id);
+
+    // 2. deliveryOrders: saleOptions -> createFromSale (idempotent replay) -> advance -> counts + get.
+    let opts = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "deliveryOrders.saleOptions",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(opts["result"]["data"][0]["id"], "sale-del", "{opts}");
+
+    let del_in = json!({
+        "siteId": "s",
+        "saleId": "sale-del",
+        "customerName": "Ana Gomez",
+        "address": "Calle 10 # 5-20"
+    });
+    let del1 = send(
+        &app,
+        admin_cmd("deliveryOrders.createFromSale", &del_in, 62),
+    )
+    .await;
+    assert_eq!(del1["result"]["data"]["status"], "accepted", "{del1}");
+    let del_id = del1["result"]["data"]["id"].as_str().unwrap().to_string();
+    let del1_replay = send(
+        &app,
+        admin_cmd("deliveryOrders.createFromSale", &del_in, 62),
+    )
+    .await;
+    assert_eq!(del1_replay["result"]["data"]["id"], del_id);
+
+    let adv1 = send(
+        &app,
+        admin_cmd(
+            "deliveryOrders.advance",
+            &json!({
+                "siteId": "s",
+                "id": del_id,
+                "expectedVersion": 1,
+                "toStatus": "preparing"
+            }),
+            63,
+        ),
+    )
+    .await;
+    assert_eq!(adv1["result"]["data"]["status"], "preparing", "{adv1}");
+
+    let counts = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("deliveryOrders.counts", Some(&json!({ "siteId": "s" }))),
+        ),
+    )
+    .await;
+    assert_eq!(counts["result"]["data"]["preparing"], 1, "{counts}");
+
+    // 3. reservations: create table -> create reservation -> update -> advance(arrived) -> get + list.
+    let tbl = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "restaurantTables.create",
+                &json!({ "siteId": "s", "name": "Mesa Res", "seatCount": 4 }),
+            ),
+        ),
+    )
+    .await;
+    let tbl_id = tbl["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let res_in = json!({
+        "siteId": "s",
+        "tableId": tbl_id,
+        "guestName": "Carlos Perez",
+        "partySize": 3,
+        "startsAt": "2099-01-01T19:00:00.000Z",
+        "endsAt": "2099-01-01T21:00:00.000Z"
+    });
+    let r1 = send(&app, admin_cmd("reservations.create", &res_in, 64)).await;
+    assert_eq!(r1["result"]["data"]["status"], "booked", "{r1}");
+    let res_id = r1["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    let r_upd = send(
+        &app,
+        admin_cmd(
+            "reservations.update",
+            &json!({
+                "siteId": "s",
+                "id": res_id,
+                "expectedVersion": 1,
+                "tableId": tbl_id,
+                "guestName": "Carlos Perez",
+                "partySize": 4,
+                "startsAt": "2099-01-01T19:00:00.000Z",
+                "endsAt": "2099-01-01T21:00:00.000Z"
+            }),
+            65,
+        ),
+    )
+    .await;
+    assert_eq!(r_upd["result"]["data"]["version"], 2, "{r_upd}");
+
+    let r_arr = send(
+        &app,
+        admin_cmd(
+            "reservations.advance",
+            &json!({
+                "siteId": "s",
+                "id": res_id,
+                "expectedVersion": 2,
+                "toStatus": "arrived"
+            }),
+            66,
+        ),
+    )
+    .await;
+    assert_eq!(r_arr["result"]["data"]["status"], "arrived", "{r_arr}");
+
+    let r_detail = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "reservations.get",
+                Some(&json!({ "siteId": "s", "id": res_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        r_detail["result"]["data"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{r_detail}"
+    );
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn sales_drafts_returns_valuation_and_handoff_invariants_regression() {
+    let shop = Shop::new(
+        "UPDATE tenants SET settings = '{\"cashClose\":{\"cashRoundingStep\":25}}' WHERE id = 't';
+         INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-u2', 't', 'web', 'Cashier 2 Till', 'u', 'u', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs-admin', 't', 's', 'm', 'R-ADMIN', 50000, 50000, '[]');
+         INSERT INTO products (id, tenant_id, name, sku, price, initial_cost, cost,
+                               inventory_value_cents, cogs_value_cents, valuation_quantity, valuation_version)
+         VALUES ('p-neg', 't', 'Backorder', 'P-NEG', 1000, 10, 10, -1000, -1000, -1, 1);
+         INSERT INTO products (id, tenant_id, name, sku, price, catalog_type)
+         VALUES ('p-vp', 't', 'Matrix Parent', 'P-VP', 1000, 'variant_parent');
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+         VALUES ('b-neg', 't', 's', 'p-neg', -1);
+
+         -- 1. Draft with header discount (must fall back to Fastify for sale_discount approval)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-hdr-disc', 't', 'cs', 'V-D1', 'draft', 'u', 'u', 'd',
+                 1000, 0, 100, 900, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d1', 'd-hdr-disc', 'p', 'un', 1, 1, 1000, 0, 0, 'iva', 0, 500, 1000, 1, 1000, 1000, 1000);
+
+         -- 2. Draft with line-item discount (must fall back to Fastify)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-line-disc', 't', 'cs', 'V-D2', 'draft', 'u', 'u', 'd',
+                 900, 0, 0, 900, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d2', 'd-line-disc', 'p', 'un', 1, 1, 1000, 100, 0, 'iva', 0, 500, 900, 1, 1000, 1000, 1000);
+
+         -- 3. Draft for invalid cashRoundingStep=25 test (subtotal 1013 must stay 1013, not 1025)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-round', 't', 'cs', 'V-D3', 'draft', 'u', 'u', 'd',
+                 1013, 0, 0, 1013, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d3', 'd-round', 'p', 'un', 1, 1, 1013, 0, 0, 'iva', 0, 500, 1013, 1, 1013, 1013, 1013);
+
+         -- 4. Draft for split payment with amountReceived > total (must compute change=200)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-split', 't', 'cs', 'V-D4', 'draft', 'u', 'u', 'd',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot, catalog_unit_price1, catalog_unit_price2, catalog_unit_price3)
+         VALUES ('si-d4', 'd-split', 'p', 'un', 1, 1, 1000, 0, 0, 'iva', 0, 500, 1000, 1, 1000, 1000, 1000);
+
+         -- 5. Draft whose product was converted to variant_parent (discardDraft must reject)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-vp', 't', 'cs', 'V-D5', 'draft', 'u', 'u', 'd',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-d5', 'd-vp', 'p-vp', 'un', 1, 1, 1000, 0, 0, 'iva', 0, 500, 1000, 1);
+
+         -- 6. Completed sale with backordered product whose frozen cost causes non-zero value at qty=0
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, sync_version, updated_at)
+         VALUES ('sale-neg', 't', 'cs', 'V-NEG', 'completed', 'u',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'paid', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 inventory_cost_cents, cogs_cost_cents, total, tracks_stock_snapshot)
+         VALUES ('si-neg', 'sale-neg', 'p-neg', 'un', 1, 1, 1000, 0, 'iva', 0, 12, 1200, 1200, 1000, 1);
+
+         -- 7. Completed cash sale for returnSale sync_outbox sessionId assertion
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, sync_version, updated_at)
+         VALUES ('sale-ret', 't', 'cs', 'V-RET', 'completed', 'u',
+                 2000, 0, 0, 2000, 'COP', 'cash', 'paid', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-ret', 'sale-ret', 'p', 'un', 1, 2, 1000, 0, 'iva', 0, 500, 2000, 1);
+
+         -- 8. Completed legacy partial-payment sale (total 1000, tender 400 -> must fallback before reserve)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status, sync_version, updated_at)
+         VALUES ('sale-partial', 't', 'cs', 'V-PART', 'completed', 'u',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'partial', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, tax_rate, tax_kind, tax_amount, cost_at_sale,
+                                 total, tracks_stock_snapshot)
+         VALUES ('si-part', 'sale-partial', 'p', 'un', 1, 1, 1000, 0, 'iva', 0, 500, 1000, 1);
+         INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, created_at)
+         VALUES ('sp-part', 't', 'sale-partial', 'cash', 400, '2026-01-01T00:00:00.000Z');
+
+         -- 9. Pending-payment sale on cash session 'cs' so startHandoff emits pending_warning
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-pend', 't', 'cs', 'V-PEND', 'completed', 'u',
+                 500, 0, 0, 500, 'COP', 'cash', 'pending');
+
+         -- 10. Restaurant table for suspend_retail_sale_tx in-tx fallback test
+         INSERT INTO restaurant_tables (id, tenant_id, site_id, name, is_active, created_at, updated_at)
+         VALUES ('tbl-1', 't', 's', 'T1', 1, '2026-01-01', '2026-01-01');
+         INSERT INTO sales (id, tenant_id, cash_session_id, table_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status, sync_version, updated_at)
+         VALUES ('d-table', 't', 'cs', 'tbl-1', 'V-TBL', 'draft', 'u', 'u', 'd',
+                 1000, 0, 0, 1000, 'COP', 'cash', 'pending', 1, '2026-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier_token = login_on_seeded_device(&app).await;
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // 1 & 2. Discounted drafts MUST delegate to Fastify (not complete in Rust).
+    for (idx, sale_id) in [(80u8, "d-hdr-disc"), (81u8, "d-line-disc")] {
+        let res = send(
+            &app,
+            command(
+                &cashier_token,
+                "sales.completeDraft",
+                &json!({ "saleId": sale_id, "paymentMethod": "cash", "amountReceived": 900 }),
+                idx,
+            ),
+        )
+        .await;
+        assert_eq!(res["error"]["data"]["code"], "NOT_FOUND", "{res}");
+        assert!(
+            res["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("No procedure found"),
+            "expected Fastify delegation for discounted draft {sale_id}, got: {res}"
+        );
+    }
+
+    // 3. Invalid cashRoundingStep (25) must be ignored -> total remains 1013 with 0 rounding_adjustment.
+    let rounded = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.completeDraft",
+            &json!({ "saleId": "d-round", "paymentMethod": "cash", "amountReceived": 1013 }),
+            82,
+        ),
+    )
+    .await;
+    assert_eq!(rounded["result"]["data"]["total"], 1013.0, "{rounded}");
+    assert_eq!(
+        rounded["result"]["data"]["roundingAdjustment"], 0.0,
+        "{rounded}"
+    );
+
+    // 4. Split payments with amountReceived > total must return computed change.
+    let split = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.completeDraft",
+            &json!({
+                "saleId": "d-split",
+                "paymentMethod": "cash",
+                "amountReceived": 1200,
+                "payments": [
+                    { "method": "cash", "amount": 500 },
+                    { "method": "card", "amount": 500 }
+                ]
+            }),
+            83,
+        ),
+    )
+    .await;
+    assert_eq!(split["result"]["data"]["change"], 200.0, "{split}");
+
+    // 5. Discarding a draft whose product became variant_parent must return PRODUCT_VARIANT_PARENT_NOT_SELLABLE.
+    let vp_discard = send(
+        &app,
+        command(
+            &cashier_token,
+            "sales.discardDraft",
+            &json!({ "saleId": "d-vp", "reason": "test" }),
+            84,
+        ),
+    )
+    .await;
+    assert_eq!(
+        vp_discard["error"]["data"]["errorCode"], "PRODUCT_VARIANT_PARENT_NOT_SELLABLE",
+        "{vp_discard}"
+    );
+
+    // 6. Returning a sale that brings valuation_quantity to 0 with non-zero carrying value must fail with INVENTORY_VALUE_CHANGED.
+    let neg_ret = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({
+                "id": "sale-neg",
+                "reason": "backorder mismatch",
+                "items": [{ "saleItemId": "si-neg", "quantity": 1 }]
+            }),
+            85,
+        ),
+    )
+    .await;
+    assert_eq!(neg_ret["error"]["data"]["code"], "CONFLICT", "{neg_ret}");
+    assert_eq!(
+        neg_ret["error"]["data"]["errorCode"], "INVENTORY_VALUE_CHANGED",
+        "{neg_ret}"
+    );
+
+    // 7. Native cash return writes sync_outbox cashMovement with "sessionId" (not "cashSessionId").
+    let ok_ret = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({
+                "id": "sale-ret",
+                "reason": "customer returned 1",
+                "items": [{ "saleItemId": "si-ret", "quantity": 1 }]
+            }),
+            86,
+        ),
+    )
+    .await;
+    assert!(ok_ret["result"]["data"]["returnId"].is_string(), "{ok_ret}");
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let outbox_json: String = conn
+            .query_row(
+                "SELECT payload FROM sync_outbox WHERE entity_type = 'sale_returns' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let payload: Value = serde_json::from_str(&outbox_json).unwrap();
+        assert_eq!(payload["cashMovement"]["sessionId"], "cs", "{payload}");
+        assert!(payload["cashMovement"].get("cashSessionId").is_none());
+    }
+
+    // 8. Legacy partial-payment return delegates BEFORE reserving idempotency -> 0 operation_errors rows.
+    let partial_ret = send(
+        &app,
+        admin_cmd(
+            "sales.returnSale",
+            &json!({
+                "id": "sale-partial",
+                "reason": "partial",
+                "items": [{ "saleItemId": "si-part", "quantity": 1 }]
+            }),
+            87,
+        ),
+    )
+    .await;
+    assert_eq!(
+        partial_ret["error"]["data"]["code"], "NOT_FOUND",
+        "{partial_ret}"
+    );
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let err_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM operation_errors WHERE operation_event_id IN (SELECT id FROM operation_events WHERE operation_id = '00000000-0000-4000-8000-000000000087')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(err_count, 0, "fallback must not pollute operation_errors");
+    }
+
+    // 9. Multi-site returnSale preserves SITE_HEADER_REQUIRED and SITE_INVALID instead of CASH_SESSION_SITE_REQUIRED.
+    let mut no_site_req = signed(
+        &admin_token,
+        post_mutation(
+            "sales.returnSale",
+            &json!({ "id": "sale-ret", "reason": "r" }),
+        ),
+    );
+    no_site_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let no_site_res = send(&app, no_site_req).await;
+    assert_eq!(
+        no_site_res["error"]["data"]["errorCode"], "SITE_HEADER_REQUIRED",
+        "{no_site_res}"
+    );
+    let mut bad_site_req = signed(
+        &admin_token,
+        post_mutation(
+            "sales.returnSale",
+            &json!({ "id": "sale-ret", "reason": "r" }),
+        ),
+    );
+    bad_site_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    bad_site_req
+        .headers_mut()
+        .insert("x-site-id", "nonexistent-site".parse().unwrap());
+    let bad_site_res = send(&app, bad_site_req).await;
+    assert_eq!(
+        bad_site_res["error"]["data"]["errorCode"], "SITE_INVALID",
+        "{bad_site_res}"
+    );
+
+    // 10. suspend_retail_sale_tx re-checks eligibility inside BEGIN IMMEDIATE (table_id set -> FallbackRequired).
+    {
+        let mut conn = Connection::open(&shop.config.db_path).unwrap();
+        let guard = pv_db::idempotency::TxIdempotencyGuard {
+            device_id: "d",
+            identity: pv_db::idempotency::CommandIdentity {
+                user_id: "u",
+                role: "cashier",
+                session_version: 1,
+                device_identity_version: 1,
+            },
+            idempotency_key: "susp-guard-key",
+            operation_kind: "sales.suspend",
+            reservation_id: "susp-res-id",
+            request_hash: "susp-hash",
+        };
+        let err = pv_db::sales_drafts::suspend_retail_sale_tx(
+            &mut conn,
+            None,
+            "t",
+            Some("s"),
+            "u",
+            "cashier",
+            "d-table",
+            None,
+            "op-susp-table",
+            &guard,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, pv_db::sales_drafts::SalesDraftError::FallbackRequired),
+            "expected FallbackRequired for table draft, got: {err:?}"
+        );
+    }
+
+    // 11. startHandoff & receiveHandoff write operation_events.summary + operation_effects (incl. pending_warning).
+    // Close admin's auxiliary session first so admin can receive the handoff cleanly.
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        conn.execute(
+            "UPDATE cash_sessions SET status = 'closed', closed_at = '2026-01-01T01:00:00.000Z' WHERE id = 'cs-admin'",
+            [],
+        )
+        .unwrap();
+    }
+    let start_h = send(
+        &app,
+        command(
+            &cashier_token,
+            "cashSessions.startHandoff",
+            &json!({ "actualCount": 0, "denominations": [] }),
+            88,
+        ),
+    )
+    .await;
+    let handoff_id = start_h["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{start_h}"))
+        .to_string();
+
+    let mut recv_req = command(
+        &admin_token,
+        "cashSessions.receiveHandoff",
+        &json!({ "handoffId": handoff_id, "mode": "counted_drawer", "count": 0, "denominations": [] }),
+        89,
+    );
+    recv_req
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let recv_h = send(&app, recv_req).await;
+    assert_eq!(
+        recv_h["result"]["data"]["handoff"]["status"], "received",
+        "{recv_h}"
+    );
+
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let start_summary: Option<String> = conn
+            .query_row(
+                "SELECT summary FROM operation_events WHERE operation_kind = 'cashSessions.startHandoff' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let summary_val: Value =
+            serde_json::from_str(&start_summary.expect("startHandoff summary must be set"))
+                .unwrap();
+        assert_eq!(summary_val["cashSessionId"], "cs");
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT oe.kind
+                 FROM operation_effects oe
+                 INNER JOIN operation_events ev ON ev.id = oe.operation_event_id
+                 WHERE ev.operation_kind = ?1",
+            )
+            .unwrap();
+        let start_kinds: Vec<String> = stmt
+            .query_map(["cashSessions.startHandoff"], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            start_kinds.contains(&"session_close".to_string()),
+            "{start_kinds:?}"
+        );
+        assert!(
+            start_kinds.contains(&"audit_log".to_string()),
+            "{start_kinds:?}"
+        );
+        assert!(
+            start_kinds.contains(&"pending_warning".to_string()),
+            "{start_kinds:?}"
+        );
+
+        let recv_kinds: Vec<String> = stmt
+            .query_map(["cashSessions.receiveHandoff"], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            recv_kinds.contains(&"session_open".to_string()),
+            "{recv_kinds:?}"
+        );
+        assert!(
+            recv_kinds.contains(&"audit_log".to_string()),
+            "{recv_kinds:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pos_ops_and_aux_parity_regressions() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+         VALUES ('s-inactive', 't', 'co', 'Closed Site', 0);
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Till', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-u2', 't', 'web', 'Cashier 2 Till', 'u', 'u', 1, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name,
+                                    opening_float, expected_balance, opening_count_denominations)
+         VALUES ('cs-admin', 't', 's', 'm', 'R-ADMIN', 50000, 50000, '[]');
+         INSERT INTO products (id, tenant_id, name, sku, price, tracks_serials)
+         VALUES ('p-ser', 't', 'Phone', 'SER-1', 1000, 1);
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            subtotal, tax_amount, discount_amount, total, currency_code,
+                            payment_method, payment_status)
+         VALUES ('sale-ext', 't', 'cs', 'V-EXT', 'completed', 'm', 2000, 0, 0, 2000, 'COP', 'cash', 'paid');
+         INSERT INTO external_order_connectors (id, tenant_id, site_id, name, adapter, sealed_secret)
+         VALUES ('conn-1', 't', 's', 'Sandbox', 'sandbox_v1', 'secret');
+         INSERT INTO external_orders (id, tenant_id, site_id, connector_id, external_id, sale_id, status)
+         VALUES ('ext-1', 't', 's', 'conn-1', 'R-1', 'sale-ext', 'cancel_requested');
+         INSERT INTO whats_new_entries (id, tenant_id, version, title, body, published_at, created_at)
+         VALUES ('wn-old', 't', '1.0.0', 'Older', 'old body', datetime('now', '-1 hour'), datetime('now', '-1 hour')),
+                ('wn-new', 't', '3.0.0', 'Future', 'new body', datetime('now', '+1 hour'), datetime('now', '+1 hour'));
+         INSERT INTO audit_logs (id, tenant_id, actor_id, action, resource_type, resource_id,
+                                 content_hash, prev_hash, chain_hash, created_at)
+         VALUES ('al-chained-old', 't', 'm', 'sale.create', 'sale', 'sale-ext',
+                 'cafebabe', 'genesis', 'deadbeef', '2020-01-01T00:00:00.000Z');
+         INSERT INTO sync_outbox (id, tenant_id, entity_type, entity_id, operation, conflict_policy,
+                                  payload, payload_version, status, attempts, priority,
+                                  created_at, updated_at)
+         VALUES ('so-old', 't', 'products', 'p', 'update', 'last_write_wins', '{}', 1, 'synced',
+                 0, 0, '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier_token = login(&app, "u@t.co").await;
+    let admin_token = {
+        let mut req = post_mutation(
+            "auth.login",
+            &json!({ "email": "m@t.co", "password": PASSWORD }),
+        );
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        send(&app, req).await["result"]["data"]["token"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let admin_cmd = |path: &str, input: &Value, idx: u8| {
+        let mut req = command(&admin_token, path, input, idx);
+        req.headers_mut()
+            .insert("x-device-id", "dev-admin".parse().unwrap());
+        req
+    };
+
+    // Enable dine-in & delivery modules.
+    for (idx, module_id) in [(90u8, "dine-in"), (91u8, "delivery")] {
+        let res = send(
+            &app,
+            admin_cmd(
+                "modules.setActive",
+                &json!({ "moduleId": module_id, "enabled": true }),
+                idx,
+            ),
+        )
+        .await;
+        assert_eq!(res["result"]["data"]["enabled"], true, "{res}");
+    }
+
+    // 1. productSerials.{receive,list} must reject deactivated sites with AUTHORITY_SITE_NOT_FOUND + siteId detail.
+    let ser_recv = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "productSerials.receive",
+                &json!({
+                    "siteId": "s-inactive",
+                    "productId": "p-ser",
+                    "serialNumbers": ["SN-INACT-1"],
+                    "unitCost": 500
+                }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(ser_recv["error"]["data"]["code"], "NOT_FOUND", "{ser_recv}");
+    assert_eq!(
+        ser_recv["error"]["data"]["errorCode"], "AUTHORITY_SITE_NOT_FOUND",
+        "{ser_recv}"
+    );
+    assert_eq!(
+        ser_recv["error"]["data"]["errorDetails"]["siteId"], "s-inactive",
+        "{ser_recv}"
+    );
+
+    let ser_list = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "productSerials.list",
+                Some(&json!({ "siteId": "s-inactive", "productId": "p-ser" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        ser_list["error"]["data"]["errorCode"], "AUTHORITY_SITE_NOT_FOUND",
+        "{ser_list}"
+    );
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let cnt: i64 = conn
+            .query_row("SELECT count(*) FROM product_serials", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(cnt, 0);
+    }
+
+    // 2. deliveryOrders.createFromSale against non-accepted external_order returns EXTERNAL_ORDER_STATE_INVALID.
+    let ext_del = send(
+        &app,
+        admin_cmd(
+            "deliveryOrders.createFromSale",
+            &json!({
+                "siteId": "s",
+                "saleId": "sale-ext",
+                "customerName": "Ana",
+                "address": "Calle 10"
+            }),
+            92,
+        ),
+    )
+    .await;
+    assert_eq!(ext_del["error"]["data"]["code"], "CONFLICT", "{ext_del}");
+    assert_eq!(
+        ext_del["error"]["data"]["errorCode"], "EXTERNAL_ORDER_STATE_INVALID",
+        "{ext_del}"
+    );
+
+    // 3. Missing siteId on deliveryOrders.list and reservations.list returns NOT_FOUND with errorCode null/absent.
+    let del_missing = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "deliveryOrders.list",
+                Some(&json!({ "siteId": "no-such-site" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        del_missing["error"]["data"]["code"], "NOT_FOUND",
+        "{del_missing}"
+    );
+    assert!(
+        del_missing["error"]["data"]["errorCode"].is_null(),
+        "{del_missing}"
+    );
+
+    let res_missing = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "reservations.list",
+                Some(&json!({
+                    "siteId": "no-such-site",
+                    "from": "2026-01-01T00:00:00.000Z",
+                    "to": "2026-01-02T00:00:00.000Z"
+                })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        res_missing["error"]["data"]["code"], "NOT_FOUND",
+        "{res_missing}"
+    );
+    assert!(
+        res_missing["error"]["data"]["errorCode"].is_null(),
+        "{res_missing}"
+    );
+
+    // 4. providers.{create,update,delete}: role guard runs BEFORE input validation + strict email + UTF-16 len + non-null optionals.
+    for (path, body) in [
+        ("providers.create", json!({ "name": "" })),
+        ("providers.update", json!({ "id": "", "version": -1 })),
+        ("providers.delete", json!({ "id": "" })),
+    ] {
+        let res = send(&app, signed(&cashier_token, post_mutation(path, &body))).await;
+        assert_eq!(
+            res["error"]["data"]["code"], "FORBIDDEN",
+            "{path} must check admin role before input validation: {res}"
+        );
+    }
+    for bad_email in [
+        "a@b..c",
+        "user@domain.c",
+        "bad..local@example.com",
+        "<script>@x.y",
+    ] {
+        let res = send(
+            &app,
+            signed(
+                &admin_token,
+                post_mutation(
+                    "providers.create",
+                    &json!({ "name": "Valid", "email": bad_email }),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(
+            res["error"]["data"]["code"], "BAD_REQUEST",
+            "expected malformed email {bad_email} to fail: {res}"
+        );
+    }
+    let emoji_200 = "😀".repeat(200);
+    let emoji_res = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("providers.create", &json!({ "name": emoji_200 })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        emoji_res["error"]["data"]["code"], "BAD_REQUEST",
+        "{emoji_res}"
+    );
+
+    // 5. Explicit JSON null on non-nullable .optional() fields rejected with BAD_REQUEST.
+    for (path, body) in [
+        (
+            "providers.create",
+            json!({ "name": "NullField", "taxId": null }),
+        ),
+        (
+            "transferDestinations.set",
+            json!({ "siteId": "s", "id": null, "kind": "nequi", "account": "3001234567" }),
+        ),
+        ("logos.update", json!({ "id": "l1", "name": null })),
+        (
+            "restaurantSettings.update",
+            json!({ "serviceChargeRate": null }),
+        ),
+        (
+            "restaurantTables.update",
+            json!({ "id": "t1", "name": null }),
+        ),
+    ] {
+        let res = send(&app, signed(&admin_token, post_mutation(path, &body))).await;
+        assert_eq!(
+            res["error"]["data"]["code"], "BAD_REQUEST",
+            "{path} must reject explicit null on non-nullable optional field: {res}"
+        );
+    }
+
+    // 6. whatsNew.publish writes SQLite datetime('now') format so same-day ordering aligns with TS rows.
+    let wn_pub = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "whatsNew.publish",
+                &json!({ "version": "2.0.0", "title": "Middle", "body": "mid body" }),
+            ),
+        ),
+    )
+    .await;
+    assert!(wn_pub["result"]["data"]["id"].is_string(), "{wn_pub}");
+    let wn_list = send(
+        &app,
+        signed(&admin_token, get_query("whatsNew.listUnseen", None)),
+    )
+    .await;
+    let items = wn_list["result"]["data"].as_array().unwrap();
+    let titles: Vec<&str> = items.iter().map(|v| v["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, vec!["Future", "Middle", "Older"], "{wn_list}");
+    assert!(
+        !items[1]["publishedAt"].as_str().unwrap().contains('T'),
+        "publishedAt must match SQLite datetime('now') format: {}",
+        items[1]["publishedAt"]
+    );
+
+    // 7. dataRetention.runNow delegates to Fastify when chained audit rows are expired and deletes zero rows.
+    let ret_run = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation("dataRetention.runNow", &json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(ret_run["error"]["data"]["code"], "NOT_FOUND", "{ret_run}");
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        let audit_cnt: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM audit_logs WHERE id = 'al-chained-old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let outbox_cnt: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sync_outbox WHERE id = 'so-old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audit_cnt, 1);
+        assert_eq!(outbox_cnt, 1);
+    }
+
+    // 8. restaurantTables.listSummary fails closed with TENANT_TIMEZONE_INVALID on invalid timezone.
+    {
+        let conn = Connection::open(&shop.config.db_path).unwrap();
+        conn.execute(
+            "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+             VALUES ('t', 'CO', 'Invalid/Zone')
+             ON CONFLICT(tenant_id) DO UPDATE SET timezone_override = 'Invalid/Zone'",
+            [],
+        )
+        .unwrap();
+    }
+    let bad_tz = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "restaurantTables.listSummary",
+                Some(&json!({ "siteId": "s" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        bad_tz["error"]["data"]["code"], "PRECONDITION_FAILED",
+        "{bad_tz}"
+    );
+    assert_eq!(
+        bad_tz["error"]["data"]["errorCode"], "TENANT_TIMEZONE_INVALID",
+        "{bad_tz}"
+    );
+}
+
+#[tokio::test]
+async fn split_cash_sales_hold_the_received_amount_to_the_payable_unit() {
+    let shop = Shop::new(
+        "INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            resumed_by, resumed_device_id, subtotal, tax_amount, discount_amount,
+                            total, currency_code, payment_method, payment_status)
+         VALUES ('draft', 't', 'cs', 'D-1', 'draft', 'u', 'u', 'd', 1000, 0, 0, 1000, 'COP', 'cash', 'pending');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                 unit_price, catalog_unit_price1, catalog_unit_price2,
+                                 catalog_unit_price3, tax_rate, tax_kind, tax_amount,
+                                 cost_at_sale, total, tracks_stock_snapshot)
+         VALUES ('si', 'draft', 'p', 'un', 1, 1, 1000, 1000, 1000, 1000, 0, 'iva', 0, 500, 1000, 1);",
+    );
+    let app = shop.router();
+    let token = login_on_seeded_device(&app).await;
+    let paid = |received: f64| {
+        json!({
+            "paymentMethod": "cash",
+            "amountReceived": received,
+            "payments": [{ "method": "cash", "amount": 1000 }]
+        })
+    };
+    let item = json!({ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 });
+    for (idx, path, field, value) in [
+        (10, "sales.completeDraft", "saleId", json!("draft")),
+        (20, "sales.create", "items", json!([item])),
+    ] {
+        let mut input = paid(1000.5);
+        input[field] = value.clone();
+        let refused = send(&app, command(&token, path, &input, idx)).await;
+        assert_eq!(
+            refused["error"]["data"]["errorCode"], "SALE_TENDER_NOT_PAYABLE_UNIT",
+            "{path}: {refused}"
+        );
+
+        let mut input = paid(1200.0);
+        input[field] = value;
+        let sold = send(&app, command(&token, path, &input, idx + 1)).await;
+        assert_eq!(sold["result"]["data"]["change"], 200.0, "{path}: {sold}");
+    }
+}
+
+/// Runs each sale command on its own shop with `last_write` added to its transaction, then
+/// undoes that write and retries. Yields the shop and both responses.
+async fn each_sale_command_with(last_write: &str) -> Vec<(&'static str, Shop, Value, Value)> {
+    let mut runs = Vec::new();
+    for (path, input) in [
+        (
+            "sales.returnSale",
+            json!({ "id": "sold", "reason": "r", "items": [{ "saleItemId": "si-sold", "quantity": 1 }] }),
+        ),
+        (
+            "sales.completeDraft",
+            json!({ "saleId": "draft", "paymentMethod": "cash", "amountReceived": 2000 }),
+        ),
+        (
+            "sales.getForReprint",
+            json!({ "saleId": "sold", "reason": "customer_request" }),
+        ),
+        ("sales.suspend", json!({ "saleId": "draft" })),
+        ("sales.resume", json!({ "saleId": "parked" })),
+        (
+            "sales.create",
+            json!({ "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 }] }),
+        ),
+        ("sales.void", json!({ "id": "sold", "reason": "r" })),
+    ] {
+        let shop = Shop::new(&format!(
+            "UPDATE users SET role = 'admin' WHERE id = 'u';
+             UPDATE cash_sessions SET expected_balance = 5000;
+             INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                                resumed_by, resumed_device_id, suspended_at, suspended_by, subtotal,
+                                tax_amount, discount_amount, total, currency_code, payment_method,
+                                payment_status)
+             VALUES ('sold', 't', 'cs', 'V-1', 'completed', 'u', NULL, NULL, NULL, NULL,
+                     2000, 0, 0, 2000, 'COP', 'cash', 'paid'),
+                    ('draft', 't', 'cs', 'D-1', 'draft', 'u', 'u', 'd', NULL, NULL,
+                     2000, 0, 0, 2000, 'COP', 'cash', 'pending'),
+                    ('parked', 't', 'cs', 'D-2', 'draft', 'u', NULL, NULL,
+                     '2026-01-01T00:00:00.000Z', 'u', 2000, 0, 0, 2000, 'COP', 'cash', 'pending');
+             INSERT INTO sale_items (id, sale_id, product_id, unit_id, unit_equivalence, quantity,
+                                     unit_price, catalog_unit_price1, catalog_unit_price2,
+                                     catalog_unit_price3, tax_rate, tax_kind, tax_amount,
+                                     cost_at_sale, total, tracks_stock_snapshot)
+             SELECT 'si-' || id, id, 'p', 'un', 1, 2, 1000, 1000, 1000, 1000, 0, 'iva', 0, 500, 2000, 1
+             FROM sales;
+             INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount)
+             VALUES ('sp', 't', 'sold', 'cash', 2000);
+             CREATE TRIGGER last_write AFTER UPDATE OF status ON idempotency_keys
+             WHEN NEW.status = 'succeeded' BEGIN {last_write} END;"
+        ));
+        let app = shop.router();
+        let token = login_on_seeded_device(&app).await;
+        let first = send(&app, command(&token, path, &input, 1)).await;
+        Connection::open(&shop.config.db_path)
+            .unwrap()
+            .execute_batch(
+                "DROP TRIGGER last_write; UPDATE sales SET notes = NULL, carried_over_at = NULL;
+                 DELETE FROM sale_payments WHERE id = 'late';",
+            )
+            .unwrap();
+        let retry = send(&app, command(&token, path, &input, 1)).await;
+        runs.push((path, shop, first, retry));
+    }
+    runs
+}
+
+fn journal(shop: &Shop) -> (String, i64) {
+    Connection::open(&shop.config.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT status, (SELECT COUNT(*) FROM operation_errors) FROM operation_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_committed_sale_command_stays_succeeded_when_its_answer_cannot_be_read() {
+    let unreadable = "UPDATE sales SET notes = x'00';";
+    for (path, shop, first, retry) in each_sale_command_with(unreadable).await {
+        assert_eq!(
+            first["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+            "{path}: {first}"
+        );
+        assert_eq!(journal(&shop), ("succeeded".to_string(), 0), "{path}");
+        assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
+    }
+}
+
+#[tokio::test]
+async fn a_committed_sale_command_answers_from_its_stored_result() {
+    // Rust cannot read a sale with a tracked transfer, so Fastify answers for it. Only
+    // sales.void reads carried_over_at back.
+    let needs_fastify = "UPDATE sales SET carried_over_at = x'00';
+         INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, confirmation_status)
+         SELECT 'late', 't', json_extract(NEW.result_ref, '$.' || (SELECT key FROM json_each(NEW.result_ref)) || '.saleId'),
+                'transfer', 1, 'confirmed';";
+    for (path, shop, first, retry) in each_sale_command_with(needs_fastify).await {
+        assert!(
+            first["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("No procedure found")),
+            "{path}: {first}"
+        );
+        assert_eq!(journal(&shop), ("succeeded".to_string(), 0), "{path}");
+        assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
+    }
 }

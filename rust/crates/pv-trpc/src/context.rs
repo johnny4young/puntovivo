@@ -675,10 +675,26 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "sales.void"
         | "sales.previewReturn"
         | "sales.returnSale" => Some(("sales", "id")),
+        "sales.getForReprint"
+        | "sales.suspend"
+        | "sales.resume"
+        | "sales.previewDiscard"
+        | "sales.carryOver"
+        | "sales.discardDraft"
+        | "sales.completeDraft" => Some(("sales", "saleId")),
         "sales.create" => Some(("restaurant_tables", "tableId")),
+        "restaurantTables.getById" | "restaurantTables.update" | "restaurantTables.archive" => {
+            Some(("restaurant_tables", "id"))
+        }
+        "fiscalNumbering.activate" | "fiscalNumbering.retire" | "fiscalNumbering.remove" => {
+            Some(("fiscal_numbering_resolutions", "id"))
+        }
         "cashSessions.movements"
         | "cashSessions.pendingChecks"
-        | "cashSessions.dayCloseSummary" => Some(("cash_sessions", "sessionId")),
+        | "cashSessions.dayCloseSummary"
+        | "cashSessions.explainDifference"
+        | "cashSessions.submitCashierClosingNote" => Some(("cash_sessions", "sessionId")),
+        "cashSessions.receiveHandoff" => Some(("cash_session_handoffs", "handoffId")),
         "purchases.getById" | "purchases.returnPurchase" | "purchases.void" => {
             Some(("purchases", "id"))
         }
@@ -703,7 +719,9 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
 fn is_optional_site_filter_path(path: &str) -> bool {
     matches!(
         path,
-        "inventory.listMovements"
+        "fiscalNumbering.list"
+            | "fiscalNumbering.usage"
+            | "inventory.listMovements"
             | "managerApprovals.queue"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"

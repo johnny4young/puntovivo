@@ -787,6 +787,82 @@ pub fn evaluate_checkout_loss_prevention(
     }))
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShiftApprovalSummary {
+    pub required: bool,
+    pub reason: Option<&'static str>,
+    pub limit_amount: Option<f64>,
+}
+
+/// Mirrors `summarizeShiftApproval` in `services/loss-prevention/shift.ts`.
+pub fn summarize_shift_approval(evaluation: &Value) -> ShiftApprovalSummary {
+    let violations = evaluation
+        .get("violations")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    if let Some(dual) = violations
+        .iter()
+        .find(|v| v.get("kind").and_then(Value::as_str) == Some("dual_approval_threshold"))
+    {
+        return ShiftApprovalSummary {
+            required: true,
+            reason: Some("dual"),
+            limit_amount: dual.get("thresholdAmount").and_then(Value::as_f64),
+        };
+    }
+
+    if let Some(limit) = violations
+        .iter()
+        .find(|v| v.get("kind").and_then(Value::as_str) != Some("dual_approval_threshold"))
+    {
+        if limit.get("reason").and_then(Value::as_str) == Some("shift_unavailable") {
+            return ShiftApprovalSummary {
+                required: true,
+                reason: Some("no_shift"),
+                limit_amount: None,
+            };
+        }
+        let has_amount = limit
+            .get("exceeded")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|e| e.as_str() == Some("amount")));
+        if has_amount {
+            return ShiftApprovalSummary {
+                required: true,
+                reason: Some("shift_amount"),
+                limit_amount: limit.get("maxAmount").and_then(Value::as_f64),
+            };
+        }
+        return ShiftApprovalSummary {
+            required: true,
+            reason: Some("shift_count"),
+            limit_amount: None,
+        };
+    }
+
+    let role = evaluation.get("role").and_then(Value::as_str).unwrap_or("");
+    let action = evaluation
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !crate::manager_approvals::can_role_approve_action(role, action) {
+        return ShiftApprovalSummary {
+            required: true,
+            reason: Some("role"),
+            limit_amount: None,
+        };
+    }
+
+    ShiftApprovalSummary {
+        required: false,
+        reason: None,
+        limit_amount: None,
+    }
+}
+
 pub fn evaluate_shift_action_loss_prevention(
     conn: &Connection,
     tenant_id: &str,
@@ -819,6 +895,22 @@ pub fn evaluate_shift_action_loss_prevention(
         });
     };
 
+    Ok(evaluate_shift_loss_prevention(
+        conn, tenant_id, site_id, actor_id, role, action, amount,
+    )?)
+}
+
+/// Core shift loss-prevention evaluator matching `evaluateShiftLossPrevention`
+/// in `services/loss-prevention/shift.ts`.
+pub fn evaluate_shift_loss_prevention(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+    actor_id: &str,
+    role: &str,
+    action: &str,
+    amount: f64,
+) -> Result<Value, DbError> {
     let role_policy_ref = match role {
         "cashier" | "manager" => Some(role),
         _ => None,

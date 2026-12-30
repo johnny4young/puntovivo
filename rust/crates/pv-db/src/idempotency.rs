@@ -307,6 +307,26 @@ pub fn complete_command_in_tx(
     Ok(())
 }
 
+/// The stored result of this reservation, when its command committed.
+pub fn read_completed_result_ref(
+    conn: &Connection,
+    lookup: &IdempotencyLookup<'_>,
+    reservation_id: &str,
+    request_hash: &str,
+) -> Result<Option<Value>, DbError> {
+    Ok(find_key_row(conn, lookup)?
+        .filter(|row| {
+            row.id == reservation_id
+                && row.request_hash == request_hash
+                && row.status == "succeeded"
+        })
+        .map(|row| {
+            row.result_ref
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or(Value::Null)
+        }))
+}
+
 /// Refines `result_ref` on an already-succeeded idempotency row without touching status.
 pub fn refine_idempotency_result_ref(
     conn: &Connection,

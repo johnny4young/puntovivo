@@ -105,7 +105,7 @@ pub(crate) fn has_any_loss_prevention_rule_enabled(
 }
 
 /// Catalog price of a unit for a customer tier; mirrors the shared `resolveTierUnitPrice`.
-fn resolve_tier_unit_price(
+pub(crate) fn resolve_tier_unit_price(
     tier: i64,
     assignment_prices: [f64; 3],
     is_base_unit: bool,
@@ -701,22 +701,22 @@ struct ResolvedTaxComp {
     position: i64,
 }
 
-struct HeaderSnapshots {
-    customer_name: Option<String>,
-    customer_tax_id: Option<String>,
-    site_name: String,
-    cashier_name: Option<String>,
-    company_name: String,
-    company_tax_id: Option<String>,
-    company_address: Option<String>,
-    company_phone: Option<String>,
-    company_email: Option<String>,
-    company_logo_url: Option<String>,
-    template_id: Option<String>,
-    template_kind: Option<String>,
-    template_name: Option<String>,
-    template_layout_json: Option<String>,
-    receipt_locale: String,
+pub(crate) struct HeaderSnapshots {
+    pub(crate) customer_name: Option<String>,
+    pub(crate) customer_tax_id: Option<String>,
+    pub(crate) site_name: String,
+    pub(crate) cashier_name: Option<String>,
+    pub(crate) company_name: String,
+    pub(crate) company_tax_id: Option<String>,
+    pub(crate) company_address: Option<String>,
+    pub(crate) company_phone: Option<String>,
+    pub(crate) company_email: Option<String>,
+    pub(crate) company_logo_url: Option<String>,
+    pub(crate) template_id: Option<String>,
+    pub(crate) template_kind: Option<String>,
+    pub(crate) template_name: Option<String>,
+    pub(crate) template_layout_json: Option<String>,
+    pub(crate) receipt_locale: String,
 }
 
 fn validate_fraction_policy(
@@ -764,7 +764,7 @@ fn validate_fraction_policy(
     Ok(())
 }
 
-fn resolve_checkout_timing(
+pub(crate) fn resolve_checkout_timing(
     started_at: Option<&str>,
     completed_at: &str,
 ) -> (Option<String>, String) {
@@ -1135,7 +1135,7 @@ pub fn create_retail_sale_tx(
         .get("cashClose")
         .and_then(|c| c.get("cashRoundingStep"))
         .and_then(Value::as_i64)
-        .filter(|&s| s > 0);
+        .filter(|&s| crate::money::is_valid_cash_rounding_step(s));
     let payment_fee_rates: HashMap<String, f64> = settings
         .get("cashClose")
         .and_then(|c| c.get("paymentFeeRates"))
@@ -1421,6 +1421,15 @@ pub fn create_retail_sale_tx(
     let rounding_adjustment = payable.rounding_adjustment;
 
     // 8. Resolve payment plan
+    let amt_received = input.amount_received.map(round_money);
+    if let Some(ar) = amt_received
+        && input.payment_method == "cash"
+        && round_payable(ar, Some(&sale_currency_code), None) != ar
+    {
+        return Err(CreateSaleError::TenderNotPayableUnit {
+            currency_code: sale_currency_code,
+        });
+    }
     let is_split = input.payments.as_ref().is_some_and(|p| !p.is_empty());
     let (
         payment_rows,
@@ -1459,25 +1468,20 @@ pub fn create_retail_sale_tx(
             .iter()
             .filter(|(m, _, _)| m == "cash")
             .fold(0.0, |acc, (_, a, _)| round_money(acc + *a));
+        let split_change = match amt_received {
+            Some(ar) if ar > total => round_money(ar - total),
+            _ => 0.0,
+        };
         (
             rows,
             dominant,
             "paid".to_string(),
-            0.0,
+            split_change,
             cash_sum,
             None,
             None,
         )
     } else {
-        let amt_received = input.amount_received.map(round_money);
-        if let Some(ar) = amt_received
-            && input.payment_method == "cash"
-            && round_payable(ar, Some(&sale_currency_code), None) != ar
-        {
-            return Err(CreateSaleError::TenderNotPayableUnit {
-                currency_code: sale_currency_code,
-            });
-        }
         let legacy_amount = round_money(amt_received.unwrap_or(total).min(total));
         let change = if let Some(ar) = amt_received
             && ar > total
@@ -1939,7 +1943,7 @@ pub fn create_retail_sale_tx(
     })
 }
 
-fn resolve_header_snapshots(
+pub(crate) fn resolve_header_snapshots(
     conn: &Connection,
     tenant_id: &str,
     customer_id: Option<&str>,

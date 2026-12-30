@@ -72,6 +72,19 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("cashSessions.open", ProcedureKind::Mutation),
     ("cashSessions.close", ProcedureKind::Mutation),
     ("cashSessions.recordMovement", ProcedureKind::Mutation),
+    ("cashSessions.myPace", ProcedureKind::Query),
+    ("cashSessions.mySigner", ProcedureKind::Query),
+    ("cashSessions.myShiftSummary", ProcedureKind::Query),
+    ("cashSessions.pace", ProcedureKind::Query),
+    ("cashSessions.dayCloseSummary", ProcedureKind::Query),
+    ("cashSessions.pendingHandoffs", ProcedureKind::Query),
+    ("cashSessions.startHandoff", ProcedureKind::Mutation),
+    ("cashSessions.receiveHandoff", ProcedureKind::Mutation),
+    ("cashSessions.explainDifference", ProcedureKind::Mutation),
+    (
+        "cashSessions.submitCashierClosingNote",
+        ProcedureKind::Mutation,
+    ),
     ("categories.list", ProcedureKind::Query),
     ("categories.getById", ProcedureKind::Query),
     ("categories.tree", ProcedureKind::Query),
@@ -118,6 +131,16 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.findByReceipt", ProcedureKind::Query),
     ("sales.listDrafts", ProcedureKind::Query),
     ("sales.electronicInvoiceAvailability", ProcedureKind::Query),
+    ("sales.returnableToday", ProcedureKind::Query),
+    ("sales.getForReprint", ProcedureKind::Mutation),
+    ("sales.carryOver", ProcedureKind::Mutation),
+    ("sales.previewDiscard", ProcedureKind::Query),
+    ("sales.resume", ProcedureKind::Mutation),
+    ("sales.suspend", ProcedureKind::Mutation),
+    ("sales.discardDraft", ProcedureKind::Mutation),
+    ("sales.completeDraft", ProcedureKind::Mutation),
+    ("sales.previewReturn", ProcedureKind::Query),
+    ("sales.returnSale", ProcedureKind::Mutation),
     ("companies.getCurrent", ProcedureKind::Query),
     ("companies.getPricingSettings", ProcedureKind::Query),
     ("companies.acknowledgeSetup", ProcedureKind::Mutation),
@@ -126,12 +149,72 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
     ("discountSettings.update", ProcedureKind::Mutation),
+    ("surfaces.list", ProcedureKind::Query),
+    ("whatsNew.listUnseen", ProcedureKind::Query),
+    ("whatsNew.markSeen", ProcedureKind::Mutation),
+    ("whatsNew.publish", ProcedureKind::Mutation),
+    ("restaurantSettings.get", ProcedureKind::Query),
+    ("restaurantSettings.update", ProcedureKind::Mutation),
+    ("restaurantTables.list", ProcedureKind::Query),
+    ("restaurantTables.listWithDraftStatus", ProcedureKind::Query),
+    ("restaurantTables.listSummary", ProcedureKind::Query),
+    ("restaurantTables.getById", ProcedureKind::Query),
+    ("restaurantTables.create", ProcedureKind::Mutation),
+    ("restaurantTables.update", ProcedureKind::Mutation),
+    ("restaurantTables.archive", ProcedureKind::Mutation),
+    ("productSerials.receive", ProcedureKind::Mutation),
+    ("productSerials.list", ProcedureKind::Query),
+    ("productSerials.hasTrackedProducts", ProcedureKind::Query),
+    ("productSerials.lookup", ProcedureKind::Query),
+    ("transferDestinations.list", ProcedureKind::Query),
+    ("transferDestinations.set", ProcedureKind::Mutation),
+    ("transferDestinations.reorder", ProcedureKind::Mutation),
+    ("transferDestinations.remove", ProcedureKind::Mutation),
+    ("transferDestinations.forCharge", ProcedureKind::Query),
+    ("dataRetention.get", ProcedureKind::Query),
+    ("dataRetention.preview", ProcedureKind::Query),
+    ("dataRetention.update", ProcedureKind::Mutation),
+    ("dataRetention.runNow", ProcedureKind::Mutation),
+    ("fiscalNumbering.list", ProcedureKind::Query),
+    ("fiscalNumbering.usage", ProcedureKind::Query),
+    ("fiscalNumbering.create", ProcedureKind::Mutation),
+    ("fiscalNumbering.activate", ProcedureKind::Mutation),
+    ("fiscalNumbering.retire", ProcedureKind::Mutation),
+    ("fiscalNumbering.remove", ProcedureKind::Mutation),
+    ("deliveryOrders.list", ProcedureKind::Query),
+    ("deliveryOrders.counts", ProcedureKind::Query),
+    ("deliveryOrders.get", ProcedureKind::Query),
+    ("deliveryOrders.saleOptions", ProcedureKind::Query),
+    ("deliveryOrders.create", ProcedureKind::Mutation),
+    ("deliveryOrders.createFromSale", ProcedureKind::Mutation),
+    ("deliveryOrders.advance", ProcedureKind::Mutation),
+    ("reservations.list", ProcedureKind::Query),
+    ("reservations.get", ProcedureKind::Query),
+    ("reservations.create", ProcedureKind::Mutation),
+    ("reservations.update", ProcedureKind::Mutation),
+    ("reservations.advance", ProcedureKind::Mutation),
+    ("logos.list", ProcedureKind::Query),
+    ("logos.create", ProcedureKind::Mutation),
+    ("logos.update", ProcedureKind::Mutation),
+    ("logos.delete", ProcedureKind::Mutation),
+    ("observability.reportWebVital", ProcedureKind::Mutation),
+    ("observability.recentWebVitals", ProcedureKind::Query),
+    (
+        "observability.reportTaskMeasurement",
+        ProcedureKind::Mutation,
+    ),
+    ("observability.recentTaskMeasurements", ProcedureKind::Query),
     ("providers.list", ProcedureKind::Query),
     ("providers.getById", ProcedureKind::Query),
     ("providers.search", ProcedureKind::Query),
     ("providers.create", ProcedureKind::Mutation),
     ("providers.update", ProcedureKind::Mutation),
     ("providers.delete", ProcedureKind::Mutation),
+    ("providers.listCategoryAssignments", ProcedureKind::Query),
+    (
+        "providers.replaceCategoryAssignments",
+        ProcedureKind::Mutation,
+    ),
     ("purchases.list", ProcedureKind::Query),
     ("purchases.getById", ProcedureKind::Query),
     ("purchases.create", ProcedureKind::Mutation),
@@ -622,6 +705,7 @@ async fn dispatch_rust_procedure(
 ) -> ProcedureOutcome {
     // Same order as `tenantProcedure`: settle identity before reading the input.
     if path != "health.check"
+        && path != "observability.reportWebVital"
         && !path.starts_with("auth.")
         && let Err(err) = require_tenant(&state.db, ctx, path, None)
     {
@@ -696,6 +780,32 @@ async fn dispatch_rust_procedure(
         "cashSessions.recordMovement" => {
             procedures::cash_sessions::record_movement(state, ctx, input).await
         }
+        "cashSessions.myPace" => {
+            procedures::cash_session_controls::my_pace(state, ctx, input).await
+        }
+        "cashSessions.mySigner" => procedures::cash_session_controls::my_signer(state, ctx).await,
+        "cashSessions.myShiftSummary" => {
+            procedures::cash_session_controls::my_shift_summary(state, ctx, input).await
+        }
+        "cashSessions.pace" => procedures::cash_session_controls::pace(state, ctx).await,
+        "cashSessions.dayCloseSummary" => {
+            procedures::cash_session_controls::day_close_summary(state, ctx, input).await
+        }
+        "cashSessions.pendingHandoffs" => {
+            procedures::cash_session_controls::pending_handoffs(state, ctx).await
+        }
+        "cashSessions.startHandoff" => {
+            procedures::cash_session_controls::start_handoff(state, ctx, input).await
+        }
+        "cashSessions.receiveHandoff" => {
+            procedures::cash_session_controls::receive_handoff(state, ctx, input).await
+        }
+        "cashSessions.explainDifference" => {
+            procedures::cash_session_controls::explain_difference(state, ctx, input).await
+        }
+        "cashSessions.submitCashierClosingNote" => {
+            procedures::cash_session_controls::submit_cashier_closing_note(state, ctx, input).await
+        }
         "categories.list" => procedures::catalog::categories_list(state, ctx, input).await,
         "categories.getById" => procedures::catalog::categories_get_by_id(state, ctx, input).await,
         "categories.tree" => procedures::catalog::categories_tree(state, ctx).await,
@@ -760,6 +870,18 @@ async fn dispatch_rust_procedure(
         "sales.electronicInvoiceAvailability" => {
             procedures::sales::sales_electronic_invoice_availability(state, ctx).await
         }
+        "sales.returnableToday" => procedures::sales_drafts::returnable_today(state, ctx).await,
+        "sales.getForReprint" => procedures::sales_drafts::get_for_reprint(state, ctx, input).await,
+        "sales.carryOver" => procedures::sales_drafts::carry_over(state, ctx, input).await,
+        "sales.previewDiscard" => {
+            procedures::sales_drafts::preview_discard(state, ctx, input).await
+        }
+        "sales.resume" => procedures::sales_drafts::resume(state, ctx, input).await,
+        "sales.suspend" => procedures::sales_drafts::suspend(state, ctx, input).await,
+        "sales.discardDraft" => procedures::sales_drafts::discard_draft(state, ctx, input).await,
+        "sales.completeDraft" => procedures::sales_drafts::complete_draft(state, ctx, input).await,
+        "sales.previewReturn" => procedures::sales_returns::preview_return(state, ctx, input).await,
+        "sales.returnSale" => procedures::sales_returns::return_sale(state, ctx, input).await,
         "companies.getCurrent" => procedures::companies::companies_get_current(state, ctx).await,
         "companies.getPricingSettings" => {
             procedures::companies::companies_get_pricing_settings(state, ctx).await
@@ -776,12 +898,106 @@ async fn dispatch_rust_procedure(
         "discountSettings.update" => {
             procedures::companies::discount_settings_update(state, ctx, input).await
         }
+        "surfaces.list" => procedures::surfaces::list(state, ctx).await,
+        "whatsNew.listUnseen" => procedures::whats_new::list_unseen(state, ctx).await,
+        "whatsNew.markSeen" => procedures::whats_new::mark_seen(state, ctx, input).await,
+        "whatsNew.publish" => procedures::whats_new::publish(state, ctx, input).await,
+        "restaurantSettings.get" => procedures::restaurant_settings::get(state, ctx).await,
+        "restaurantSettings.update" => {
+            procedures::restaurant_settings::update(state, ctx, input).await
+        }
+        "restaurantTables.list" => procedures::restaurant_tables::list(state, ctx, input).await,
+        "restaurantTables.listWithDraftStatus" => {
+            procedures::restaurant_tables::list_with_draft_status(state, ctx, input).await
+        }
+        "restaurantTables.listSummary" => {
+            procedures::restaurant_tables::list_summary(state, ctx, input).await
+        }
+        "restaurantTables.getById" => {
+            procedures::restaurant_tables::get_by_id(state, ctx, input).await
+        }
+        "restaurantTables.create" => procedures::restaurant_tables::create(state, ctx, input).await,
+        "restaurantTables.update" => procedures::restaurant_tables::update(state, ctx, input).await,
+        "restaurantTables.archive" => {
+            procedures::restaurant_tables::archive(state, ctx, input).await
+        }
+        "productSerials.receive" => procedures::product_serials::receive(state, ctx, input).await,
+        "productSerials.list" => procedures::product_serials::list(state, ctx, input).await,
+        "productSerials.hasTrackedProducts" => {
+            procedures::product_serials::has_tracked_products(state, ctx).await
+        }
+        "productSerials.lookup" => procedures::product_serials::lookup(state, ctx, input).await,
+        "transferDestinations.list" => {
+            procedures::transfer_destinations::list(state, ctx, input).await
+        }
+        "transferDestinations.set" => {
+            procedures::transfer_destinations::set(state, ctx, input).await
+        }
+        "transferDestinations.reorder" => {
+            procedures::transfer_destinations::reorder(state, ctx, input).await
+        }
+        "transferDestinations.remove" => {
+            procedures::transfer_destinations::remove(state, ctx, input).await
+        }
+        "transferDestinations.forCharge" => {
+            procedures::transfer_destinations::for_charge(state, ctx, input).await
+        }
+        "dataRetention.get" => procedures::data_retention::get(state, ctx).await,
+        "dataRetention.preview" => procedures::data_retention::preview(state, ctx).await,
+        "dataRetention.update" => procedures::data_retention::update(state, ctx, input).await,
+        "dataRetention.runNow" => procedures::data_retention::run_now(state, ctx).await,
+        "fiscalNumbering.list" => procedures::fiscal_numbering::list(state, ctx, input).await,
+        "fiscalNumbering.usage" => procedures::fiscal_numbering::usage(state, ctx, input).await,
+        "fiscalNumbering.create" => procedures::fiscal_numbering::create(state, ctx, input).await,
+        "fiscalNumbering.activate" => {
+            procedures::fiscal_numbering::activate(state, ctx, input).await
+        }
+        "fiscalNumbering.retire" => procedures::fiscal_numbering::retire(state, ctx, input).await,
+        "fiscalNumbering.remove" => procedures::fiscal_numbering::remove(state, ctx, input).await,
+        "deliveryOrders.list" => procedures::delivery_orders::list(state, ctx, input).await,
+        "deliveryOrders.counts" => procedures::delivery_orders::counts(state, ctx, input).await,
+        "deliveryOrders.get" => procedures::delivery_orders::get(state, ctx, input).await,
+        "deliveryOrders.saleOptions" => {
+            procedures::delivery_orders::sale_options(state, ctx, input).await
+        }
+        "deliveryOrders.create" => procedures::delivery_orders::create(state, ctx, input).await,
+        "deliveryOrders.createFromSale" => {
+            procedures::delivery_orders::create_from_sale(state, ctx, input).await
+        }
+        "deliveryOrders.advance" => procedures::delivery_orders::advance(state, ctx, input).await,
+        "reservations.list" => procedures::reservations::list(state, ctx, input).await,
+        "reservations.get" => procedures::reservations::get(state, ctx, input).await,
+        "reservations.create" => procedures::reservations::create(state, ctx, input).await,
+        "reservations.update" => procedures::reservations::update(state, ctx, input).await,
+        "reservations.advance" => procedures::reservations::advance(state, ctx, input).await,
+        "logos.list" => procedures::logos::list(state, ctx, input).await,
+        "logos.create" => procedures::logos::create(state, ctx, input).await,
+        "logos.update" => procedures::logos::update(state, ctx, input).await,
+        "logos.delete" => procedures::logos::delete(state, ctx, input).await,
+        "observability.reportWebVital" => {
+            procedures::observability::report_web_vital_handler(state, ctx, input).await
+        }
+        "observability.recentWebVitals" => {
+            procedures::observability::recent_web_vitals_handler(state, ctx, input).await
+        }
+        "observability.reportTaskMeasurement" => {
+            procedures::observability::report_task_measurement_handler(state, ctx, input).await
+        }
+        "observability.recentTaskMeasurements" => {
+            procedures::observability::recent_task_measurements_handler(state, ctx, input).await
+        }
         "providers.list" => procedures::providers::providers_list(state, ctx, input).await,
         "providers.getById" => procedures::providers::providers_get_by_id(state, ctx, input).await,
         "providers.search" => procedures::providers::providers_search(state, ctx, input).await,
         "providers.create" => procedures::providers::providers_create(state, ctx, input).await,
         "providers.update" => procedures::providers::providers_update(state, ctx, input).await,
         "providers.delete" => procedures::providers::providers_delete(state, ctx, input).await,
+        "providers.listCategoryAssignments" => {
+            procedures::providers::providers_list_category_assignments(state, ctx, input).await
+        }
+        "providers.replaceCategoryAssignments" => {
+            procedures::providers::providers_replace_category_assignments(state, ctx, input).await
+        }
         "purchases.list" => procedures::purchasing::purchases_list(state, ctx, input).await,
         "purchases.getById" => procedures::purchasing::purchases_get_by_id(state, ctx, input).await,
         "purchases.create" => procedures::purchasing::purchases_create(state, ctx, input).await,

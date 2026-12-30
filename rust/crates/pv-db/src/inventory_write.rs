@@ -746,6 +746,31 @@ pub(crate) fn apply_inventory_balance_delta_in_tx(
     explicit_value_delta: Option<ValueDeltaCents>,
     now: &str,
 ) -> Result<(Option<i64>, Option<i64>), InventoryWriteError> {
+    apply_inventory_balance_delta_opts_in_tx(
+        tx,
+        tenant_id,
+        site_id,
+        product_id,
+        delta,
+        initial_on_hand_if_missing,
+        explicit_value_delta,
+        false,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_inventory_balance_delta_opts_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    product_id: &str,
+    delta: f64,
+    initial_on_hand_if_missing: f64,
+    explicit_value_delta: Option<ValueDeltaCents>,
+    serial_aware: bool,
+    now: &str,
+) -> Result<(Option<i64>, Option<i64>), InventoryWriteError> {
     if !delta.is_finite() {
         return Err(InventoryWriteError::BadRequest {
             error_code: Some("INVENTORY_QUANTITY_OUT_OF_RANGE"),
@@ -777,7 +802,7 @@ pub(crate) fn apply_inventory_balance_delta_in_tx(
             &catalog_type,
             tracks_stock,
             tracks_lots,
-            tracks_serials,
+            tracks_serials && !serial_aware,
             delta,
         )?;
     }
