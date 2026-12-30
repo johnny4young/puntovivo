@@ -31,10 +31,10 @@ const PATCHED_FLOORS = {
   'fast-uri': ['3.1.9', '4.2.3'],
   glob: ['14.0.9'],
   'ip-address': ['10.7.4'],
-  // Its default entry bundles brace-expansion, first patched in this release.
-  minimatch: ['11.0.22'],
+  // Its default entry bundles brace-expansion, so this floor covers that copy too.
+  minimatch: ['11.0.25'],
   'path-scurry': ['3.0.2'],
-  tar: ['8.1.9'],
+  tar: ['8.2.3'],
   undici: ['6.29.2', '7.30.4', '8.14.1'],
   ws: ['8.23.4'],
 };
