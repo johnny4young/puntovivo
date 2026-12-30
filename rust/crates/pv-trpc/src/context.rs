@@ -737,6 +737,10 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "employeeShifts.attendance.corrections.create" => {
             Some(("employee_shifts", "employeeShiftId"))
         }
+        "workforce.schedulePlans.get"
+        | "workforce.schedulePlans.regenerate"
+        | "workforce.schedulePlans.discard"
+        | "workforce.schedulePlans.publish" => Some(("employee_schedule_plans", "id")),
         _ => None,
     }
 }

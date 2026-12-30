@@ -490,6 +490,24 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("workforce.availability.create", ProcedureKind::Mutation),
     ("workforce.availability.replace", ProcedureKind::Mutation),
     ("workforce.availability.void", ProcedureKind::Mutation),
+    ("workforce.shiftSwaps.myShifts", ProcedureKind::Query),
+    ("workforce.shiftSwaps.candidates", ProcedureKind::Query),
+    ("workforce.shiftSwaps.mine", ProcedureKind::Query),
+    ("workforce.shiftSwaps.events", ProcedureKind::Query),
+    ("workforce.shiftSwaps.managerInbox", ProcedureKind::Query),
+    ("workforce.shiftSwaps.create", ProcedureKind::Mutation),
+    ("workforce.shiftSwaps.respond", ProcedureKind::Mutation),
+    ("workforce.shiftSwaps.decide", ProcedureKind::Mutation),
+    ("workforce.schedulePlans.employees", ProcedureKind::Query),
+    ("workforce.schedulePlans.list", ProcedureKind::Query),
+    ("workforce.schedulePlans.get", ProcedureKind::Query),
+    ("workforce.schedulePlans.create", ProcedureKind::Mutation),
+    (
+        "workforce.schedulePlans.regenerate",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.schedulePlans.discard", ProcedureKind::Mutation),
+    ("workforce.schedulePlans.publish", ProcedureKind::Mutation),
     ("operations.acknowledgeAlert", ProcedureKind::Mutation),
     ("operations.retryAlertDelivery", ProcedureKind::Mutation),
 ];
@@ -1551,6 +1569,51 @@ async fn dispatch_rust_procedure(
         }
         "workforce.availability.void" => {
             procedures::workforce_availability::void_availability(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.myShifts" => {
+            procedures::workforce_shift_swaps::my_shifts(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.candidates" => {
+            procedures::workforce_shift_swaps::candidates(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.mine" => {
+            procedures::workforce_shift_swaps::mine(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.events" => {
+            procedures::workforce_shift_swaps::events(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.managerInbox" => {
+            procedures::workforce_shift_swaps::manager_inbox(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.create" => {
+            procedures::workforce_shift_swaps::create(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.respond" => {
+            procedures::workforce_shift_swaps::respond(state, ctx, input).await
+        }
+        "workforce.shiftSwaps.decide" => {
+            procedures::workforce_shift_swaps::decide(state, ctx, input).await
+        }
+        "workforce.schedulePlans.employees" => {
+            procedures::workforce_schedule_plans::employees(state, ctx, input).await
+        }
+        "workforce.schedulePlans.list" => {
+            procedures::workforce_schedule_plans::list(state, ctx, input).await
+        }
+        "workforce.schedulePlans.get" => {
+            procedures::workforce_schedule_plans::get(state, ctx, input).await
+        }
+        "workforce.schedulePlans.create" => {
+            procedures::workforce_schedule_plans::create(state, ctx, input).await
+        }
+        "workforce.schedulePlans.regenerate" => {
+            procedures::workforce_schedule_plans::regenerate(state, ctx, input).await
+        }
+        "workforce.schedulePlans.discard" => {
+            procedures::workforce_schedule_plans::discard(state, ctx, input).await
+        }
+        "workforce.schedulePlans.publish" => {
+            procedures::workforce_schedule_plans::publish(state, ctx, input).await
         }
         _ => {
             if let Some((router, operation)) = path.split_once('.')

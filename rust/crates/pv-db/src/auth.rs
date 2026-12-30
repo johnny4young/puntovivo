@@ -1101,6 +1101,9 @@ pub fn resolve_record_site_for_paired_guard(
         "employee_shifts" => {
             "SELECT site_id FROM employee_shifts WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "employee_schedule_plans" => {
+            "SELECT site_id FROM employee_schedule_plans WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn

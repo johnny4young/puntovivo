@@ -6192,3 +6192,408 @@ async fn workforce_contracts_time_off_and_availability_contract() {
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
 }
+
+#[tokio::test]
+async fn workforce_shift_swaps_and_schedule_plans_contract() {
+    use chrono::Datelike;
+
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('s2', 't', 'co', 'Site 2');
+         INSERT INTO users (id, email, name, password_hash, role, tenant_id, is_active, session_version)
+         SELECT 'c2', 'c2@t.co', 'Cashier Two', password_hash, 'cashier', 't', 1, 1 FROM users WHERE id = 'u';
+         INSERT INTO users (id, email, name, password_hash, role, tenant_id, is_active, session_version)
+         SELECT 'mgr', 'mgr@t.co', 'Manager', password_hash, 'manager', 't', 1, 1 FROM users WHERE id = 'm';
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id,
+                              identity_version, paired_site_id, created_at, updated_at)
+         VALUES ('dev-admin', 't', 'web', 'Admin Web', 'm', 'm', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-mgr', 't', 'web', 'Mgr Web', 'mgr', 'mgr', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-u', 't', 'web', 'Cashier 1 Web', 'u', 'u', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-c2', 't', 'web', 'Cashier 2 Web', 'c2', 'c2', 1, NULL, '2026-01-01', '2026-01-01'),
+                ('dev-paired-s1', 't', 'hub_client', 'Paired S1', 'm', 'm', 1, 's', '2026-01-01', '2026-01-01');",
+    );
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+    let mgr_token = login(&app, "mgr@t.co").await;
+    let u_token = login(&app, "u@t.co").await;
+    let c2_token = login(&app, "c2@t.co").await;
+
+    let today = chrono::Utc::now().date_naive();
+    let mut monday = today + chrono::Duration::days(14);
+    while monday.weekday().number_from_monday() != 1 {
+        monday += chrono::Duration::days(1);
+    }
+    let anchor = monday.format("%Y-%m-%d").to_string();
+    let from_date = anchor.clone();
+    let until_date = (monday + chrono::Duration::days(7))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    // 1. Schedule plans: employees -> create -> get -> list -> regenerate -> publish -> discard separate draft.
+    let plan_emps = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query("workforce.schedulePlans.employees", None),
+        ),
+    )
+    .await;
+    assert!(
+        plan_emps["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 2,
+        "{plan_emps}"
+    );
+
+    let mut create_p1 = command(
+        &mgr_token,
+        "workforce.schedulePlans.create",
+        &json!({
+            "title": "Weekly Plan A",
+            "recurrence": {
+                "siteId": "s",
+                "fromDate": from_date,
+                "untilDate": until_date,
+                "anchorWeekStart": anchor,
+                "rules": [
+                    {
+                        "id": "rule-u",
+                        "userId": "u",
+                        "weekdays": [1],
+                        "intervalWeeks": 1,
+                        "startTime": "08:00",
+                        "endTime": "16:00",
+                        "endDayOffset": 0,
+                        "notes": "Morning shift"
+                    },
+                    {
+                        "id": "rule-c2",
+                        "userId": "c2",
+                        "weekdays": [2],
+                        "intervalWeeks": 1,
+                        "startTime": "08:00",
+                        "endTime": "16:00",
+                        "endDayOffset": 0,
+                        "notes": null
+                    }
+                ]
+            }
+        }),
+        21,
+    );
+    create_p1
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let p1 = send(&app, create_p1).await;
+    let p1_id = p1["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("plan id: {p1}"))
+        .to_string();
+    assert_eq!(p1["result"]["data"]["occurrenceCount"], 2, "{p1}");
+
+    let p1_display = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query("workforce.schedulePlans.get", Some(&json!({ "id": p1_id }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        p1_display["result"]["data"]["display"]["site"]["id"], "s",
+        "{p1_display}"
+    );
+    assert_eq!(
+        p1_display["result"]["data"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{p1_display}"
+    );
+
+    let mut regen_p1 = command(
+        &mgr_token,
+        "workforce.schedulePlans.regenerate",
+        &json!({
+            "id": p1_id,
+            "expectedVersion": 1,
+            "title": "Weekly Plan A v2",
+            "reason": "Adjusting shift start time after review",
+            "recurrence": {
+                "siteId": "s",
+                "fromDate": from_date,
+                "untilDate": until_date,
+                "anchorWeekStart": anchor,
+                "rules": [
+                    {
+                        "id": "rule-u",
+                        "userId": "u",
+                        "weekdays": [1],
+                        "intervalWeeks": 1,
+                        "startTime": "09:00",
+                        "endTime": "17:00",
+                        "endDayOffset": 0,
+                        "notes": "Updated morning"
+                    },
+                    {
+                        "id": "rule-c2",
+                        "userId": "c2",
+                        "weekdays": [2],
+                        "intervalWeeks": 1,
+                        "startTime": "09:00",
+                        "endTime": "17:00",
+                        "endDayOffset": 0,
+                        "notes": null
+                    }
+                ]
+            }
+        }),
+        22,
+    );
+    regen_p1
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let p1_v2 = send(&app, regen_p1).await;
+    assert_eq!(p1_v2["result"]["data"]["version"], 2, "{p1_v2}");
+
+    let mut pub_p1 = command(
+        &mgr_token,
+        "workforce.schedulePlans.publish",
+        &json!({ "id": p1_id, "expectedVersion": 2 }),
+        23,
+    );
+    pub_p1
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let p1_pub = send(&app, pub_p1).await;
+    assert_eq!(p1_pub["result"]["data"]["status"], "published", "{p1_pub}");
+
+    // Paired terminal on site 's' cannot read a schedule plan belonging to site 's2'.
+    let mut create_p2 = command(
+        &admin_token,
+        "workforce.schedulePlans.create",
+        &json!({
+            "title": "Site 2 Plan",
+            "recurrence": {
+                "siteId": "s2",
+                "fromDate": from_date,
+                "untilDate": until_date,
+                "anchorWeekStart": anchor,
+                "rules": [
+                    {
+                        "id": "rule-s2",
+                        "userId": "u",
+                        "weekdays": [4],
+                        "intervalWeeks": 1,
+                        "startTime": "09:00",
+                        "endTime": "17:00",
+                        "endDayOffset": 0,
+                        "notes": null
+                    }
+                ]
+            }
+        }),
+        24,
+    );
+    create_p2
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let p2_id = send(&app, create_p2).await["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut paired_plan_get = signed(
+        &admin_token,
+        get_query("workforce.schedulePlans.get", Some(&json!({ "id": p2_id }))),
+    );
+    paired_plan_get
+        .headers_mut()
+        .insert("x-device-id", "dev-paired-s1".parse().unwrap());
+    let paired_plan_res = send(&app, paired_plan_get).await;
+    assert_eq!(
+        paired_plan_res["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+        "{paired_plan_res}"
+    );
+
+    let mut disc_p2 = command(
+        &admin_token,
+        "workforce.schedulePlans.discard",
+        &json!({
+            "id": p2_id,
+            "expectedVersion": 1,
+            "reason": "Site two schedule no longer needed this week"
+        }),
+        25,
+    );
+    disc_p2
+        .headers_mut()
+        .insert("x-device-id", "dev-admin".parse().unwrap());
+    let p2_disc = send(&app, disc_p2).await;
+    assert_eq!(
+        p2_disc["result"]["data"]["status"], "discarded",
+        "{p2_disc}"
+    );
+
+    let plans_s1 = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query(
+                "workforce.schedulePlans.list",
+                Some(&json!({ "siteId": "s", "status": "published" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        plans_s1["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{plans_s1}"
+    );
+
+    // 2. Shift swaps using the two published shifts from p1:
+    let my_shifts = send(
+        &app,
+        signed(&u_token, get_query("workforce.shiftSwaps.myShifts", None)),
+    )
+    .await;
+    let u_shifts = my_shifts["result"]["data"]["items"].as_array().unwrap();
+    assert_eq!(u_shifts.len(), 1, "{my_shifts}");
+    let offered_id = u_shifts[0]["id"].as_str().unwrap().to_string();
+    let offered_ver = u_shifts[0]["version"].as_i64().unwrap();
+
+    let cands = send(
+        &app,
+        signed(
+            &u_token,
+            get_query(
+                "workforce.shiftSwaps.candidates",
+                Some(&json!({ "offeredShiftId": offered_id, "offeredVersion": offered_ver })),
+            ),
+        ),
+    )
+    .await;
+    let cand_items = cands["result"]["data"]["items"].as_array().unwrap();
+    assert_eq!(cand_items.len(), 1, "{cands}");
+    let req_id = cand_items[0]["id"].as_str().unwrap().to_string();
+    let req_ver = cand_items[0]["version"].as_i64().unwrap();
+
+    let mut create_sw = command(
+        &u_token,
+        "workforce.shiftSwaps.create",
+        &json!({
+            "offeredShiftId": offered_id,
+            "requestedShiftId": req_id,
+            "offeredVersion": offered_ver,
+            "requestedVersion": req_ver,
+            "reason": "Need Monday off for personal appointment"
+        }),
+        26,
+    );
+    create_sw
+        .headers_mut()
+        .insert("x-device-id", "dev-u".parse().unwrap());
+    let sw1 = send(&app, create_sw).await;
+    let sw1_id = sw1["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(sw1["result"]["data"]["status"], "requested", "{sw1}");
+
+    let c2_mine = send(
+        &app,
+        signed(&c2_token, get_query("workforce.shiftSwaps.mine", None)),
+    )
+    .await;
+    assert_eq!(
+        c2_mine["result"]["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{c2_mine}"
+    );
+    assert!(
+        c2_mine["result"]["data"]["items"][0]["offered"]
+            .get("fingerprint")
+            .is_none(),
+        "{c2_mine}"
+    );
+
+    let mut accept_sw = command(
+        &c2_token,
+        "workforce.shiftSwaps.respond",
+        &json!({ "id": sw1_id, "expectedVersion": 1, "status": "accepted" }),
+        27,
+    );
+    accept_sw
+        .headers_mut()
+        .insert("x-device-id", "dev-c2".parse().unwrap());
+    let sw1_acc = send(&app, accept_sw).await;
+    assert_eq!(sw1_acc["result"]["data"]["status"], "accepted", "{sw1_acc}");
+
+    let inbox = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query(
+                "workforce.shiftSwaps.managerInbox",
+                Some(&json!({ "status": "accepted" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        inbox["result"]["data"]["items"].as_array().unwrap().len(),
+        1,
+        "{inbox}"
+    );
+
+    let mut approve_sw = command(
+        &mgr_token,
+        "workforce.shiftSwaps.decide",
+        &json!({ "id": sw1_id, "expectedVersion": 2, "status": "approved" }),
+        28,
+    );
+    approve_sw
+        .headers_mut()
+        .insert("x-device-id", "dev-mgr".parse().unwrap());
+    let sw1_app = send(&app, approve_sw).await;
+    assert_eq!(sw1_app["result"]["data"]["status"], "approved", "{sw1_app}");
+
+    let sw_events = send(
+        &app,
+        signed(
+            &mgr_token,
+            get_query(
+                "workforce.shiftSwaps.events",
+                Some(&json!({ "id": sw1_id })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        sw_events["result"]["data"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{sw_events}"
+    );
+
+    let u_after = send(
+        &app,
+        signed(&u_token, get_query("workforce.shiftSwaps.myShifts", None)),
+    )
+    .await;
+    let u_after_items = u_after["result"]["data"]["items"].as_array().unwrap();
+    assert_eq!(u_after_items.len(), 1, "{u_after}");
+    assert_ne!(u_after_items[0]["id"], offered_id, "{u_after}");
+
+    let chain = send(
+        &app,
+        signed(&admin_token, get_query("auditLogs.verifyChain", None)),
+    )
+    .await;
+    assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
