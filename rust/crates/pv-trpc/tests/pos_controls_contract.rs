@@ -7374,3 +7374,32 @@ async fn ported_workforce_catalog_and_purchase_records_are_isolated_per_tenant()
     let res = send(&app, signed(&foreign, request)).await;
     assert!(res.get("error").is_some(), "{res}");
 }
+
+#[tokio::test]
+async fn auth_limits_count_ipv6_clients_by_network() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let token = login(&app, "m@t.co").await;
+    let device = json!({ "kind": "web", "name": "Caja" });
+    let hit = |path: &'static str, input: &Value, peer: String| {
+        let mut request = signed(&token, post_mutation(path, input));
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        let app = app.clone();
+        async move { send(&app, request).await["error"]["data"]["errorCode"].clone() }
+    };
+    for (path, input, max) in [
+        ("auth.registerDevice", &device, 10),
+        ("auth.refresh", &Value::Null, 30),
+    ] {
+        for host in 1..=max {
+            let code = hit(path, input, format!("[2001:db8:7:1::{host:x}]:5000")).await;
+            assert_ne!(code, "AUTH_RATE_LIMIT_EXCEEDED", "{path} {host}");
+        }
+        let same_network = hit(path, input, "[2001:db8:7:1::ffff]:5000".to_string()).await;
+        assert_eq!(same_network, "AUTH_RATE_LIMIT_EXCEEDED", "{path}");
+        let other_network = hit(path, input, "[2001:db8:7:2::1]:5000".to_string()).await;
+        assert_ne!(other_network, "AUTH_RATE_LIMIT_EXCEEDED", "{path}");
+    }
+}

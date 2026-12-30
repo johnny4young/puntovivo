@@ -2,6 +2,7 @@
 //! `auth.logout`, and `auth.switchableCashiers`.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
 
 use pv_db::auth::{
@@ -30,6 +31,7 @@ use serde_json::{Map, Value, json};
 
 use crate::AppState;
 use crate::context::{RequestContext, require_protected, require_tenant, verify_token_against_db};
+use crate::edge::rate_limit_network;
 use crate::envelope::{
     CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
     finish_critical_command_err_async, finish_critical_command_ok,
@@ -47,7 +49,7 @@ use crate::security::{
 
 const REFRESH_RATE_LIMIT_MAX: u32 = 30;
 const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
-const REFRESH_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+const RATE_LIMIT_MAX_BUCKETS: usize = 4096;
 pub(crate) const STAFF_PIN_SESSION_TTL_MS: i64 = 8 * 60 * 60 * 1000;
 const PASSWORD_MIN_LENGTH_FLOOR: usize = 4;
 
@@ -95,18 +97,45 @@ pub(crate) fn is_e2e_rate_limit_bypass() -> bool {
     )
 }
 
-/// Frees one slot when the map is full. Dropping every bucket would lift the limits of users
-/// already being throttled.
-fn make_room_for_bucket(map: &mut HashMap<String, (u32, i64)>, key: &str) {
-    if map.len() < REFRESH_RATE_LIMIT_MAX_BUCKETS || map.contains_key(key) {
-        return;
+type RateBuckets = HashMap<String, (u32, i64)>;
+
+/// Counts one call, or returns the milliseconds to wait once `max` is reached. A full map drops
+/// the bucket closest to expiry but never an exhausted one, which would lift its limit.
+fn hit_bucket(
+    map: &mut RateBuckets,
+    key: String,
+    max: u32,
+    window_ms: i64,
+    now_ms: i64,
+) -> Result<(), i64> {
+    map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
+    if map.len() >= RATE_LIMIT_MAX_BUCKETS && !map.contains_key(&key) {
+        let evicted = map
+            .iter()
+            .filter(|(_, (count, _))| *count < max)
+            .min_by_key(|(_, (_, reset_at))| *reset_at)
+            .map(|(k, _)| k.clone());
+        let Some(evicted) = evicted else {
+            let next_free = map.values().map(|(_, reset_at)| *reset_at).min();
+            return Err(next_free.unwrap_or(now_ms) - now_ms);
+        };
+        map.remove(&evicted);
     }
-    let soonest = map
-        .iter()
-        .min_by_key(|(_, (_, reset_at))| *reset_at)
-        .map(|(k, _)| k.clone());
-    if let Some(k) = soonest {
-        map.remove(&k);
+    let (count, reset_at) = map.entry(key).or_insert((0, now_ms + window_ms));
+    if *count >= max {
+        return Err(*reset_at - now_ms);
+    }
+    *count += 1;
+    Ok(())
+}
+
+/// The client a credential limit counts. Every till on a link shares `fe80::/64`, so those
+/// addresses stay whole; elsewhere one host can own a full /64.
+fn client_rate_key(client_ip: &str) -> String {
+    match client_ip.parse() {
+        Ok(IpAddr::V6(v6)) if v6.is_unicast_link_local() => client_ip.to_string(),
+        Ok(ip) => rate_limit_network(ip).to_string(),
+        Err(_) => client_ip.to_string(),
     }
 }
 
@@ -122,29 +151,29 @@ pub(crate) fn check_procedure_rate_limit(
     if is_e2e_rate_limit_bypass() {
         return Ok(());
     }
-    let now_ms = now_epoch_ms();
-    static BUCKETS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
-    let mut map = BUCKETS
+    // One map per procedure, so a flood in one cannot displace the counters of another.
+    static BUCKETS: OnceLock<Mutex<HashMap<String, RateBuckets>>> = OnceLock::new();
+    let mut maps = BUCKETS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
-    let key = format!("{db_fingerprint}|{procedure}|{dimension_key}");
-    make_room_for_bucket(&mut map, &key);
-    let entry = map.entry(key).or_insert((0, now_ms + window_ms));
-    if entry.1 <= now_ms {
-        *entry = (1, now_ms + window_ms);
-        return Ok(());
-    }
-    if entry.0 >= max {
-        return Err(TrpcError::new(
+    let map = maps
+        .entry(format!("{db_fingerprint}|{procedure}"))
+        .or_default();
+    hit_bucket(
+        map,
+        dimension_key.to_string(),
+        max,
+        window_ms,
+        now_epoch_ms(),
+    )
+    .map_err(|_| {
+        TrpcError::new(
             TrpcCode::TooManyRequests,
             "Too many requests. Please slow down and try again shortly.",
         )
-        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED"));
-    }
-    entry.0 += 1;
-    Ok(())
+        .with_error_code("AUTH_RATE_LIMIT_EXCEEDED")
+    })
 }
 
 pub(crate) fn map_password_policy_err(err: pv_db::users::UserAdminError) -> TrpcError {
@@ -172,25 +201,20 @@ fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
     if is_e2e_rate_limit_bypass() {
         return None;
     }
-    static BUCKETS: OnceLock<Mutex<HashMap<String, (u32, i64)>>> = OnceLock::new();
+    static BUCKETS: OnceLock<Mutex<RateBuckets>> = OnceLock::new();
     let mut map = BUCKETS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, &mut (_, reset_at)| reset_at > now_ms);
-    make_room_for_bucket(&mut map, ip);
-    let entry = map
-        .entry(ip.to_string())
-        .or_insert((0, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS));
-    if entry.1 <= now_ms {
-        *entry = (1, now_ms + REFRESH_RATE_LIMIT_WINDOW_MS);
-        return None;
-    }
-    if entry.0 >= REFRESH_RATE_LIMIT_MAX {
-        return Some(((entry.1 - now_ms + 999) / 1000).max(1));
-    }
-    entry.0 += 1;
-    None
+    hit_bucket(
+        &mut map,
+        client_rate_key(ip),
+        REFRESH_RATE_LIMIT_MAX,
+        REFRESH_RATE_LIMIT_WINDOW_MS,
+        now_ms,
+    )
+    .err()
+    .map(|wait_ms| ((wait_ms + 999) / 1000).max(1))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1268,7 +1292,7 @@ pub async fn register_device(
     if let Err(err) = check_procedure_rate_limit(
         state.db.db_path_fingerprint(),
         "auth.registerDevice",
-        &format!("ip={}", ctx.client_ip),
+        &format!("ip={}", client_rate_key(&ctx.client_ip)),
         10,
         60 * 60_000,
     ) {
@@ -1510,19 +1534,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_full_bucket_map_keeps_the_users_already_throttled() {
-        let max = REFRESH_RATE_LIMIT_MAX_BUCKETS as i64;
-        let mut map: HashMap<String, (u32, i64)> =
-            (1..max).map(|i| (format!("user-{i}"), (1, i))).collect();
-        map.insert("throttled".to_string(), (5, max));
+    fn a_full_procedure_never_forgets_a_throttled_bucket() {
+        const FLOOD: usize = RATE_LIMIT_MAX_BUCKETS + 1;
+        const MINUTE: i64 = 60_000;
+        let hit = |db: &str, procedure: &str, key: &str, max, window_ms| {
+            check_procedure_rate_limit(db, procedure, key, max, window_ms).is_ok()
+        };
 
-        make_room_for_bucket(&mut map, "throttled");
-        assert_eq!(map.len(), REFRESH_RATE_LIMIT_MAX_BUCKETS);
+        // Another procedure with a longer window fills up.
+        assert!(hit(
+            "flood-other",
+            "auth.changePassword",
+            "user=u",
+            1,
+            15 * MINUTE
+        ));
+        for i in 0..FLOOD {
+            hit(
+                "flood-other",
+                "auth.registerDevice",
+                &i.to_string(),
+                10,
+                60 * MINUTE,
+            );
+        }
+        assert!(!hit(
+            "flood-other",
+            "auth.changePassword",
+            "user=u",
+            1,
+            15 * MINUTE
+        ));
 
-        make_room_for_bucket(&mut map, "newcomer");
-        assert_eq!(map.len(), REFRESH_RATE_LIMIT_MAX_BUCKETS - 1);
-        assert_eq!(map.get("throttled"), Some(&(5, max)));
-        assert!(!map.contains_key("user-1"));
+        // Newcomers to the same procedure, all expiring after the throttled bucket.
+        for _ in 0..2 {
+            assert!(hit(
+                "flood-own",
+                "auth.registerDevice",
+                "ip=a",
+                2,
+                15 * MINUTE
+            ));
+        }
+        for i in 0..FLOOD {
+            assert!(hit(
+                "flood-own",
+                "auth.registerDevice",
+                &i.to_string(),
+                2,
+                60 * MINUTE
+            ));
+        }
+        assert!(!hit(
+            "flood-own",
+            "auth.registerDevice",
+            "ip=a",
+            2,
+            15 * MINUTE
+        ));
+
+        // With every bucket exhausted, a newcomer waits instead of displacing one.
+        for i in 0..RATE_LIMIT_MAX_BUCKETS {
+            assert!(hit(
+                "flood-full",
+                "auth.registerDevice",
+                &i.to_string(),
+                1,
+                MINUTE
+            ));
+        }
+        assert!(!hit(
+            "flood-full",
+            "auth.registerDevice",
+            "newcomer",
+            1,
+            MINUTE
+        ));
+        assert!(!hit("flood-full", "auth.registerDevice", "0", 1, MINUTE));
     }
 
     #[test]
