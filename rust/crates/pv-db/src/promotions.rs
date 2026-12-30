@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
+use crate::inventory_lots::{is_iso_date_only, is_lot_expired_at};
 use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -990,26 +991,6 @@ pub fn transition_promotion_tx(
     Ok(updated)
 }
 
-fn is_iso_date_only(s: &str) -> bool {
-    s.len() == 10 && NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
-}
-
-fn is_lot_expired_at(expires_at: Option<&str>, now_dt: DateTime<Utc>, business_date: &str) -> bool {
-    let Some(exp) = expires_at else {
-        return false;
-    };
-    if is_iso_date_only(exp) {
-        if !is_iso_date_only(business_date) {
-            return true;
-        }
-        return exp < business_date;
-    }
-    let Ok(exp_dt) = DateTime::parse_from_rfc3339(exp) else {
-        return true;
-    };
-    exp_dt.with_timezone(&Utc) <= now_dt
-}
-
 pub fn activate_expiry_suggestion_tx(
     tx: &Transaction<'_>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -1137,7 +1118,11 @@ pub fn activate_expiry_suggestion_tx(
 
     if suggestion.lot_status != "active"
         || suggestion.on_hand <= 0.0
-        || is_lot_expired_at(suggestion.expires_at.as_deref(), now_dt, &business_date)
+        || is_lot_expired_at(
+            suggestion.expires_at.as_deref(),
+            &now_iso,
+            Some(&business_date),
+        )
     {
         return Err(PromotionError::BadRequest {
             error_code: "PROMOTION_STATE_INVALID",
@@ -1147,7 +1132,7 @@ pub fn activate_expiry_suggestion_tx(
     }
 
     let ends_at = match suggestion.expires_at.as_deref() {
-        None => None,
+        None | Some("") => None,
         Some(exp) if is_iso_date_only(exp) => NaiveDate::parse_from_str(exp, "%Y-%m-%d")
             .ok()
             .and_then(|d| resolve_utc_day_window(d, tz))

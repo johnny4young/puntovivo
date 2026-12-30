@@ -3413,6 +3413,19 @@ async fn employee_shifts_authority_payment_settings_companion_and_customer_priva
     .await;
     assert_eq!(comp_cashier["error"]["data"]["code"], "FORBIDDEN");
 
+    let comp_signed_year = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query("companion.snapshot", Some(&json!({ "date": "+202-06-15" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        comp_signed_year["error"]["data"]["code"], "BAD_REQUEST",
+        "{comp_signed_year}"
+    );
+
     let mut paired_req = get_query("companion.snapshot", Some(&json!({ "date": "2026-06-15" })));
     paired_req
         .headers_mut()
@@ -3817,6 +3830,79 @@ async fn inventory_lots_and_transformations_contract() {
     )
     .await;
     assert_eq!(chain["result"]["data"]["valid"], true, "{chain}");
+}
+
+#[tokio::test]
+async fn lot_expiry_rule_is_shared_by_search_radar_and_promotions() {
+    // A row written before the schema required an offset is read as UTC everywhere.
+    let legacy_expiry = (chrono::Utc::now() + chrono::Duration::days(5))
+        .format("%Y-%m-%dT%H:%M:%S")
+        .to_string();
+    let shop = Shop::new(&format!(
+        "UPDATE tenants SET settings = '{{\"discount\":{{\"expiryTiers\":[]}}}}' WHERE id = 't';
+         INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, initial_cost, tax_rate,
+            tracks_stock, tracks_lots, tracks_serials, catalog_type, is_active,
+            version, sync_status, sync_version, created_at, updated_at
+         ) VALUES
+         ('p-legacy', 't', 'Kumis', 'KUM-1', 8000, 4000, 4000, 0,
+          1, 1, 0, 'standard', 1, 0, 'pending', 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory_lots (
+            id, tenant_id, site_id, product_id, lot_number, expires_at, on_hand, unit_cost,
+            status, received_at, created_at, updated_at
+         ) VALUES
+         ('lot-legacy', 't', 's', 'p-legacy', 'LOT-KUM', '{legacy_expiry}', 4, 4000, 'active',
+          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"
+    ));
+    let app = shop.router();
+    let admin_token = login(&app, "m@t.co").await;
+
+    let found = send(
+        &app,
+        signed(
+            &admin_token,
+            get_query(
+                "products.search",
+                Some(&json!({ "q": "Kumis", "siteId": "s", "includeNextLot": true })),
+            ),
+        ),
+    )
+    .await;
+    let hint = &found["result"]["data"]["items"][0]["nextLot"];
+    assert_eq!(hint["lotNumber"], "LOT-KUM", "{found}");
+    assert_eq!(hint["daysToExpiry"], 5, "{found}");
+    // An empty tier list falls back to the default 30-day window.
+    assert_eq!(hint["nearExpiry"], true, "{found}");
+
+    let suggestion = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "inventoryLots.suggestDiscount",
+                &json!({ "lotId": "lot-legacy" }),
+            ),
+        ),
+    )
+    .await;
+    let suggestion_id = suggestion["result"]["data"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{suggestion}"));
+    let activated = send(
+        &app,
+        signed(
+            &admin_token,
+            post_mutation(
+                "promotions.activateExpirySuggestion",
+                &json!({ "suggestionId": suggestion_id }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        activated["result"]["data"]["status"], "active",
+        "{activated}"
+    );
 }
 
 #[tokio::test]

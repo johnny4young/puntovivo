@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use pv_db::inventory_lots::{LotCommandMeta, ensure_tenant_site_exists, is_valid_iso_date_field};
+use pv_db::inventory_lots::{LotCommandMeta, is_valid_iso_date_field};
 use pv_db::inventory_transformations::{
     ExecInputLine, ExecLotAllocationInput, ExecOutputLine, ExecOutputLotSpec, ExecWasteLine,
     ExecuteTransformationInput, InventoryTransformationsError, RecipeBodyInput,
@@ -22,6 +22,7 @@ use crate::envelope::{
     finish_critical_command_err_async, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::inventory_lots::ensure_site_sync;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn map_err(err: InventoryTransformationsError) -> TrpcError {
@@ -85,19 +86,6 @@ fn require_manager_or_admin(
         ));
     }
     Ok((user.clone(), tenant_id.to_string()))
-}
-
-fn ensure_site_sync(
-    conn: &pv_db::Connection,
-    tenant_id: &str,
-    site_id: &str,
-) -> Result<(), TrpcError> {
-    if !ensure_tenant_site_exists(conn, tenant_id, site_id)? {
-        return Err(
-            TrpcError::new(TrpcCode::NotFound, "Site not found").with_error_code("SITE_NOT_FOUND")
-        );
-    }
-    Ok(())
 }
 
 // ============================================================================

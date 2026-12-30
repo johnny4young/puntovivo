@@ -23,8 +23,8 @@ use crate::inventory_write::{
     assert_aggregate_stock_mutation_allowed, ensure_primary_inventory_balance_snapshot,
     get_product_stock_total_in_tx, get_site_on_hand_in_tx, plan_receipt_reversal_cents,
     prepare_product_receipt_in_tx, read_product_valuation,
-    resolve_write_site_id_or_reject_multi_site, round_quantity, sync_catalog_cost_from_pools_in_tx,
-    to_cents_i128,
+    resolve_write_site_id_or_reject_multi_site, round_quantity, settle_debited_balance,
+    sync_catalog_cost_from_pools_in_tx, to_cents_i128,
 };
 use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
@@ -2121,15 +2121,6 @@ pub fn build_returned_purchase_notes(
         _ => String::new(),
     };
     Some(format!("{prefix}Returned: {r}"))
-}
-
-fn settle_debited_balance(available: f64, requested: f64) -> f64 {
-    let remainder = available - requested;
-    if remainder.abs() <= QUANTITY_EPSILON {
-        0.0
-    } else {
-        remainder
-    }
 }
 
 /// Cumulative frozen receipt slice matching `frozenReceiptSlice` in `values.ts`.

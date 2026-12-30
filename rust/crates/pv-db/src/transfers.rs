@@ -21,7 +21,7 @@ use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in
 use crate::inventory_write::{
     InventoryWriteError, ValueDeltaCents, apply_product_value_delta,
     assert_aggregate_stock_mutation_allowed, plan_product_value_delta, read_product_valuation,
-    round_quantity,
+    round_quantity, settle_debited_balance,
 };
 use crate::locale::resolve_tenant_locale;
 use crate::sales_create::allocate_inventory_value_cents;
@@ -106,15 +106,6 @@ impl From<InventoryWriteError> for TransferError {
             },
             InventoryWriteError::Db(e) => Self::Db(e),
         }
-    }
-}
-
-fn settle_debited_balance(available: f64, requested: f64) -> f64 {
-    let rem = available - requested;
-    if rem.abs() <= QUANTITY_EPSILON {
-        0.0
-    } else {
-        rem
     }
 }
 

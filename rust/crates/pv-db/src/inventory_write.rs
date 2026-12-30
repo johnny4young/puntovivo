@@ -22,6 +22,16 @@ use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 const QUANTITY_EPSILON: f64 = 1e-6;
+
+/// Balance left after a debit, with float residue inside the quantity tolerance settled to zero.
+pub(crate) fn settle_debited_balance(available: f64, requested: f64) -> f64 {
+    let remainder = available - requested;
+    if remainder.abs() <= QUANTITY_EPSILON {
+        0.0
+    } else {
+        remainder
+    }
+}
 const STOCK_EPSILON: f64 = 1e-9;
 
 /// Exact match of JS `roundQuantity(value, decimalPlaces)` (`Math.round(v * factor) / factor`).

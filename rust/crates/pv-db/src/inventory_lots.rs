@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::companies::read_tenant_settings_json;
+use crate::customer_ledger::try_round_money_to_safe_cents;
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory_write::{
     InventoryWriteError, apply_inventory_balance_delta_full_in_tx, from_cents_f64,
@@ -27,6 +28,7 @@ use crate::locale::{
     assert_tenant_business_clock_current, resolve_tenant_business_clock,
 };
 use crate::money::round_money;
+use crate::provider_payables::find_linked_payable_invoice_id;
 use crate::sales_create::allocate_inventory_value_cents;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
@@ -148,11 +150,9 @@ impl From<InventoryWriteError> for InventoryLotsError {
 // Pure expiry & money helpers
 // ============================================================================
 
-pub(crate) fn is_iso_date_only(value: &str) -> bool {
-    value.len() == 10
-        && value.as_bytes()[4] == b'-'
-        && value.as_bytes()[7] == b'-'
-        && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+/// True for a real calendar day written exactly as `YYYY-MM-DD`.
+pub fn is_iso_date_only(value: &str) -> bool {
+    parse_strict_iso_parts(value).is_some_and(|(_, is_date_only, _)| is_date_only)
 }
 
 fn parse_ascii_digits(bytes: &[u8]) -> Option<u32> {
@@ -264,7 +264,7 @@ pub fn is_lot_expired_at(
     now_iso: &str,
     business_date: Option<&str>,
 ) -> bool {
-    let Some(exp) = expires_at else {
+    let Some(exp) = expires_at.filter(|value| !value.is_empty()) else {
         return false;
     };
     let Some(now_ms) = parse_strict_iso_instant_ms(now_iso) else {
@@ -292,7 +292,7 @@ pub fn days_until_lot_expiry(
     now_iso: &str,
     business_date: Option<&str>,
 ) -> Option<i64> {
-    let exp = expires_at?;
+    let exp = expires_at.filter(|value| !value.is_empty())?;
     if is_lot_expired_at(Some(exp), now_iso, business_date) {
         return None;
     }
@@ -306,19 +306,6 @@ pub fn days_until_lot_expiry(
         return Some(((exp_ms - cur_ms) as f64 / DAY_MS).round() as i64);
     }
     Some(((exp_ms - now_ms) as f64 / DAY_MS).ceil() as i64)
-}
-
-pub(crate) fn try_round_money_to_safe_cents(value: f64) -> Option<f64> {
-    if !value.is_finite() {
-        return None;
-    }
-    let rounded = round_money(value);
-    let cents = (rounded * 100.0).round();
-    if rounded.is_finite() && cents.abs() <= 9_007_199_254_740_991.0 {
-        Some(rounded)
-    } else {
-        None
-    }
 }
 
 fn round_lot_money(value: f64) -> Result<f64, InventoryLotsError> {
@@ -1564,13 +1551,13 @@ fn apply_recall_custody_overlays_in_tx(
 }
 
 fn has_active_fne_authorization_candidate(
-    tx: &Transaction<'_>,
+    conn: &Connection,
     tenant_id: &str,
     site_id: &str,
     country_code: &str,
     business_date: &str,
 ) -> Result<bool, DbError> {
-    let found: Option<String> = tx
+    let found: Option<String> = conn
         .query_row(
             "SELECT a.id
              FROM pharmacy_fne_authorizations a
@@ -1726,24 +1713,13 @@ pub fn needs_fne_fastify_fallback(
         return Ok(false);
     }
     let clock = resolve_tenant_business_clock(conn, tenant_id, Utc::now())?;
-    let found: Option<String> = conn
-        .query_row(
-            "SELECT a.id
-             FROM pharmacy_fne_authorizations a
-             INNER JOIN users u
-               ON u.id = a.responsible_user_id AND u.tenant_id = ?1 AND u.is_active = 1
-             WHERE a.tenant_id = ?1
-               AND a.country_code = ?2
-               AND a.status = 'active'
-               AND a.valid_from <= ?3
-               AND (a.valid_until IS NULL OR a.valid_until >= ?3)
-               AND (a.site_id IS NULL OR a.site_id = ?4)
-             LIMIT 1",
-            params![tenant_id, clock.country_code, clock.business_date, site_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
+    Ok(has_active_fne_authorization_candidate(
+        conn,
+        tenant_id,
+        site_id,
+        &clock.country_code,
+        &clock.business_date,
+    )?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2078,32 +2054,6 @@ fn is_lot_used_in(
         .query_row(sql, params![tenant_id, lot_id], |r| r.get(0))
         .optional()?;
     Ok(found.is_some())
-}
-
-fn find_linked_payable_invoice_id(
-    conn: &Connection,
-    tenant_id: &str,
-    purchase_id: &str,
-) -> Result<Option<String>, DbError> {
-    let bridge: Option<String> = conn
-        .query_row(
-            "SELECT invoice_id FROM provider_payable_invoice_purchases
-             WHERE tenant_id = ?1 AND purchase_id = ?2 LIMIT 1",
-            params![tenant_id, purchase_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if bridge.is_some() {
-        return Ok(bridge);
-    }
-    Ok(conn
-        .query_row(
-            "SELECT id FROM provider_payable_invoices
-             WHERE tenant_id = ?1 AND purchase_id = ?2 LIMIT 1",
-            params![tenant_id, purchase_id],
-            |r| r.get(0),
-        )
-        .optional()?)
 }
 
 fn get_untouched_lot_blocked_reason(
@@ -3107,6 +3057,14 @@ mod tests {
             "2026-06-15T01:00:00.000Z",
             Some("2026-06-15")
         ));
+        // An empty expiry means no expiry, as in the server.
+        assert!(!is_lot_expired_at(
+            Some(""),
+            "2026-06-15T01:00:00.000Z",
+            None
+        ));
+        assert!(is_iso_date_only("2026-06-15"));
+        assert!(!is_iso_date_only("+202-06-15"));
         // Impossible calendar date must fail closed (expired = true).
         assert!(is_lot_expired_at(
             Some("2026-02-30"),

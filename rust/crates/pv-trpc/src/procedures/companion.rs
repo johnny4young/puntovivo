@@ -1,6 +1,7 @@
 //! Companion PWA read-only snapshot procedure (`companion.snapshot`).
 
 use pv_db::companion::{CompanionError, get_companion_snapshot};
+use pv_db::inventory_lots::is_iso_date_only;
 use pv_db::modules::is_module_active_for_tenant;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,26 +15,6 @@ use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 #[serde(deny_unknown_fields)]
 struct SnapshotInput {
     date: String,
-}
-
-fn is_valid_calendar_date(s: &str) -> bool {
-    if s.len() != 10 {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    if bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
-    }
-    let Ok(y) = s[0..4].parse::<i32>() else {
-        return false;
-    };
-    let Ok(m) = s[5..7].parse::<u32>() else {
-        return false;
-    };
-    let Ok(d) = s[8..10].parse::<u32>() else {
-        return false;
-    };
-    chrono::NaiveDate::from_ymd_opt(y, m, d).is_some()
 }
 
 pub async fn snapshot(
@@ -94,7 +75,7 @@ pub async fn snapshot(
             )));
         }
     };
-    if !is_valid_calendar_date(&parsed.date) {
+    if !is_iso_date_only(&parsed.date) {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Date must be YYYY-MM-DD",

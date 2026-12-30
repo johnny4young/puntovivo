@@ -15,17 +15,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::customer_ledger::try_round_money_to_safe_cents;
 use crate::idempotency::complete_command_in_tx;
 use crate::inventory_lots::{
     ExactLotAllocation, InventoryLotsError, LotCommandMeta, ReceiveInventoryLotParams,
     consume_exact_inventory_lots_in_tx, enqueue_inventory_lot_snapshots_in_tx, is_lot_expired_at,
-    receive_inventory_lot_in_tx, restore_exact_inventory_lot_in_tx, try_round_money_to_safe_cents,
+    receive_inventory_lot_in_tx, restore_exact_inventory_lot_in_tx,
 };
 use crate::inventory_write::{
     InventoryWriteError, ValueDeltaCents, apply_inventory_balance_delta_full_in_tx,
     apply_product_value_delta, from_cents_f64, get_product_stock_total_in_tx,
     get_site_on_hand_in_tx, plan_product_value_delta, read_product_valuation, round_quantity,
-    to_cents_i128,
+    settle_debited_balance, to_cents_i128,
 };
 use crate::locale::{
     BusinessClockError, assert_tenant_business_clock_current, calendar_day_in_timezone,
@@ -193,15 +194,6 @@ impl From<InventoryWriteError> for InventoryTransformationsError {
 
 fn equal_quantity(left: f64, right: f64) -> bool {
     left.is_finite() && right.is_finite() && (left - right).abs() <= QUANTITY_EPSILON
-}
-
-fn settle_debited_balance(available: f64, requested: f64) -> f64 {
-    let remainder = available - requested;
-    if remainder.abs() <= QUANTITY_EPSILON {
-        0.0
-    } else {
-        remainder
-    }
 }
 
 fn round_transformation_money(value: f64) -> Result<f64, InventoryTransformationsError> {

@@ -84,7 +84,7 @@ fn require_manager_or_admin(
     Ok((user.clone(), tenant_id.to_string()))
 }
 
-fn ensure_site_sync(
+pub(super) fn ensure_site_sync(
     conn: &pv_db::Connection,
     tenant_id: &str,
     site_id: &str,
