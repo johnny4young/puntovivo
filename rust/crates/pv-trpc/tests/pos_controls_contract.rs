@@ -51,6 +51,7 @@ impl Shop {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             db_path: path.to_string_lossy().into_owned(),
             encryption_key: None,
+            is_development: true,
             busy_timeout_ms: 5_000,
             db_pool_size: 1,
             db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,

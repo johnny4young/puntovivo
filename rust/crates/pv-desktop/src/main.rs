@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use pv_db::DbError;
 use pv_trpc::first_run::claim_installation;
 use pv_trpc::{AppState, ServerConfig, build_router};
 use serde_json::Value;
@@ -102,6 +103,7 @@ enum StartupError {
     PortTaken(SocketAddr),
     UpstreamIsSelf(SocketAddr),
     ExternalUrl,
+    Database(DbError),
     Backend(String),
 }
 
@@ -117,6 +119,7 @@ impl fmt::Display for StartupError {
                 f,
                 "refused non-loopback PUNTOVIVO_DESKTOP_URL; only http:// loopback origins are allowed"
             ),
+            Self::Database(err) => write!(f, "database open failed: {err}"),
             Self::Backend(detail) => f.write_str(detail),
         }
     }
@@ -134,11 +137,20 @@ impl StartupError {
                 addr.port()
             ),
             Self::ExternalUrl => "PUNTOVIVO_DESKTOP_URL debe ser una dirección http:// de este equipo. Corríjala o quítela y vuelva a intentarlo.".to_string(),
-            Self::Backend(detail) => format!(
-                "Reinicie el equipo y vuelva a intentarlo. Si el problema continúa, envíe este detalle a soporte:\n\n{detail}"
-            ),
+            Self::Database(DbError::MissingEncryptionKey) => "Falta la clave que protege la base de datos (PUNTOVIVO_DB_KEY). Puntovivo no guarda datos sin protección.".to_string(),
+            Self::Database(DbError::MissingDatabasePath(_)) => "Falta indicar el archivo de la base de datos. Escriba la ruta completa en PUNTOVIVO_DB_PATH.".to_string(),
+            Self::Database(DbError::SchemaOutdated { .. }) => "La base de datos es de una versión anterior y esta versión no puede actualizarla. Sus datos no cambiaron. Abra la versión anterior de Puntovivo.".to_string(),
+            Self::Database(DbError::SchemaNewer { .. }) => "Una versión más reciente de Puntovivo ya actualizó la base de datos. Instale la última versión para continuar.".to_string(),
+            Self::Database(err) => support_message(&err.to_string()),
+            Self::Backend(detail) => support_message(detail),
         }
     }
+}
+
+fn support_message(detail: &str) -> String {
+    format!(
+        "Reinicie el equipo y vuelva a intentarlo. Si el problema continúa, envíe este detalle a soporte:\n\n{detail}"
+    )
 }
 
 /// Automated runs and sessions without a display have nobody to close a dialog.
@@ -213,6 +225,8 @@ fn main() {
     if cfg.forwards_to(cfg.bind_addr) {
         exit_with(&StartupError::UpstreamIsSelf(cfg.bind_addr));
     }
+    // As in packaged Electron, inherited variables never make a release build a development one.
+    cfg.is_development &= cfg!(debug_assertions);
     if std::env::var("PUNTOVIVO_DB_POOL_SIZE").is_err() {
         cfg.db_pool_size = 2;
     }
@@ -278,9 +292,7 @@ fn main() {
                 let state = match AppState::open(runtime_cfg) {
                     Ok(s) => s,
                     Err(e) => {
-                        let _ = ready_tx.send(Err(StartupError::Backend(format!(
-                            "database open failed: {e}"
-                        ))));
+                        let _ = ready_tx.send(Err(StartupError::Database(e)));
                         return;
                     }
                 };

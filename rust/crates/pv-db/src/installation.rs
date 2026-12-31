@@ -159,6 +159,23 @@ fn is_pending_in_db(conn: &Connection, marker_exists: bool) -> Result<bool, DbEr
 }
 
 impl InstallationSetupController {
+    /// For a process that must not create the first business: setup reads as not available.
+    pub fn closed() -> Self {
+        Self::with_token(false, None)
+    }
+
+    fn with_token(marker_exists: bool, token: Option<[u8; 32]>) -> Self {
+        Self {
+            inner: Mutex::new(ControllerInner {
+                marker_exists,
+                token,
+                hashing: false,
+                attempts: 0,
+                window_started_at: Instant::now(),
+            }),
+        }
+    }
+
     pub fn init(conn: &Connection) -> Result<Self, DbError> {
         let marker_exists = marker_table_exists(conn)?;
         if marker_exists && has_business_identity(conn)? {
@@ -177,15 +194,7 @@ impl InstallationSetupController {
         } else {
             None
         };
-        Ok(Self {
-            inner: Mutex::new(ControllerInner {
-                marker_exists,
-                token,
-                hashing: false,
-                attempts: 0,
-                window_started_at: Instant::now(),
-            }),
-        })
+        Ok(Self::with_token(marker_exists, token))
     }
 
     pub fn is_pending(&self, conn: &Connection) -> Result<bool, DbError> {

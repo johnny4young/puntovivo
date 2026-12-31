@@ -134,6 +134,22 @@ pub enum DbError {
         tag: &'static str,
         source: rusqlite::Error,
     },
+    #[error(
+        "PUNTOVIVO_DB_KEY is required outside development and test: set a 64-character hexadecimal key; refusing to create or open a database in clear text"
+    )]
+    MissingEncryptionKey,
+    #[error(
+        "no database file was chosen: set PUNTOVIVO_DB_PATH to its full path; the default {0} depends on the folder the program starts from"
+    )]
+    MissingDatabasePath(&'static str),
+    #[error(
+        "the database is older than this version of Puntovivo: {pending} of {bundled} migrations are pending, so startup was refused"
+    )]
+    SchemaOutdated { pending: usize, bundled: usize },
+    #[error(
+        "the database is newer than this version of Puntovivo: {applied} migrations applied and only {bundled} known, so startup was refused; update the app or restore the backup made before that update"
+    )]
+    SchemaNewer { applied: usize, bundled: usize },
     #[error("tenant settings are not valid JSON: {0}")]
     InvalidTenantSettings(#[source] serde_json::Error),
     #[error("database pool poisoned")]

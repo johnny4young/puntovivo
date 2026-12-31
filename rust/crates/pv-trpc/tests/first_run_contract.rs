@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
+use pv_db::DbError;
 use pv_trpc::first_run::claim_installation;
 use pv_trpc::{AppState, ServerConfig, build_router, edge};
 use rusqlite::Connection;
@@ -23,6 +24,7 @@ fn empty_install() -> (TempDir, ServerConfig) {
         bind_addr: "127.0.0.1:0".parse().unwrap(),
         db_path: dir.path().join("new.db").to_string_lossy().into_owned(),
         encryption_key: None,
+        is_development: true,
         busy_timeout_ms: 5_000,
         db_pool_size: 1,
         db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
@@ -91,7 +93,7 @@ async fn an_empty_file_becomes_a_business_whose_owner_can_sign_in() {
         21
     );
 
-    let token = state.setup_token().unwrap();
+    let token = state.setup_token().unwrap().unwrap();
     let mut form = owner_form();
     form["token"] = json!("0".repeat(64));
     let claimed = claim_installation(&state, form).await;
@@ -152,7 +154,7 @@ async fn a_rejected_form_reports_only_safe_codes_and_can_be_retried() {
 async fn an_http_client_gains_nothing_from_the_shell() {
     let (_dir, config) = empty_install();
     let state = AppState::open(config.clone()).unwrap();
-    let token = state.setup_token().unwrap();
+    let token = state.setup_token().unwrap().unwrap();
     for (peer, origin) in [
         (LAN, "http://192.168.1.10:8090"),
         (LAN, "puntovivo-app://app"),
@@ -188,10 +190,110 @@ async fn an_upstream_or_a_hub_keeps_the_first_run() {
 
     let (_dir, mut config) = empty_install();
     config.authority_mode = "hub_client".to_string();
-    let state = AppState::open(config).unwrap();
+    let state = AppState::open(config.clone()).unwrap();
+    assert_eq!(count(&config, "sqlite_master"), 0);
+    refuses_first_run(&state).await;
+
+    // Also with the schema already there, as when this till was a standalone one.
+    config.authority_mode = "device_local".to_string();
+    assert!(AppState::open(config.clone()).unwrap().awaits_first_run());
+    config.authority_mode = "hub_client".to_string();
+    let state = AppState::open(config.clone()).unwrap();
+    refuses_first_run(&state).await;
+    assert_eq!(count(&config, "tenants"), 0);
+}
+
+async fn refuses_first_run(state: &AppState) {
+    let closed = json!({ "ok": false, "errorCode": "SETUP_ALREADY_COMPLETED" });
+    assert_eq!(claim_installation(state, owner_form()).await, closed);
     assert!(!state.awaits_first_run());
+    assert_eq!(state.setup_token().unwrap(), None);
+    let status: Value = serde_json::from_str(&setup_status(state, LOCAL).await).unwrap();
+    assert_eq!(status["result"]["data"]["required"], json!(false));
+
+    let csrf = "a".repeat(43);
+    let mut form = owner_form();
+    form["token"] = json!("0".repeat(64));
+    let request = Request::post("/api/trpc/auth.completeSetup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "http://localhost:8090")
+        .header(header::COOKIE, format!("puntovivo_csrf={csrf}"))
+        .header("x-csrf-token", &csrf)
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    let (status, body) = send(state, request).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.contains("SETUP_ALREADY_COMPLETED"), "{body}");
+}
+
+#[tokio::test]
+async fn outside_development_nothing_is_created_without_a_key_and_a_path() {
+    let (dir, mut config) = empty_install();
+    config.is_development = false;
+    config.db_path = dir
+        .path()
+        .join("data/new.db")
+        .to_string_lossy()
+        .into_owned();
+    assert!(matches!(
+        AppState::open(config.clone()).err(),
+        Some(DbError::MissingEncryptionKey)
+    ));
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+
+    config.encryption_key = Some("ab".repeat(32));
+    let state = AppState::open(config.clone()).unwrap();
+    assert!(state.awaits_first_run());
+    let header = std::fs::read(&config.db_path).unwrap();
+    assert!(!header.starts_with(b"SQLite format 3"));
+
+    config.db_path = "packages/server/data/local.db".to_string();
+    assert!(matches!(
+        AppState::open(config).err(),
+        Some(DbError::MissingDatabasePath(_))
+    ));
+    assert!(!std::path::Path::new("packages").exists());
+}
+
+#[tokio::test]
+async fn a_database_error_is_not_a_completed_setup() {
+    let (_dir, config) = empty_install();
+    let state = AppState::open(config).unwrap();
+    state
+        .db
+        .with_conn(|conn| -> Result<(), DbError> {
+            conn.execute_batch("ALTER TABLE installation_setup RENAME TO moved")?;
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(
-        claim_installation(&state, owner_form()).await["ok"],
-        json!(false)
+        claim_installation(&state, owner_form()).await,
+        json!({ "ok": false, "errorCode": "INTERNAL_SERVER_ERROR" })
     );
+}
+
+#[tokio::test]
+async fn an_existing_database_gets_its_catalogs_and_an_old_one_stops_the_start() {
+    let (_dir, config) = empty_install();
+    drop(AppState::open(config.clone()).unwrap());
+    let file = Connection::open(&config.db_path).unwrap();
+    file.execute_batch("DELETE FROM country_catalog WHERE code = 'UY'")
+        .unwrap();
+    drop(AppState::open(config.clone()).unwrap());
+    assert_eq!(count(&config, "country_catalog"), 21);
+
+    file.execute_batch(
+        "DELETE FROM __drizzle_migrations
+         WHERE rowid = (SELECT max(rowid) FROM __drizzle_migrations)",
+    )
+    .unwrap();
+    assert!(matches!(
+        AppState::open(config.clone()).err(),
+        Some(DbError::SchemaOutdated { pending: 1, .. })
+    ));
+    // Behind an upstream, Fastify decides.
+    let mut behind = config;
+    behind.upstream_fastify_url = Some("http://127.0.0.1:9".to_string());
+    AppState::open(behind).unwrap();
 }

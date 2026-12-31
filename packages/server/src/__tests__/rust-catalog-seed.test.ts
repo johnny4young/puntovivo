@@ -3,7 +3,9 @@ import type Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { closeDatabase, initDatabase } from '../db/index.js';
 
-const RUST_SEED = new URL('../../../../rust/crates/pv-db/src/catalog_seed.sql', import.meta.url);
+const RUST_SEEDS = ['catalog_seed_locale.sql', 'catalog_seed_fiscal.sql'].map(
+  file => new URL(`../../../../rust/crates/pv-db/src/${file}`, import.meta.url)
+);
 const TABLES = ['currency_catalog', 'country_catalog', 'fiscal_identification_types'];
 
 describe('Rust catalog seed', () => {
@@ -16,7 +18,7 @@ describe('Rust catalog seed', () => {
 
     const expected = read();
     for (const table of [...TABLES].reverse()) client.prepare(`DELETE FROM ${table}`).run();
-    client.exec(readFileSync(RUST_SEED, 'utf8'));
+    for (const seed of RUST_SEEDS) client.exec(readFileSync(seed, 'utf8'));
 
     expect(expected.every(rows => rows.length > 0)).toBe(true);
     expect(read()).toEqual(expected);

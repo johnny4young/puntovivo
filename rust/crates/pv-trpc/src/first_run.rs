@@ -20,9 +20,11 @@ fn refused(error_code: &str) -> Value {
 /// The caller vouches for its page: the installation code is added here and never handed out.
 pub async fn claim_installation(state: &AppState, input: Value) -> Value {
     let lookup = state.clone();
-    let token = tokio::task::spawn_blocking(move || lookup.first_run_token()).await;
-    let Ok(Some(token)) = token else {
-        return refused("SETUP_ALREADY_COMPLETED");
+    let token = tokio::task::spawn_blocking(move || lookup.setup_token()).await;
+    let token = match token {
+        Ok(Ok(Some(token))) => token,
+        Ok(Ok(None)) => return refused("SETUP_ALREADY_COMPLETED"),
+        Ok(Err(_)) | Err(_) => return refused("INTERNAL_SERVER_ERROR"),
     };
     let Value::Object(mut fields) = input else {
         return refused("VALIDATION_ERROR");
