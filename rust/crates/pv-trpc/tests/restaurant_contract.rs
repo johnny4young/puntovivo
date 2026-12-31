@@ -1635,7 +1635,8 @@ async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinem
     assert_eq!(st, StatusCode::OK, "null seat_count move: {moved}");
     let sale_audit: i64 = db_conn
         .query_row(
-            "SELECT COUNT(*) FROM audit_logs WHERE action = 'sale.changeTable' AND resource_id = 'sale-a'",
+            "SELECT COUNT(*) FROM audit_logs
+             WHERE action = 'sale.changeTable' AND resource_id = 'sale-a' AND operation_id IS NULL",
             [],
             |r| r.get(0),
         )

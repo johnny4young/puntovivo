@@ -11,7 +11,6 @@ use pv_db::DbPool;
 use pv_db::auth::SiteSelectionError;
 use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::js_string_len;
-use pv_db::kds::KdsError;
 use pv_db::now_iso_utc;
 use pv_db::sales_draft_lifecycle::{
     CompleteDraftInput, CompleteDraftPaymentInput, DiscardDraftInput, DraftLifecycleError,
@@ -37,6 +36,7 @@ use crate::envelope::{
     begin_critical_command, finish_critical_command_err, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::kds::map_kds_err;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
 fn map_sales_draft_err(err: SalesDraftError) -> TrpcError {
@@ -173,32 +173,7 @@ fn map_sales_draft_err(err: SalesDraftError) -> TrpcError {
                 .with_error_code("RESTAURANT_SERVICE_LIMIT_REACHED")
                 .with_details(details)
         }
-        SalesDraftError::Kds(kds_err) => match kds_err {
-            KdsError::BadRequest {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code),
-            KdsError::Forbidden {
-                error_code,
-                message,
-                details,
-            } => {
-                let err = TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
-                match details {
-                    Some(d) => err.with_details(d),
-                    None => err,
-                }
-            }
-            KdsError::NotFound {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
-            KdsError::Conflict {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
-            KdsError::Db(e) => TrpcError::from(e),
-        },
+        SalesDraftError::Kds(err) => map_kds_err(err),
         SalesDraftError::FallbackRequired => {
             TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
         }

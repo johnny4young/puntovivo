@@ -2719,7 +2719,7 @@ pub fn change_sale_table_tx(
             before: Some(&before_val),
             after: Some(&after_val),
             metadata: Some(&meta_val),
-            operation_id: Some(operation_id),
+            operation_id: None,
             id: None,
             created_at: None,
         },

@@ -52,7 +52,7 @@ where
     Ok(Some(Option::deserialize(deserializer)?))
 }
 
-fn map_kds_err(err: KdsError) -> TrpcError {
+pub(crate) fn map_kds_err(err: KdsError) -> TrpcError {
     match err {
         KdsError::BadRequest {
             error_code,

@@ -17,6 +17,7 @@ use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command
 use crate::inventory_write::round_quantity;
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
+use crate::reports::fold_spanish_base;
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 pub const MAX_ACTIVE_RESTAURANT_MODIFIERS: i64 = 500;
@@ -267,8 +268,10 @@ fn kind_rank(kind: &str) -> u8 {
 fn cmp_sheet_order(kind_a: &str, name_a: &str, kind_b: &str, name_b: &str) -> Ordering {
     kind_rank(kind_a)
         .cmp(&kind_rank(kind_b))
+        .then_with(|| fold_spanish_base(name_a).cmp(&fold_spanish_base(name_b)))
         .then_with(|| name_a.to_lowercase().cmp(&name_b.to_lowercase()))
-        .then_with(|| name_a.cmp(name_b))
+        // `localeCompare` puts lowercase first on a full tie.
+        .then_with(|| name_b.cmp(name_a))
 }
 
 fn escape_like_pattern(search: &str) -> String {
@@ -1526,4 +1529,31 @@ pub fn save_restaurant_modifier_group_tx(
     )?;
     tx.commit()?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sheet_order_matches_locale_compare_for_spanish_names() {
+        let mut rows = [
+            ("extra", "Queso"),
+            ("extra", "zumo"),
+            ("extra", "Ácido"),
+            ("extra", "Ñame"),
+            ("extra", "Tocineta"),
+            ("extra", "tocineta"),
+            ("extra", "Aceite"),
+            ("choice", "Término"),
+        ];
+        rows.sort_by(|a, b| cmp_sheet_order(a.0, a.1, b.0, b.1));
+        let names: Vec<&str> = rows.iter().map(|r| r.1).collect();
+        assert_eq!(
+            names,
+            [
+                "Término", "Aceite", "Ácido", "Ñame", "Queso", "tocineta", "Tocineta", "zumo"
+            ]
+        );
+    }
 }
