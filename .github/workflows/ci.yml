@@ -333,7 +333,8 @@ jobs:
   # ============================================================================
   # Rust Desktop — the shell and its key store on the systems they call
   # ----------------------------------------------------------------------------
-  # The tests keep secrets in memory, so no runner opens a keychain or a prompt.
+  # The tests keep secrets in memory. One more, which refuses to run anywhere
+  # else, uses the real store: on macOS, a keychain that only this job has.
   # ============================================================================
   rust-desktop:
     name: Rust Desktop (${{ matrix.os == 'windows-latest' && 'Windows' || 'macOS' }})
@@ -363,8 +364,24 @@ jobs:
         run: cargo build --locked -p pv-keystore -p pv-desktop
       - name: Lint
         run: cargo clippy --locked -p pv-keystore -p pv-desktop --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --locked -p pv-keystore -p pv-desktop
+      # Naming the targets fails the job if one of these files disappears.
+      - name: Test the key store
+        run: cargo test --locked -p pv-keystore --lib --test resolve --test system_store
+      - name: Test the desktop shell
+        run: cargo test --locked -p pv-desktop
+      - name: Create a disposable keychain
+        if: runner.os == 'macOS'
+        run: |
+          security create-keychain -p '' "$RUNNER_TEMP/ci.keychain-db"
+          security set-keychain-settings "$RUNNER_TEMP/ci.keychain-db"
+          security unlock-keychain -p '' "$RUNNER_TEMP/ci.keychain-db"
+          security default-keychain -d user -s "$RUNNER_TEMP/ci.keychain-db"
+      - name: Test the real store
+        # A prompt would wait forever.
+        timeout-minutes: 5
+        env:
+          PUNTOVIVO_TEST_KEYCHAIN: ${{ runner.temp }}/ci.keychain-db
+        run: cargo test --locked -p pv-keystore --test system_store -- --ignored
 
   # ============================================================================
   # Release Automation Tests
