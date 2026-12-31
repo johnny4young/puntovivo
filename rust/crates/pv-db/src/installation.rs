@@ -199,6 +199,11 @@ impl InstallationSetupController {
         is_pending_in_db(conn, marker_exists)
     }
 
+    /// Read from the database on every call: Fastify may migrate or complete it after startup.
+    pub fn is_settled(conn: &Connection) -> Result<bool, DbError> {
+        Ok(marker_table_exists(conn)? && !is_pending_in_db(conn, true)?)
+    }
+
     pub fn get_status(&self, conn: &Connection) -> Result<InstallationSetupStatus, DbError> {
         let required = self.is_pending(conn)?;
         if !required {

@@ -394,7 +394,11 @@ impl AppState {
         })
     }
 
+    /// The code that completes setup here; behind Fastify only Fastify's own code works.
     pub fn setup_token(&self) -> Option<String> {
+        if self.proxy.is_some() {
+            return None;
+        }
         self.db
             .with_conn(|conn| self.installation_setup.get_token(conn))
             .ok()

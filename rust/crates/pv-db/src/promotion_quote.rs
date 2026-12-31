@@ -20,7 +20,9 @@ use crate::companies::{get_pricing_settings, read_tenant_settings_json};
 use crate::inventory_lots::{is_lot_expired_at, list_lots_for_product};
 use crate::locale::{BusinessClockError, resolve_tenant_business_clock};
 use crate::money::round_money;
-use crate::sales_create::{round_quantity_12, split_line_tax, validate_fraction_policy};
+use crate::sales_create::{
+    CreateSaleError, round_quantity_12, split_line_tax, validate_fraction_policy,
+};
 use crate::{DbError, now_iso_utc};
 
 pub const MAX_STACKED_PROMOTIONS: usize = 10;
@@ -41,6 +43,8 @@ pub enum PromotionQuoteError {
         message: String,
         details: Option<Value>,
     },
+    /// A cart line the checkout itself would refuse.
+    Cart(CreateSaleError),
     Db(DbError),
 }
 
@@ -53,6 +57,12 @@ impl From<DbError> for PromotionQuoteError {
 impl From<rusqlite::Error> for PromotionQuoteError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Db(DbError::Sqlite(value))
+    }
+}
+
+impl From<CreateSaleError> for PromotionQuoteError {
+    fn from(value: CreateSaleError) -> Self {
+        Self::Cart(value)
     }
 }
 
@@ -85,6 +95,7 @@ pub struct QuoteFreshItemInput {
     pub discount: f64,
     pub tax_rate: Option<f64>,
     pub tax_components: Option<Vec<String>>,
+    pub serial_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -966,19 +977,22 @@ pub fn quote_fresh_sale_promotions(
         vat_rate_id: Option<String>,
         is_active: bool,
         sell_by_fraction: bool,
-        fraction_step: f64,
-        fraction_minimum: f64,
+        fraction_step: Option<f64>,
+        fraction_minimum: Option<f64>,
         tracks_lots: bool,
+        tracks_stock: bool,
+        tracks_serials: bool,
     }
 
+    let mut remaining_stock: HashMap<String, f64> = HashMap::new();
     let mut lines = Vec::with_capacity(args.items.len());
     for (idx, item) in args.items.iter().enumerate() {
         let prod: Option<FreshProdRow> = conn
             .query_row(
                 "SELECT id, name, category_id, COALESCE(tax_rate, 0), COALESCE(tax_kind, 'iva'), vat_rate_id,
                         COALESCE(is_active, 1), COALESCE(sell_by_fraction, 0),
-                        COALESCE(fraction_step, 1), COALESCE(fraction_minimum, 0.001),
-                        COALESCE(tracks_lots, 0)
+                        fraction_step, fraction_minimum, COALESCE(tracks_lots, 0),
+                        tracks_stock, tracks_serials
                  FROM products WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                 params![item.product_id, args.tenant_id],
                 |r| {
@@ -994,10 +1008,15 @@ pub fn quote_fresh_sale_promotions(
                         fraction_step: r.get(8)?,
                         fraction_minimum: r.get(9)?,
                         tracks_lots: r.get::<_, i64>(10)? != 0,
+                        tracks_stock: r.get(11)?,
+                        tracks_serials: r.get(12)?,
                     })
                 },
             )
             .optional()?;
+        let product_name = prod
+            .as_ref()
+            .map_or_else(|| item.product_id.clone(), |p| p.name.clone());
         let Some(FreshProdRow {
             id: prod_id,
             name: prod_name,
@@ -1005,38 +1024,21 @@ pub fn quote_fresh_sale_promotions(
             tax_rate: prod_tax_rate,
             tax_kind: prod_tax_kind,
             vat_rate_id: prod_vat_rate_id,
-            is_active,
             sell_by_fraction,
             fraction_step,
             fraction_minimum,
             tracks_lots,
-        }) = prod
+            tracks_stock,
+            tracks_serials,
+            ..
+        }) = prod.filter(|p| p.is_active)
         else {
-            return Err(PromotionQuoteError::NotFound {
-                error_code: "PRODUCT_NOT_FOUND",
-                message: format!("Product not found: {}", item.product_id),
-            });
+            return Err(CreateSaleError::ProductInvalid {
+                product_id: item.product_id.clone(),
+                product_name,
+            }
+            .into());
         };
-        if !is_active {
-            return Err(PromotionQuoteError::BadRequest {
-                error_code: "PRODUCT_INACTIVE",
-                message: format!("Product is inactive: {prod_id}"),
-                details: None,
-            });
-        }
-        if let Err(err) = validate_fraction_policy(
-            item.quantity,
-            &prod_name,
-            sell_by_fraction,
-            Some(fraction_step),
-            Some(fraction_minimum),
-        ) {
-            return Err(PromotionQuoteError::BadRequest {
-                error_code: "SALE_QUANTITY_INVALID",
-                message: format!("Invalid quantity for product {prod_id}: {err:?}"),
-                details: None,
-            });
-        }
 
         let uxp_equiv: Option<f64> = conn
             .query_row(
@@ -1050,12 +1052,72 @@ pub fn quote_fresh_sale_promotions(
             )
             .optional()?;
         let Some(equivalence) = uxp_equiv else {
-            return Err(PromotionQuoteError::BadRequest {
-                error_code: "SALE_UNIT_INVALID",
-                message: format!("Unit selection is invalid for product \"{prod_name}\""),
-                details: Some(json!({ "productName": prod_name, "unitId": item.unit_id })),
-            });
+            return Err(CreateSaleError::UnitInvalid {
+                product_id: prod_id,
+                product_name: prod_name,
+                unit_id: item.unit_id.clone(),
+            }
+            .into());
         };
+        validate_fraction_policy(
+            item.quantity,
+            &prod_name,
+            sell_by_fraction,
+            fraction_step,
+            fraction_minimum,
+        )?;
+
+        let normalized_quantity = round_quantity_12(item.quantity * equivalence);
+        let unique_serials = item.serial_ids.iter().collect::<HashSet<_>>().len();
+        if tracks_serials {
+            if (equivalence - 1.0).abs() > 1e-9
+                || normalized_quantity.fract() != 0.0
+                || item.serial_ids.len() as f64 != normalized_quantity
+                || unique_serials != item.serial_ids.len()
+            {
+                return Err(PromotionQuoteError::BadRequest {
+                    error_code: "PRODUCT_SERIAL_SELECTION_REQUIRED",
+                    message: "Select exactly one unique serial number per serialized base unit"
+                        .to_string(),
+                    details: Some(json!({
+                        "productId": prod_id,
+                        "requiredCount": normalized_quantity,
+                        "selectedCount": unique_serials,
+                    })),
+                });
+            }
+        } else if unique_serials > 0 {
+            return Err(PromotionQuoteError::BadRequest {
+                error_code: "PRODUCT_SERIAL_SELECTION_NOT_ALLOWED",
+                message: "Serial numbers were supplied for a product that does not track serials"
+                    .to_string(),
+                details: Some(json!({ "productId": prod_id })),
+            });
+        }
+        if tracks_stock {
+            let available = match remaining_stock.get(&prod_id) {
+                Some(left) => *left,
+                None => conn
+                    .query_row(
+                        "SELECT on_hand FROM inventory_balances
+                         WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3 LIMIT 1",
+                        params![args.tenant_id, args.site_id, prod_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0.0),
+            };
+            let left = round_quantity_12(available - normalized_quantity);
+            if left < 0.0 {
+                return Err(CreateSaleError::InsufficientStock {
+                    product_name: prod_name,
+                    available,
+                    requested: normalized_quantity,
+                }
+                .into());
+            }
+            remaining_stock.insert(prod_id.clone(), left);
+        }
 
         let catalog_components = load_product_tax_components(
             conn,
@@ -1087,19 +1149,11 @@ pub fn quote_fresh_sale_promotions(
                 });
             }
         }
-        let catalog_tax_rate =
-            round_money(catalog_components.iter().map(|c| c.tax_rate).sum::<f64>());
-        let catalog_tax_kind = if catalog_components.iter().any(|c| c.tax_kind == "iva") {
-            "iva".to_string()
-        } else {
-            catalog_components
-                .first()
-                .map(|c| c.tax_kind.clone())
-                .unwrap_or_else(|| "iva".to_string())
-        };
+        let catalog_tax_rate: f64 = catalog_components.iter().map(|c| c.tax_rate).sum();
+        let catalog_tax_kind = catalog_components[0].tax_kind.clone();
         let mut tax_components = catalog_components;
         if let Some(requested_rate) = item.tax_rate {
-            if tax_components.len() > 1 && (requested_rate - catalog_tax_rate).abs() > 1e-9 {
+            if tax_components.len() > 1 && requested_rate != catalog_tax_rate {
                 return Err(PromotionQuoteError::BadRequest {
                     error_code: "TAX_COMPONENTS_INVALID",
                     message:
@@ -1160,7 +1214,6 @@ pub fn quote_fresh_sale_promotions(
             }
         }
 
-        let normalized_quantity = round_quantity_12(item.quantity * equivalence);
         let effective_unit_price = round_money(item.unit_price);
         lines.push(PricingLine {
             line_key: format!("fresh:{idx}"),

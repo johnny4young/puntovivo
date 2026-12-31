@@ -1762,3 +1762,421 @@ async fn inventory_like_escape_site_not_found_and_fne_standalone_conflict() {
         );
     }
 }
+
+// ============================================================================
+// 6. Parity with the TypeScript cart checks, sync payloads, day close and first run
+// ============================================================================
+
+async fn quote_fresh(app: &Router, session: &AuthSession, items: Value) -> (StatusCode, Value) {
+    call_query(
+        app,
+        session,
+        "sales.quotePromotions",
+        Some(&json!({ "mode": "fresh", "items": items })),
+    )
+    .await
+}
+
+fn cart_line(product_id: &str, quantity: f64) -> Value {
+    json!({ "productId": product_id, "unitId": "un", "quantity": quantity, "unitPrice": 1000 })
+}
+
+#[tokio::test]
+async fn fresh_quote_applies_the_checkout_cart_checks() {
+    let shop = Shop::new(
+        "INSERT INTO products (id, tenant_id, name, sku, price, is_active, tracks_stock,
+                               tracks_serials, sell_by_fraction, fraction_step, fraction_minimum)
+           VALUES ('off', 't', 'Off', 'OFF', 1000, 0, 1, 0, 0, NULL, NULL),
+                  ('svc', 't', 'Service', 'SVC', 1000, 1, 0, 0, 0, NULL, NULL),
+                  ('ser', 't', 'Serial', 'SER', 1000, 1, 1, 1, 0, NULL, NULL),
+                  ('nop', 't', 'No policy', 'NOP', 1000, 1, 1, 0, 1, NULL, NULL),
+                  ('fra', 't', 'Fraction', 'FRA', 1000, 1, 1, 0, 1, 0.25, 0.5);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+           SELECT 'ux-' || id, id, 'un', 1, 1000, 1 FROM products WHERE id != 'p';
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+           VALUES ('b-ser', 't', 's', 'ser', 5), ('b-fra', 't', 's', 'fra', 5);",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    let mut with_serial = cart_line("p", 1.0);
+    with_serial["serialIds"] = json!(["sn-1"]);
+    let mut repeated_serial = cart_line("ser", 2.0);
+    repeated_serial["serialIds"] = json!(["sn-1", "sn-1"]);
+    let bad = StatusCode::BAD_REQUEST;
+    for (items, status, code) in [
+        (
+            json!([cart_line("ghost", 1.0)]),
+            StatusCode::NOT_FOUND,
+            "SALE_PRODUCT_INVALID",
+        ),
+        (
+            json!([cart_line("off", 1.0)]),
+            StatusCode::NOT_FOUND,
+            "SALE_PRODUCT_INVALID",
+        ),
+        (json!([cart_line("p", 1.5)]), bad, "SALE_QUANTITY_NOT_WHOLE"),
+        (
+            json!([cart_line("nop", 1.0)]),
+            bad,
+            "SALE_FRACTION_POLICY_MISSING",
+        ),
+        (
+            json!([cart_line("fra", 0.25)]),
+            bad,
+            "SALE_QUANTITY_BELOW_MINIMUM",
+        ),
+        (
+            json!([cart_line("fra", 0.6)]),
+            bad,
+            "SALE_QUANTITY_NOT_ALIGNED",
+        ),
+        (
+            json!([with_serial]),
+            bad,
+            "PRODUCT_SERIAL_SELECTION_NOT_ALLOWED",
+        ),
+        (
+            json!([cart_line("ser", 1.0)]),
+            bad,
+            "PRODUCT_SERIAL_SELECTION_REQUIRED",
+        ),
+        (
+            json!([repeated_serial]),
+            bad,
+            "PRODUCT_SERIAL_SELECTION_REQUIRED",
+        ),
+        // Two lines of one product cannot jointly oversell its ten units.
+        (
+            json!([cart_line("p", 6.0), cart_line("p", 6.0)]),
+            StatusCode::CONFLICT,
+            "SALE_INSUFFICIENT_STOCK",
+        ),
+    ] {
+        let (st, body) = quote_fresh(&app, &admin, items).await;
+        assert_eq!(
+            (st, &body["error"]["data"]["errorCode"]),
+            (status, &json!(code)),
+            "{body}"
+        );
+    }
+
+    let (st, body) = quote_fresh(
+        &app,
+        &admin,
+        json!([cart_line("p", 10.0), cart_line("svc", 50.0)]),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn fresh_quote_accepts_the_unrounded_catalog_rate_of_a_multi_tax_product() {
+    let shop = Shop::new(
+        "INSERT INTO product_tax_components
+           (id, tenant_id, product_id, component_key, tax_kind, tax_rate, position)
+           VALUES ('c1', 't', 'p', 'state', 'iva', 6.25, 0),
+                  ('c2', 't', 'p', 'city', 'inc', 2.625, 1);",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    let mut line = cart_line("p", 1.0);
+    line["taxRate"] = json!(8.875);
+    let (st, body) = quote_fresh(&app, &admin, json!([line])).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    line["taxRate"] = json!(8.88);
+    let (_, body) = quote_fresh(&app, &admin, json!([line])).await;
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        json!("TAX_COMPONENTS_INVALID")
+    );
+}
+
+fn camel_case(column: &str) -> String {
+    let mut parts = column.split('_');
+    let mut out = parts.next().unwrap().to_string();
+    for part in parts {
+        out.push_str(&part[..1].to_uppercase());
+        out.push_str(&part[1..]);
+    }
+    out
+}
+
+#[tokio::test]
+async fn count_of_lots_and_serials_enqueues_complete_rows() {
+    let shop = Shop::new(
+        "INSERT INTO products (id, tenant_id, name, sku, price, tracks_lots, tracks_serials)
+           VALUES ('lot', 't', 'Lot', 'LOT', 1000, 1, 0), ('ser', 't', 'Serial', 'SER', 1000, 0, 1);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+           VALUES ('ux-lot', 'lot', 'un', 1, 1000, 1), ('ux-ser', 'ser', 'un', 1, 1000, 1);
+         INSERT INTO inventory_lots (id, tenant_id, site_id, product_id, lot_number, on_hand, unit_cost)
+           VALUES ('l1', 't', 's', 'lot', 'L-1', 5, 10);
+         INSERT INTO product_serials (id, tenant_id, current_site_id, product_id, serial_number, unit_cost)
+           VALUES ('sn1', 't', 's', 'ser', 'SN-1', 10), ('sn2', 't', 's', 'ser', 'SN-2', 10);
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+           VALUES ('b-lot', 't', 's', 'lot', 5), ('b-ser', 't', 's', 'ser', 2);",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    let (st, session) = call_mutation(
+        &app,
+        &admin,
+        "inventory.createCountSession",
+        &json!({ "siteId": "s", "productIds": ["lot", "ser"] }),
+        Some("op-identity-create"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{session}");
+    let session = &session["result"]["data"];
+    let lines: Vec<Value> = session["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| {
+            let identities = if line["productId"] == json!("lot") {
+                json!([{ "code": "L-1", "quantity": 3 }])
+            } else {
+                json!([{ "code": "SN-1", "quantity": 1 }])
+            };
+            let counted = if line["productId"] == json!("lot") {
+                3
+            } else {
+                1
+            };
+            json!({
+                "lineId": line["id"], "version": line["version"],
+                "countedQuantity": counted, "identities": identities,
+            })
+        })
+        .collect();
+    let (st, saved) = call_mutation(
+        &app,
+        &admin,
+        "inventory.saveCountSession",
+        &json!({ "id": session["id"], "version": session["version"], "lines": lines }),
+        Some("op-identity-save"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{saved}");
+    let mut version = saved["result"]["data"]["version"].clone();
+    for (path, op) in [
+        ("inventory.submitCountSession", "op-identity-submit"),
+        ("inventory.approveCountSession", "op-identity-approve"),
+    ] {
+        let input = json!({ "id": session["id"], "version": version });
+        let (st, body) = call_mutation(&app, &admin, path, &input, Some(op)).await;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+        version = body["result"]["data"]["version"].clone();
+    }
+
+    let conn = shop.open_db();
+    for (table, id, expected) in [
+        ("inventory_count_identities", None, 5),
+        ("inventory_lots", Some("l1"), 1),
+        ("product_serials", Some("sn2"), 1),
+    ] {
+        let columns: Vec<String> = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let payloads: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT entity_id, payload FROM sync_outbox
+                 WHERE entity_type = ?1 AND operation = 'update' AND (?2 IS NULL OR entity_id = ?2)",
+            )
+            .unwrap()
+            .query_map(rusqlite::params![table, id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(payloads.len(), expected, "{table}");
+        for (entity_id, payload) in payloads {
+            let payload: Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(payload["id"], json!(entity_id), "{table}");
+            for column in &columns {
+                assert!(
+                    payload.get(camel_case(column)).is_some(),
+                    "{table} payload lacks {column}: {payload}"
+                );
+            }
+        }
+    }
+}
+
+const CLOSED_DRAWER: &str = "UPDATE cash_sessions
+     SET status = 'closed', closed_at = '2026-05-10T22:00:00.000Z',
+         expected_balance = 0, actual_count = 0, over_short = 0
+     WHERE id = 'cs';";
+
+#[tokio::test]
+async fn day_close_is_blocked_by_a_draft_parked_again_after_carry_over() {
+    let shop = Shop::new(&format!(
+        "{CLOSED_DRAWER}
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by,
+                            created_at, suspended_at, carried_over_at)
+           VALUES ('parked', 't', 'cs', 'V-1', 'draft', 'u', '2026-05-10T15:00:00.000Z',
+                   '2026-05-10T23:00:00.000Z', '2026-05-10T16:00:00.000Z');"
+    ));
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let day = json!({ "date": "2026-05-10" });
+
+    let (_, preview) = call_query(&app, &admin, "reports.dayClose.preview", Some(&day)).await;
+    assert_eq!(
+        preview["result"]["data"]["readiness"]["blockers"],
+        json!(["unresolved_drafts"]),
+        "{preview}"
+    );
+    let sign = json!({ "date": "2026-05-10", "attestationAccepted": true });
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "reports.dayClose.signOff",
+        &sign,
+        Some("op-parked-1"),
+    )
+    .await;
+    assert_ne!(st, StatusCode::OK, "{body}");
+
+    // Carried over after the last park: the day can close.
+    shop.open_db()
+        .execute(
+            "UPDATE sales SET carried_over_at = '2026-05-10T23:30:00.000Z' WHERE id = 'parked'",
+            [],
+        )
+        .unwrap();
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "reports.dayClose.signOff",
+        &sign,
+        Some("op-parked-2"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn day_close_audits_the_most_severe_anomaly_of_the_day() {
+    let shop = Shop::new(&format!(
+        "{CLOSED_DRAWER}
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 77)
+         INSERT INTO sales (id, tenant_id, cash_session_id, sale_number, status, created_by, created_at)
+         SELECT 'a' || i, 't', 'cs', 'A-' || i, 'completed', 'u',
+                CASE WHEN i < 60 THEN strftime('%Y-%m-%dT%H:00:00.000Z', '2026-04-20', '+' || i || ' hours')
+                     WHEN i < 66 THEN '2026-05-10T13:00:00.000Z'
+                     ELSE '2026-05-10T18:00:00.000Z' END
+         FROM n;"
+    ));
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let (st, body) = call_query(
+        &app,
+        &admin,
+        "reports.dayClose.preview",
+        Some(&json!({ "date": "2026-05-10" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let anomalies = &body["result"]["data"]["anomalies"];
+    assert_eq!(
+        (&anomalies["high"], &anomalies["medium"]),
+        (&json!(1), &json!(1))
+    );
+
+    let severities: Vec<String> = shop
+        .open_db()
+        .prepare(
+            "SELECT json_extract(metadata, '$.severity') FROM audit_logs
+             WHERE action = 'ai.anomaly.detected'",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(severities, ["high"]);
+}
+
+#[tokio::test]
+async fn setup_status_defers_to_fastify_until_the_installation_is_settled() {
+    let mock = axum::Router::new()
+        .fallback(|| async { axum::Json(json!({ "result": { "data": { "forwarded": true } } })) });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await });
+    let status = |shop: &Shop| {
+        let app = shop.router();
+        async move {
+            let request = Request::get("/api/trpc/auth.setupStatus")
+                .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+                .body(Body::empty())
+                .unwrap();
+            body_json(app.oneshot(request).await.unwrap()).await["result"]["data"].clone()
+        }
+    };
+
+    // Fastify has not migrated this database yet.
+    let mut empty = Shop::from_conn(&Connection::open_in_memory().unwrap());
+    empty.config.upstream_fastify_url = Some(upstream.clone());
+    assert_eq!(status(&empty).await, json!({ "forwarded": true }));
+
+    let mut settled = Shop::new("");
+    settled.config.upstream_fastify_url = Some(upstream);
+    assert_eq!(
+        status(&settled).await,
+        json!({ "required": false, "countries": [] })
+    );
+    server.abort();
+}
+
+/// Everything the binary prints until it reports that it listens.
+fn startup_output(shop: &Shop, upstream: Option<&str>) -> String {
+    use std::io::{BufRead, BufReader};
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_pv-trpc"));
+    command
+        .env("PUNTOVIVO_RS_PORT", "0")
+        .env("PUNTOVIVO_DB_PATH", &shop.config.db_path)
+        .env("RUST_LOG", "info")
+        .env_remove("PUNTOVIVO_FASTIFY_UPSTREAM")
+        .stdout(std::process::Stdio::piped());
+    if let Some(url) = upstream {
+        command.env("PUNTOVIVO_FASTIFY_UPSTREAM", url);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut output = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        output.push_str(&line);
+        output.push('\n');
+        if line.contains("front-door listening") {
+            break;
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    output
+}
+
+#[test]
+fn standalone_startup_prints_the_installation_code() {
+    let pending = Shop::from_conn(&migrated_db());
+    let output = startup_output(&pending, None);
+    let code = output
+        .split_once("Installation code: ")
+        .map(|(_, rest)| rest.lines().next().unwrap().trim())
+        .unwrap_or_else(|| panic!("no installation code: {output}"));
+    assert_eq!(code.len(), 64);
+
+    // Behind Fastify only Fastify's code works, and a settled shop has none.
+    let hybrid = startup_output(&pending, Some("http://127.0.0.1:9"));
+    let settled = startup_output(&Shop::new(""), None);
+    assert!(!hybrid.contains("Installation code"));
+    assert!(!settled.contains("Installation code"));
+}

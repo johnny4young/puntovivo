@@ -28,7 +28,7 @@ use crate::locale::{
 use crate::product_serials::normalize_serial_number;
 use crate::sales_create::allocate_inventory_value_cents;
 use crate::sales_read::site_of_sale;
-use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
+use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx, row_payload_in_tx};
 use crate::{DbError, DbPool, ensure_tenant_site, nanoid_21, now_iso_utc};
 
 const MAX_IDENTITIES: usize = 10_000;
@@ -1909,14 +1909,8 @@ pub fn save_count_session_tx(
                      WHERE id = ?4 AND tenant_id = ?5 AND line_id = ?6",
                     params![q, next_sync, now, iid, meta.tenant_id, line.line_id],
                 )?;
-                let isync_val = json!({
-                    "id": iid,
-                    "lineId": line.line_id,
-                    "code": code,
-                    "countedQuantity": q,
-                    "syncVersion": next_sync,
-                    "updatedAt": now,
-                });
+                let isync_val =
+                    row_payload_in_tx(tx, "inventory_count_identities", meta.tenant_id, &iid)?;
                 enqueue_sync_in_tx(
                     tx,
                     &EnqueueSyncArgs {
@@ -2936,15 +2930,7 @@ fn apply_count_identities_in_tx(
                     },
                 )?;
             }
-            let lot_sync = json!({
-                "id": row.source_id,
-                "onHand": counted,
-                "carryingValueCents": next_c,
-                "valuationQuantity": counted,
-                "status": next_status,
-                "syncVersion": lsync + 1,
-                "updatedAt": now,
-            });
+            let lot_sync = row_payload_in_tx(tx, "inventory_lots", meta.tenant_id, &row.source_id)?;
             enqueue_sync_in_tx(
                 tx,
                 &EnqueueSyncArgs {
@@ -3046,13 +3032,8 @@ fn apply_count_identities_in_tx(
                     details: None,
                 });
             }
-            let ser_sync = json!({
-                "id": row.source_id,
-                "status": next_status,
-                "stockStatusBeforeMissing": next_before_missing,
-                "syncVersion": ssync + 1,
-                "updatedAt": now,
-            });
+            let ser_sync =
+                row_payload_in_tx(tx, "product_serials", meta.tenant_id, &row.source_id)?;
             enqueue_sync_in_tx(
                 tx,
                 &EnqueueSyncArgs {
@@ -3086,13 +3067,7 @@ fn apply_count_identities_in_tx(
                 row.id,
             ],
         )?;
-        let id_sync = json!({
-            "appliedValueBeforeCents": val_before_c,
-            "appliedValueDeltaCents": val_delta_c,
-            "syncStatus": "pending",
-            "syncVersion": next_sync_version,
-            "updatedAt": now,
-        });
+        let id_sync = row_payload_in_tx(tx, "inventory_count_identities", meta.tenant_id, &row.id)?;
         enqueue_sync_in_tx(
             tx,
             &EnqueueSyncArgs {

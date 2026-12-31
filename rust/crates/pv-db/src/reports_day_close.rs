@@ -22,7 +22,7 @@ use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
 use crate::idempotency::hash_canonical_input;
 use crate::locale::{ResolvedLocale, resolve_tenant_locale};
-use crate::money::round_money;
+use crate::money::{currency_style, round_money};
 use crate::reports::{DayClosePdfArtifactOutput, DayCloseSignerDto, DayCloseSignoffMetadataOutput};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -831,7 +831,7 @@ fn detect_anomalies_for_window(
         snooze_keys.insert(snooze_key(&k, cid.as_deref(), ev.as_deref()));
     }
 
-    let alerts: Vec<AnomalyAlert> = all_alerts
+    let mut alerts: Vec<AnomalyAlert> = all_alerts
         .into_iter()
         .filter(|a| {
             !snooze_keys.contains(&snooze_key(
@@ -841,6 +841,12 @@ fn detect_anomalies_for_window(
             )) && !snooze_keys.contains(&snooze_key(a.kind, a.cashier_id.as_deref(), None))
         })
         .collect();
+    // The audit row of a kind, cashier and day keeps the first alert, so the worst goes first.
+    alerts.sort_by(|a, b| {
+        (b.severity == "high")
+            .cmp(&(a.severity == "high"))
+            .then_with(|| b.distance.total_cmp(&a.distance))
+    });
 
     Ok(alerts)
 }
@@ -1587,7 +1593,8 @@ fn compute_comprehensive_day_close_report_in_conn(
          WHERE tenant_id = ?1 AND status = 'draft'
            AND suspended_at IS NOT NULL AND table_id IS NULL
            AND suspended_at < ?3
-           AND NOT (carried_over_at IS NOT NULL AND carried_over_at >= ?2)",
+           AND NOT (carried_over_at IS NOT NULL AND carried_over_at >= suspended_at
+                    AND carried_over_at >= ?2)",
         params![tenant_id, &start_iso, &end_exclusive_iso],
         |r| r.get(0),
     )?;
@@ -1958,35 +1965,11 @@ fn format_money_pdf(currency: &str, amount: f64, locale: &ResolvedLocale) -> Str
     if !amount.is_finite() {
         return format!("{currency} 0");
     }
-    let dec = locale.display_decimals.clamp(0, 6) as usize;
-    let neg = amount < 0.0;
-    let rounded = round_money(amount.abs());
-    let fixed = format!("{rounded:.prec$}", prec = dec);
-    let (int_part, frac_part) = match fixed.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (fixed.as_str(), None),
-    };
-    let (thousands_sep, decimal_sep, symbol, space) = match currency {
-        "COP" | "CLP" | "ARS" | "UYU" | "PYG" => ('.', ',', "$", " "),
-        "EUR" => ('.', ',', "€", " "),
-        "BRL" => ('.', ',', "R$", " "),
-        "PEN" => (',', '.', "S/", " "),
-        "CRC" => ('.', ',', "₡", ""),
-        _ => (',', '.', "$", ""),
-    };
-    let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3);
-    for (idx, ch) in int_part.chars().enumerate() {
-        if idx > 0 && (int_part.len() - idx).is_multiple_of(3) {
-            grouped.push(thousands_sep);
-        }
-        grouped.push(ch);
+    let mut style = currency_style(currency, &locale.country_code);
+    if style.positive.chars().any(|ch| winansi_code(ch).is_none()) {
+        style.spell_code(currency);
     }
-    let num = match frac_part {
-        Some(f) if dec > 0 => format!("{grouped}{decimal_sep}{f}"),
-        _ => grouped,
-    };
-    let sign = if neg && rounded > 0.0 { "-" } else { "" };
-    format!("{sign}{symbol}{space}{num}")
+    style.format(amount, locale.display_decimals.clamp(0, 6) as usize)
 }
 
 fn format_datetime_pdf(iso: &str, time_zone: &str, is_es: bool) -> String {
@@ -3273,6 +3256,36 @@ mod tests {
             version: 1,
             ui_locale_ready: true,
             is_fallback: false,
+        }
+    }
+
+    #[test]
+    fn pdf_money_matches_intl_and_stays_encodable() {
+        for (country, currency, decimals, amount, expected) in [
+            ("CO", "COP", 0, 1234.5, "$\u{a0}1.235"),
+            ("CL", "CLP", 0, -1234.5, "$-1.235"),
+            ("PY", "PYG", 0, -1234.5, "Gs.\u{a0}-1.235"),
+            ("GT", "GTQ", 2, 1234.5, "Q\u{a0}1,234.50"),
+            ("HN", "HNL", 2, -1234.5, "-L\u{a0}1,234.50"),
+            ("NI", "NIO", 2, 1234.5, "C$1,234.50"),
+            ("DO", "DOP", 2, 1234.5, "RD$1,234.50"),
+            ("VE", "VES", 2, -1234.5, "Bs.S-1.234,50"),
+            ("BO", "BOB", 2, 1234.5, "Bs\u{a0}1.234,50"),
+            ("PA", "PAB", 2, 1234.5, "B/.\u{a0}1,234.50"),
+            ("EC", "USD", 2, 1234.5, "$1.234,50"),
+            ("US", "USD", 2, 1234.5, "$1,234.50"),
+            // The built-in PDF font has no colon sign.
+            ("CR", "CRC", 2, -1234.5, "-CRC\u{a0}1\u{a0}234,50"),
+        ] {
+            let locale = ResolvedLocale {
+                country_code: country.to_string(),
+                currency: currency.to_string(),
+                display_decimals: decimals,
+                ..sample_locale_es()
+            };
+            let text = format_money_pdf(currency, amount, &locale);
+            assert_eq!(text, expected, "{country} {currency}");
+            assert!(text.chars().all(|c| winansi_code(c).is_some()));
         }
     }
 

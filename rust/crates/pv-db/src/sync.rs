@@ -1,7 +1,7 @@
 //! Sync outbox enqueue helper mirroring `packages/server/src/services/sync/enqueue.ts`.
 
-use rusqlite::{OptionalExtension, Transaction, params};
-use serde_json::Value;
+use rusqlite::{OptionalExtension, Transaction, params, types::ValueRef};
+use serde_json::{Map, Value, json};
 
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -142,6 +142,47 @@ pub fn resolve_sync_outbox_status_in_tx(
     } else {
         "queued"
     })
+}
+
+/// The stored row as a sync payload: every column of `table` under its camelCase name.
+pub(crate) fn row_payload_in_tx(
+    tx: &Transaction<'_>,
+    table: &'static str,
+    tenant_id: &str,
+    id: &str,
+) -> Result<Value, DbError> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT * FROM {table} WHERE id = ?1 AND tenant_id = ?2"
+    ))?;
+    let columns: Vec<String> = stmt.column_names().into_iter().map(camel_case).collect();
+    Ok(stmt.query_row(params![id, tenant_id], |r| {
+        let mut row = Map::with_capacity(columns.len());
+        for (idx, column) in columns.iter().enumerate() {
+            let value = match r.get_ref(idx)? {
+                ValueRef::Integer(n) => json!(n),
+                ValueRef::Real(n) => json!(n),
+                ValueRef::Text(_) => json!(r.get::<_, String>(idx)?),
+                ValueRef::Null | ValueRef::Blob(_) => Value::Null,
+            };
+            row.insert(column.clone(), value);
+        }
+        Ok(Value::Object(row))
+    })?)
+}
+
+fn camel_case(column: &str) -> String {
+    let mut out = String::with_capacity(column.len());
+    let mut upper = false;
+    for ch in column.chars() {
+        if ch == '_' {
+            upper = true;
+        } else if std::mem::take(&mut upper) {
+            out.push(ch.to_ascii_uppercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub struct EnqueueSyncArgs<'a> {

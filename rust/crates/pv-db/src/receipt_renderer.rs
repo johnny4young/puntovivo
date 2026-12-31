@@ -6,12 +6,14 @@
 //! - Defense-in-depth HTML escaping and scanner URL scheme blocklist.
 //! - Thermal-grade 1-bit HTML document + Code 128 SVG + ESC/POS byte stream.
 
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use qrcode::{Color, EcLevel, QrCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::audit::js_number;
 use crate::locale::ResolvedLocale;
+use crate::money::currency_style;
 
 const PRINT_MONO_FACE: &str =
     "'IBM Plex Mono','JetBrains Mono','Menlo','Consolas',ui-monospace,monospace";
@@ -333,57 +335,39 @@ fn format_receipt_amount(
         return format!("{value:.prec$}", prec = dec);
     };
     let dec = decimals_override.unwrap_or(loc.display_decimals.clamp(0, 6) as usize);
-    let neg = value < 0.0;
-    let abs = value.abs();
-    let fixed = format!("{abs:.prec$}", prec = dec);
-    let (int_part, frac_part) = match fixed.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (fixed.as_str(), None),
-    };
-    let (thousands_sep, decimal_sep, symbol, space) = match loc.currency.as_str() {
-        "COP" | "CLP" | "ARS" | "UYU" | "PYG" => ('.', ',', "$", " "),
-        "EUR" => ('.', ',', "€", " "),
-        "BRL" => ('.', ',', "R$", " "),
-        "PEN" => (',', '.', "S/", " "),
-        "CRC" => ('.', ',', "₡", ""),
-        "GTQ" => (',', '.', "Q", ""),
-        "MXN" | "USD" | "CAD" => (',', '.', "$", ""),
-        _ => (',', '.', loc.currency.as_str(), " "),
-    };
-    let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3);
-    for (idx, ch) in int_part.chars().rev().enumerate() {
-        if idx > 0 && idx % 3 == 0 {
-            grouped.push(thousands_sep);
-        }
-        grouped.push(ch);
-    }
-    let int_fmt: String = grouped.chars().rev().collect();
-    let num = match frac_part {
-        Some(f) => format!("{int_fmt}{decimal_sep}{f}"),
-        None => int_fmt,
-    };
-    if neg {
-        format!("-{symbol}{space}{num}")
-    } else {
-        format!("{symbol}{space}{num}")
-    }
+    currency_style(&loc.currency, &loc.country_code).format(value, dec)
 }
 
-fn format_date_pattern(raw: &str, pattern: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+/// Parses like JS `new Date(value)`: a bare date is UTC, a time without an offset is local.
+fn parse_js_date(value: &Value) -> Option<DateTime<Local>> {
+    if let Value::Number(ms) = value {
+        return Some(DateTime::from_timestamp_millis(ms.as_f64()? as i64)?.with_timezone(&Local));
     }
-    let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) else {
+    let text = value.as_str()?.trim();
+    if let Ok(instant) = DateTime::parse_from_rfc3339(text) {
+        return Some(instant.with_timezone(&Local));
+    }
+    if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return Some(day.and_time(NaiveTime::MIN).and_utc().with_timezone(&Local));
+    }
+    let text = text.replacen('T', " ", 1);
+    ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"]
+        .iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(&text, format).ok())?
+        .and_local_timezone(Local)
+        .earliest()
+}
+
+fn format_date_pattern(raw: &Value, pattern: &str) -> String {
+    let Some(date) = parse_js_date(raw) else {
         return String::new();
     };
-    let utc = parsed.with_timezone(&Utc);
-    let yyyy = format!("{:04}", utc.year());
-    let mm = format!("{:02}", utc.month());
-    let dd = format!("{:02}", utc.day());
-    let hh = format!("{:02}", utc.hour());
-    let min = format!("{:02}", utc.minute());
-    let ss = format!("{:02}", utc.second());
+    let yyyy = format!("{:04}", date.year());
+    let mm = format!("{:02}", date.month());
+    let dd = format!("{:02}", date.day());
+    let hh = format!("{:02}", date.hour());
+    let min = format!("{:02}", date.minute());
+    let ss = format!("{:02}", date.second());
     let mut out = String::with_capacity(pattern.len() + 8);
     let bytes = pattern.as_bytes();
     let mut i = 0;
@@ -430,7 +414,7 @@ fn value_to_scalar(val: &Value) -> String {
     match val {
         Value::Null => String::new(),
         Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => js_number(n),
         Value::String(s) => s.clone(),
         _ => String::new(),
     }
@@ -577,14 +561,13 @@ fn eval_func(name: &str, args: &[Value], locale: Option<&ResolvedLocale>) -> Val
             Value::String(format_receipt_amount(v, locale, dec))
         }
         "date" if (1..=2).contains(&args.len()) => {
-            let raw = value_to_scalar(&args[0]);
             let pat = args
                 .get(1)
                 .map(value_to_scalar)
                 .filter(|p| !p.is_empty())
                 .or_else(|| locale.map(|l| l.date_format_short.clone()))
                 .unwrap_or_else(|| "yyyy-MM-dd".to_string());
-            Value::String(format_date_pattern(&raw, &pat))
+            Value::String(format_date_pattern(&args[0], &pat))
         }
         "upper" if args.len() == 1 => Value::String(value_to_scalar(&args[0]).to_uppercase()),
         "lower" if args.len() == 1 => Value::String(value_to_scalar(&args[0]).to_lowercase()),
@@ -1902,7 +1885,55 @@ pub fn render_receipt_preview(
 
 #[cfg(test)]
 mod tests {
+    use chrono::Utc;
+
     use super::*;
+
+    #[test]
+    fn computed_numbers_print_like_js() {
+        let data = json!({ "sale": { "count": 3 } });
+        for (template, expected) in [
+            ("{{round(2.6)}}", "3"),
+            ("{{sum(1, 2)}}", "3"),
+            ("{{sum(0.5, 1)}}", "1.5"),
+            ("{{concat(\"x\", abs(4))}}", "x4"),
+            ("{{sale.count}}", "3"),
+        ] {
+            assert_eq!(
+                evaluate_template(template, &data, None),
+                expected,
+                "{template}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_parse_and_print_like_js_local_time() {
+        let instant = "2026-04-22T20:30:15Z".parse::<DateTime<Utc>>().unwrap();
+        let midnight = "2026-04-22T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let local = |at: DateTime<Utc>| {
+            at.with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        };
+        let data = json!({ "sale": { "ms": instant.timestamp_millis(), "bad": "nope" } });
+        for (value, expected) in [
+            ("\"2026-04-22T15:30:15-05:00\"", local(instant)),
+            ("sale.ms", local(instant)),
+            ("\"2026-04-22\"", local(midnight)),
+            // Without an offset JS reads local time.
+            ("\"2026-04-22 08:05:09\"", "2026-04-22 08:05:09".to_string()),
+            ("\"2026-04-22T08:05\"", "2026-04-22 08:05:00".to_string()),
+            ("sale.bad", String::new()),
+        ] {
+            let template = format!("{{{{date({value}, \"yyyy-MM-dd HH:mm:ss\")}}}}");
+            assert_eq!(
+                evaluate_template(&template, &data, None),
+                expected,
+                "{value}"
+            );
+        }
+    }
 
     #[test]
     fn qr_svg_and_dynamic_escpos_module_size() {

@@ -21,12 +21,19 @@ async fn main() {
         .unwrap_or_else(|| "(standalone)".to_string());
 
     let state = AppState::open(config).expect("failed to initialize pv-trpc database state");
+    let setup_token = state.setup_token();
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .expect("failed to bind TCP listener");
     let local_addr = listener.local_addr().expect("local addr");
+    if let Some(token) = setup_token {
+        // A secret for the operator's terminal: stdout only, never the log.
+        println!("  First use: open Puntovivo on this computer to create your business.");
+        println!("  Installation code: {token}");
+        println!("  Keep this code private. It expires on setup completion or server restart.");
+    }
     tracing::info!(
         address = %local_addr,
         upstream = %upstream,

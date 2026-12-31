@@ -23,7 +23,9 @@ use pv_db::authority::{
 };
 use pv_db::health::current_schema_version;
 use pv_db::idempotency::TxIdempotencyGuard;
-use pv_db::installation::{CompleteInstallationParams, InstallationSetupError};
+use pv_db::installation::{
+    CompleteInstallationParams, InstallationSetupController, InstallationSetupError,
+};
 use pv_db::modules::VERTICAL_PRESET_IDS;
 use pv_db::password_policy::resolve_password_policy;
 use pv_db::users::{PASSWORD_MAX_LENGTH, assert_password_meets_policy};
@@ -1577,11 +1579,11 @@ pub async fn setup_status(state: &AppState, _ctx: &RequestContext) -> ProcedureO
     let setup = state.installation_setup.clone();
     let has_upstream = state.proxy.is_some();
     let res = tokio::task::spawn_blocking(move || -> Result<Option<ProcedureOutput>, TrpcError> {
-        let status = db.with_conn(|conn| setup.get_status(conn))?;
         // In hybrid proxy mode, Fastify owns the launcher-retrieved setup token while setup is pending.
-        if status.required && has_upstream {
+        if has_upstream && !db.with_conn(|conn| InstallationSetupController::is_settled(conn))? {
             return Ok(None);
         }
+        let status = db.with_conn(|conn| setup.get_status(conn))?;
         let val = serde_json::to_value(status)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(Some(ProcedureOutput::ok(val)))

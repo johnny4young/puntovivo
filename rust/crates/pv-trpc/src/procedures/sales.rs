@@ -1440,6 +1440,7 @@ fn map_quote_err(err: PromotionQuoteError) -> TrpcError {
             }
             e
         }
+        PromotionQuoteError::Cart(e) => map_create_sale_error(e),
         PromotionQuoteError::Db(e) => TrpcError::from(e),
     }
 }
@@ -1627,6 +1628,7 @@ pub async fn quote_promotions(
                         discount: it.discount,
                         tax_rate: it.tax_rate,
                         tax_components,
+                        serial_ids: it.serial_ids.unwrap_or_default(),
                     });
                 }
                 db.with_conn(|conn| {
