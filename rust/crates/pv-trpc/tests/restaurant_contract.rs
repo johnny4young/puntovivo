@@ -704,3 +704,130 @@ async fn kds_configuration_routing_and_ticket_transitions() {
     assert_eq!(recalled["result"]["data"]["status"], "pending");
     assert_eq!(recalled["result"]["data"]["version"], 5);
 }
+
+#[tokio::test]
+async fn restaurant_services_table_state_markers_and_precheck() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES ('tbl-a', 't', 's', 'Mesa Terraza 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+           VALUES ('p-pasta', 't', 'Pasta Alfredo', 'PAS-1', 35000, 12000, 1, 1);
+         INSERT INTO sales (id, tenant_id, sale_number, cash_session_id, created_by, subtotal, tax_amount, discount_amount, service_charge_amount, total, status, table_id, suspended_at, currency_code)
+           VALUES ('sale-r1', 't', 'V-0010', 'cs', 'u', 38500, 0, 0, 0, 38500, 'draft', 'tbl-a', '2026-12-30T12:00:00.000Z', 'COP');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, quantity, unit_price, total, product_name_snapshot, restaurant_modifier_amount)
+           VALUES ('si-r1', 'sale-r1', 'p-pasta', 'un', 1, 38500, 38500, 'Pasta Alfredo', 3500);
+         INSERT INTO restaurant_services (id, tenant_id, site_id, table_id, status, guest_count, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('svc-1', 't', 's', 'tbl-a', 'open', 2, 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_diners (id, tenant_id, service_id, label, seat_number, is_active, created_at, updated_at)
+           VALUES ('din-1', 't', 'svc-1', 'Silla 1', 1, 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_checks (id, tenant_id, service_id, sale_id, label, status, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('chk-1', 't', 'svc-1', 'sale-r1', 'Cuenta Principal', 'open', 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_courses (id, tenant_id, check_id, course_key, name, position, created_at)
+           VALUES ('crs-1', 't', 'chk-1', 'main', 'Fuertes', 1, '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_rounds (id, tenant_id, check_id, sequence, label, status, submitted_by, submitted_at, created_at)
+           VALUES ('rnd-1', 't', 'chk-1', 1, 'Ronda 1', 'submitted', 'u', '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_check_lines (id, tenant_id, check_id, sale_item_id, round_id, course_id, diner_id, created_at)
+           VALUES ('cl-1', 't', 'chk-1', 'si-r1', 'rnd-1', 'crs-1', 'din-1', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_line_modifiers (id, tenant_id, check_line_id, name, quantity, unit_price_delta, position, group_kind, created_at)
+           VALUES ('lm-1', 't', 'cl-1', 'Extra Parmesano', 1, 3500, 0, 'extra', '2026-12-30T12:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    // 1) getTableState returns full coherent projection.
+    let (st, ts) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-a" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "getTableState: {ts}");
+    assert_eq!(ts["result"]["data"]["service"]["id"], "svc-1");
+    assert_eq!(
+        ts["result"]["data"]["checks"][0]["lines"][0]["productName"],
+        "Pasta Alfredo"
+    );
+    assert_eq!(
+        ts["result"]["data"]["checks"][0]["lines"][0]["modifiers"][0]["name"],
+        "Extra Parmesano"
+    );
+
+    // 2) setPendingRound sets and clears waiter unsent-plates marker.
+    let (st, p1) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.setPendingRound",
+        &json!({ "tableId": "tbl-a", "itemCount": 3 }),
+        "rs-pending-3",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "setPendingRound: {p1}");
+    assert_eq!(p1["result"]["data"]["pending"], true);
+
+    let (st, p0) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.setPendingRound",
+        &json!({ "tableId": "tbl-a", "itemCount": 0 }),
+        "rs-pending-0",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(p0["result"]["data"]["pending"], false);
+
+    // 3) getPrecheck computes 10% voluntary tip (Ley 1935 de 2018) and ESC/POS lines.
+    let (st, pre) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getPrecheck",
+        &json!({ "tableId": "tbl-a", "tipPercent": 10 }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "getPrecheck: {pre}");
+    assert_eq!(pre["result"]["data"]["isFiscalDocument"], false);
+    assert_eq!(pre["result"]["data"]["baseTotal"], 38500.0);
+    assert_eq!(pre["result"]["data"]["suggestedTipAmount"], 3850.0);
+    assert_eq!(pre["result"]["data"]["totalWithTip"], 42350.0);
+    assert!(
+        pre["result"]["data"]["voluntaryTipNoticeEs"]
+            .as_str()
+            .unwrap()
+            .contains("Ley 1935 de 2018")
+    );
+
+    // 4) printPrecheck marks billRequestedAt and returns printedVia = browser when no ESC/POS printer is configured.
+    let (st, printed) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.printPrecheck",
+        &json!({ "tableId": "tbl-a", "tipPercent": 10, "markBillRequested": true }),
+        "rs-print-precheck",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "printPrecheck: {printed}");
+    assert_eq!(printed["result"]["data"]["printedVia"], "browser");
+
+    // 5) setBillRequested(false) clears billRequestedAt, and setBillRequested(true) re-sets it.
+    let (st, cleared) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.setBillRequested",
+        &json!({ "tableId": "tbl-a", "requested": false }),
+        "rs-bill-clear",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bill clear: {cleared}");
+    assert!(cleared["result"]["data"]["billRequestedAt"].is_null());
+
+    let (st, marked) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.setBillRequested",
+        &json!({ "tableId": "tbl-a", "requested": true }),
+        "rs-bill-set",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bill set: {marked}");
+    assert!(marked["result"]["data"]["billRequestedAt"].is_string());
+}

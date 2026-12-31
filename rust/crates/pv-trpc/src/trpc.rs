@@ -182,6 +182,17 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("restaurantModifiers.productGroups", ProcedureKind::Query),
     ("restaurantModifiers.saveGroup", ProcedureKind::Mutation),
     ("restaurantModifiers.getBomComponents", ProcedureKind::Query),
+    ("restaurantServices.getTableState", ProcedureKind::Query),
+    (
+        "restaurantServices.setBillRequested",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "restaurantServices.setPendingRound",
+        ProcedureKind::Mutation,
+    ),
+    ("restaurantServices.getPrecheck", ProcedureKind::Query),
+    ("restaurantServices.printPrecheck", ProcedureKind::Mutation),
     ("restaurantSettings.get", ProcedureKind::Query),
     ("restaurantSettings.update", ProcedureKind::Mutation),
     ("restaurantTables.list", ProcedureKind::Query),
@@ -1113,6 +1124,21 @@ async fn dispatch_rust_procedure(
         }
         "restaurantModifiers.getBomComponents" => {
             procedures::restaurant_modifiers::get_bom_components(state, ctx, input).await
+        }
+        "restaurantServices.getTableState" => {
+            procedures::restaurant_services::get_table_state_handler(state, ctx, input).await
+        }
+        "restaurantServices.setBillRequested" => {
+            procedures::restaurant_services::set_bill_requested(state, ctx, input).await
+        }
+        "restaurantServices.setPendingRound" => {
+            procedures::restaurant_services::set_pending_round(state, ctx, input).await
+        }
+        "restaurantServices.getPrecheck" => {
+            procedures::restaurant_services::get_precheck(state, ctx, input).await
+        }
+        "restaurantServices.printPrecheck" => {
+            procedures::restaurant_services::print_precheck(state, ctx, input).await
         }
         "restaurantSettings.get" => procedures::restaurant_settings::get(state, ctx).await,
         "restaurantSettings.update" => {

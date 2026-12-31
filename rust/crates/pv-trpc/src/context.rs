@@ -682,7 +682,17 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "sales.carryOver"
         | "sales.discardDraft"
         | "sales.completeDraft" => Some(("sales", "saleId")),
-        "sales.create" => Some(("restaurant_tables", "tableId")),
+        "sales.create"
+        | "restaurantServices.openCheck"
+        | "restaurantServices.addRound"
+        | "restaurantServices.getPrecheck"
+        | "restaurantServices.printPrecheck"
+        | "restaurantServices.splitEqual"
+        | "restaurantServices.splitSharedLine"
+        | "restaurantServices.regroupChecks"
+        | "restaurantServices.setBillRequested"
+        | "restaurantServices.setPendingRound"
+        | "restaurantServices.getTableState" => Some(("restaurant_tables", "tableId")),
         "restaurantTables.getById" | "restaurantTables.update" | "restaurantTables.archive" => {
             Some(("restaurant_tables", "id"))
         }

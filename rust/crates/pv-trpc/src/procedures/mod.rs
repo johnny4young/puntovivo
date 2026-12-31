@@ -50,6 +50,7 @@ pub mod register_zones;
 pub mod reports;
 pub mod reservations;
 pub mod restaurant_modifiers;
+pub mod restaurant_services;
 pub mod restaurant_settings;
 pub mod restaurant_tables;
 pub mod sales;
