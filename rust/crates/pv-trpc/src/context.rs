@@ -686,6 +686,8 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "restaurantTables.getById" | "restaurantTables.update" | "restaurantTables.archive" => {
             Some(("restaurant_tables", "id"))
         }
+        "kds.markReady" | "kds.recall" | "kds.resend" => Some(("kds_orders", "id")),
+        "kds.transitionLine" => Some(("kds_orders", "orderId")),
         "fiscalNumbering.activate" | "fiscalNumbering.retire" | "fiscalNumbering.remove" => {
             Some(("fiscal_numbering_resolutions", "id"))
         }
@@ -760,6 +762,7 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "inventoryLots.expiring"
             | "inventoryTransformations.list"
             | "inventoryTransformations.listRecipes"
+            | "kds.list"
             | "managerApprovals.queue"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"

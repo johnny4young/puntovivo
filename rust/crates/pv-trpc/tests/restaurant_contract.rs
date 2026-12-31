@@ -496,3 +496,211 @@ async fn restaurant_modifiers_full_lifecycle_bom_groups_and_rbac() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(grp_list["result"]["data"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn kds_configuration_routing_and_ticket_transitions() {
+    let shop = Shop::new(
+        "INSERT INTO categories (id, tenant_id, name) VALUES ('cat-grill', 't', 'Parrilla');
+         INSERT INTO products (id, tenant_id, name, sku, price, category_id)
+           VALUES ('p-steak', 't', 'Churrasco 300g', 'PAR-1', 42000, 'cat-grill');
+         INSERT INTO restaurant_tables (id, tenant_id, site_id, name, is_active, created_at, updated_at)
+           VALUES ('tbl-1', 't', 's', 'Mesa 1', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO sales (id, tenant_id, sale_number, cash_session_id, created_by, subtotal, total, status, table_id)
+           VALUES ('sale-k1', 't', 'V-0001', 'cs', 'u', 42000, 42000, 'draft', 'tbl-1');
+         INSERT INTO kds_orders (
+           id, tenant_id, site_id, sale_id, table_id, table_label, sale_number,
+           station, station_name, dispatch_key, snapshot_version, version, items_json, status
+         ) VALUES (
+           'kds-legacy-1', 't', 's', 'sale-k1', 'tbl-1', 'Mesa 1', 'V-0001',
+           'grill', 'Parrilla', 'legacy', 1, 1,
+           '[{\"saleItemId\":\"si-1\",\"productId\":\"p-steak\",\"productName\":\"Churrasco 300g\",\"quantity\":1,\"notes\":\"Término medio\"}]',
+           'pending'
+         );",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    // 1) TCP printer SSRF policy blocks public IP and localhost.
+    let (st, _) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveStation",
+        &json!({
+            "siteId": "s",
+            "code": "grill",
+            "name": "Parrilla",
+            "isActive": true,
+            "position": 1,
+            "expectedVersion": 0,
+            "printerConfig": { "mode": "tcp", "host": "127.0.0.1", "port": 9100 },
+        }),
+        "kds-bad-tcp",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 2) Valid private LAN TCP station succeeds.
+    let (st, st_row) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveStation",
+        &json!({
+            "siteId": "s",
+            "code": "grill",
+            "name": "Parrilla",
+            "isActive": true,
+            "position": 1,
+            "expectedVersion": 0,
+            "printerConfig": { "mode": "tcp", "host": "192.168.1.50", "port": 9100, "copies": 2 },
+        }),
+        "kds-save-grill",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "saveStation: {st_row}");
+    let grill_id = st_row["result"]["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(st_row["result"]["data"]["version"], 1);
+    assert_eq!(st_row["result"]["data"]["printerConfig"]["copies"], 2);
+
+    let (st, stations) =
+        call_query(&app, &cashier, "kds.stations", &json!({ "siteId": "s" })).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(stations["result"]["data"].as_array().unwrap().len(), 1);
+
+    // 3) Save routing rule -> list routingTargets -> station deactivation blocked while in use -> remove rule.
+    let (st, rule_row) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveRoutingRule",
+        &json!({
+            "siteId": "s",
+            "targetKind": "product",
+            "targetId": "p-steak",
+            "expectedRuleId": null,
+            "expectedVersion": 0,
+            "route": "station",
+            "stationId": grill_id,
+        }),
+        "kds-save-rule",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "saveRoutingRule: {rule_row}");
+    let rule_id = rule_row["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, targets) = call_query(
+        &app,
+        &admin,
+        "kds.routingTargets",
+        &json!({ "siteId": "s", "targetKind": "product", "configuredOnly": true }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        targets["result"]["data"]["items"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(targets["result"]["data"]["items"][0]["rule"]["id"], rule_id);
+
+    let (st, in_use) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveStation",
+        &json!({
+            "siteId": "s",
+            "code": "grill",
+            "name": "Parrilla",
+            "isActive": false,
+            "position": 1,
+            "expectedVersion": 1,
+        }),
+        "kds-disable-in-use",
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(in_use["error"]["data"]["errorCode"], "KDS_STATION_IN_USE");
+
+    let (st, rem) = call_mutation(
+        &app,
+        &admin,
+        "kds.removeRoutingRule",
+        &json!({
+            "siteId": "s",
+            "targetKind": "product",
+            "targetId": "p-steak",
+            "expectedRuleId": rule_id,
+            "expectedVersion": 1,
+        }),
+        "kds-remove-rule",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "removeRoutingRule: {rem}");
+    assert_eq!(rem["result"]["data"]["removed"], true);
+
+    // 4) Board list reads legacy ticket -> resend adopts legacy v1 -> v2 -> transitionLine -> markReady -> recall.
+    let (st, board) = call_query(&app, &cashier, "kds.list", &json!({ "siteId": "s" })).await;
+    assert_eq!(st, StatusCode::OK, "kds.list: {board}");
+    assert_eq!(
+        board["result"]["data"]["items"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(board["result"]["data"]["items"][0]["integrity"], "valid");
+
+    let (st, resent) = call_mutation(
+        &app,
+        &cashier,
+        "kds.resend",
+        &json!({ "id": "kds-legacy-1", "expectedVersion": 1 }),
+        "kds-resend",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "kds.resend: {resent}");
+    assert_eq!(resent["result"]["data"]["version"], 2);
+    let line_id = resent["result"]["data"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, prep) = call_mutation(
+        &app,
+        &cashier,
+        "kds.transitionLine",
+        &json!({
+            "orderId": "kds-legacy-1",
+            "lineId": line_id,
+            "expectedVersion": 1,
+            "status": "preparing",
+        }),
+        "kds-line-prep",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "transitionLine: {prep}");
+    assert_eq!(prep["result"]["data"]["version"], 3);
+    assert_eq!(prep["result"]["data"]["items"][0]["status"], "preparing");
+
+    let (st, ready) = call_mutation(
+        &app,
+        &cashier,
+        "kds.markReady",
+        &json!({ "id": "kds-legacy-1", "expectedVersion": 3 }),
+        "kds-ready",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "markReady: {ready}");
+    assert_eq!(ready["result"]["data"]["status"], "ready");
+    assert_eq!(ready["result"]["data"]["version"], 4);
+
+    let (st, recalled) = call_mutation(
+        &app,
+        &cashier,
+        "kds.recall",
+        &json!({ "id": "kds-legacy-1", "expectedVersion": 4 }),
+        "kds-recall",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "recall: {recalled}");
+    assert_eq!(recalled["result"]["data"]["status"], "pending");
+    assert_eq!(recalled["result"]["data"]["version"], 5);
+}

@@ -1,0 +1,2115 @@
+//! Kitchen Display System (KDS) stations, routing rules, board projection,
+//! legacy ticket adoption, and order/line state transitions.
+//!
+//! Mirrors `packages/server/src/application/kds/{common,configuration,events,legacy,line-state,read,snapshot,transitionOrder}.ts`.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{Duration, SecondsFormat, Utc};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::modules::is_module_active_for_tenant;
+use crate::{DbError, nanoid_21, now_iso_utc};
+
+pub const KDS_MAX_LINES: usize = 200;
+pub const KDS_READY_TTL_MINUTES: i64 = 5;
+const KDS_MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
+const KDS_MAX_MODIFIERS_BYTES: usize = 32 * 1024;
+
+#[derive(Debug)]
+pub enum KdsError {
+    BadRequest {
+        error_code: &'static str,
+        message: &'static str,
+    },
+    Forbidden {
+        error_code: &'static str,
+        message: &'static str,
+        details: Option<Value>,
+    },
+    NotFound {
+        error_code: &'static str,
+        message: &'static str,
+    },
+    Conflict {
+        error_code: &'static str,
+        message: &'static str,
+    },
+    Db(DbError),
+}
+
+impl From<DbError> for KdsError {
+    fn from(value: DbError) -> Self {
+        Self::Db(value)
+    }
+}
+
+impl From<rusqlite::Error> for KdsError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Db(DbError::from(value))
+    }
+}
+
+fn stale_version(message: &'static str) -> KdsError {
+    KdsError::Conflict {
+        error_code: "STALE_VERSION",
+        message,
+    }
+}
+
+fn invalid_config() -> KdsError {
+    KdsError::BadRequest {
+        error_code: "KDS_CONFIGURATION_INVALID",
+        message: "Kitchen configuration is not valid in this site",
+    }
+}
+
+fn snapshot_invalid(message: &'static str) -> KdsError {
+    KdsError::Conflict {
+        error_code: "KDS_SNAPSHOT_INVALID",
+        message,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsStationPrinterConfig {
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paper_width: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub character_set: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copies: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsStationRow {
+    pub id: String,
+    pub tenant_id: String,
+    pub site_id: String,
+    pub code: String,
+    pub name: String,
+    pub is_active: bool,
+    pub position: i64,
+    pub printer_config: Option<KdsStationPrinterConfig>,
+    pub version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsRoutingRuleRow {
+    pub id: String,
+    pub tenant_id: String,
+    pub site_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub route: String,
+    pub station_id: Option<String>,
+    pub version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsRoutingRuleSummary {
+    pub id: String,
+    pub route: String,
+    pub station_id: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsRoutingTargetItem {
+    pub id: String,
+    pub name: String,
+    pub rule: Option<KdsRoutingRuleSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsRoutingTargetsPage {
+    pub items: Vec<KdsRoutingTargetItem>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum PrinterConfigUpdate {
+    Keep,
+    Clear,
+    Set(KdsStationPrinterConfig),
+}
+
+#[derive(Debug, Clone)]
+pub struct SaveKdsStationArgs {
+    pub site_id: String,
+    pub code: String,
+    pub name: String,
+    pub is_active: bool,
+    pub position: i64,
+    pub printer_config: PrinterConfigUpdate,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SaveKdsRoutingRuleArgs {
+    pub site_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub route: String,
+    pub station_id: Option<String>,
+    pub expected_rule_id: Option<String>,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoveKdsRoutingRuleArgs {
+    pub site_id: String,
+    pub target_kind: String,
+    pub target_id: String,
+    pub expected_rule_id: Option<String>,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsModifierSnapshot {
+    pub name: String,
+    pub quantity: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct KitchenItemSnapshot {
+    pub sale_item_id: String,
+    pub product_id: String,
+    pub product_name: String,
+    pub quantity: f64,
+    pub unit_label: Option<String>,
+    pub notes: Option<String>,
+    pub round_id: Option<String>,
+    pub round_label: Option<String>,
+    pub course_key: Option<String>,
+    pub diner_label: Option<String>,
+    pub modifiers: Vec<KdsModifierSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KitchenBoardLine {
+    #[serde(flatten)]
+    pub snapshot: KitchenItemSnapshot,
+    pub id: Option<String>,
+    pub version: Option<i64>,
+    pub status: String,
+    pub current_sale_id: String,
+    pub current_sale_number: Option<String>,
+    pub current_table_id: Option<String>,
+    pub current_table_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsOrderResponse {
+    pub id: String,
+    pub version: i64,
+    pub sale_id: String,
+    pub sale_number: String,
+    pub table_id: Option<String>,
+    pub table_label: Option<String>,
+    pub multiple_destinations: bool,
+    pub station: String,
+    pub station_name: Option<String>,
+    pub items: Vec<KitchenBoardLine>,
+    pub integrity: &'static str,
+    pub notes: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub ready_at: Option<String>,
+    pub ready_by_user_id: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KdsListResponse {
+    pub items: Vec<KdsOrderResponse>,
+    pub has_more: bool,
+    pub ready_ttl_minutes: i64,
+}
+
+#[derive(Debug, Clone)]
+struct KdsOrderRow {
+    id: String,
+    tenant_id: String,
+    site_id: String,
+    sale_id: String,
+    table_id: Option<String>,
+    table_label: Option<String>,
+    sale_number: String,
+    station: String,
+    station_name: Option<String>,
+    dispatch_key: String,
+    snapshot_version: i64,
+    version: i64,
+    items_json: String,
+    notes: Option<String>,
+    status: String,
+    created_at: String,
+    ready_at: Option<String>,
+    ready_by_user_id: Option<String>,
+    updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+struct KdsOrderLineRow {
+    id: String,
+    tenant_id: String,
+    order_id: String,
+    source_sale_item_id: String,
+    product_id: String,
+    product_name: String,
+    quantity: f64,
+    unit_label: Option<String>,
+    notes: Option<String>,
+    round_id: Option<String>,
+    round_label: Option<String>,
+    course_key: Option<String>,
+    diner_label: Option<String>,
+    modifiers_raw: String,
+    current_sale_id: String,
+    current_table_id: Option<String>,
+    current_table_label: Option<String>,
+    status: String,
+    version: i64,
+    ready_at: Option<String>,
+    ready_by_user_id: Option<String>,
+    updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyKitchenItem {
+    sale_item_id: String,
+    product_id: String,
+    product_name: String,
+    quantity: f64,
+    #[serde(default)]
+    notes: Option<String>,
+}
+
+fn require_kds_site(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: Option<&str>,
+) -> Result<String, KdsError> {
+    let Some(sid) = site_id else {
+        return Err(KdsError::NotFound {
+            error_code: "KDS_ORDER_NOT_FOUND",
+            message: "No active kitchen in the current scope",
+        });
+    };
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT id FROM sites WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 LIMIT 1",
+            params![sid, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match found {
+        Some(id) => Ok(id),
+        None => Err(KdsError::NotFound {
+            error_code: "KDS_ORDER_NOT_FOUND",
+            message: "No active kitchen in the current scope",
+        }),
+    }
+}
+
+fn require_kds_active_in_tx(
+    tx: &Connection,
+    tenant_id: &str,
+    message: &'static str,
+) -> Result<(), KdsError> {
+    if !is_module_active_for_tenant(tx, tenant_id, "kds")? {
+        return Err(KdsError::Forbidden {
+            error_code: "MODULE_NOT_ACTIVATED",
+            message,
+            details: Some(json!({ "moduleId": "kds" })),
+        });
+    }
+    Ok(())
+}
+
+fn parse_station_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<KdsStationRow> {
+    let raw_printer: Option<String> = r.get(7)?;
+    let printer_config = raw_printer.and_then(|s| serde_json::from_str(&s).ok());
+    Ok(KdsStationRow {
+        id: r.get(0)?,
+        tenant_id: r.get(1)?,
+        site_id: r.get(2)?,
+        code: r.get(3)?,
+        name: r.get(4)?,
+        is_active: r.get::<_, i64>(5)? != 0,
+        position: r.get(6)?,
+        printer_config,
+        version: r.get(8)?,
+        created_at: r.get(9)?,
+        updated_at: r.get(10)?,
+    })
+}
+
+fn read_station_by_code(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+    code: &str,
+) -> Result<Option<KdsStationRow>, DbError> {
+    conn.query_row(
+        "SELECT id, tenant_id, site_id, code, name, is_active, position,
+                printer_config_json, version, created_at, updated_at
+         FROM kds_stations
+         WHERE tenant_id = ?1 AND site_id = ?2 AND code = ?3
+         LIMIT 1",
+        params![tenant_id, site_id, code],
+        parse_station_row,
+    )
+    .optional()
+    .map_err(DbError::from)
+}
+
+fn read_routing_rule(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<Option<KdsRoutingRuleRow>, DbError> {
+    conn.query_row(
+        "SELECT id, tenant_id, site_id, target_kind, target_id, route,
+                station_id, version, created_at, updated_at
+         FROM kds_routing_rules
+         WHERE tenant_id = ?1 AND site_id = ?2 AND target_kind = ?3 AND target_id = ?4
+         LIMIT 1",
+        params![tenant_id, site_id, target_kind, target_id],
+        |r| {
+            Ok(KdsRoutingRuleRow {
+                id: r.get(0)?,
+                tenant_id: r.get(1)?,
+                site_id: r.get(2)?,
+                target_kind: r.get(3)?,
+                target_id: r.get(4)?,
+                route: r.get(5)?,
+                station_id: r.get(6)?,
+                version: r.get(7)?,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(DbError::from)
+}
+
+fn parse_kds_order_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<KdsOrderRow> {
+    Ok(KdsOrderRow {
+        id: r.get(0)?,
+        tenant_id: r.get(1)?,
+        site_id: r.get(2)?,
+        sale_id: r.get(3)?,
+        table_id: r.get(4)?,
+        table_label: r.get(5)?,
+        sale_number: r.get(6)?,
+        station: r.get(7)?,
+        station_name: r.get(8)?,
+        dispatch_key: r.get(9)?,
+        snapshot_version: r.get(10)?,
+        version: r.get(11)?,
+        items_json: r.get(12)?,
+        notes: r.get(13)?,
+        status: r.get(14)?,
+        created_at: r.get(15)?,
+        ready_at: r.get(16)?,
+        ready_by_user_id: r.get(17)?,
+        updated_at: r.get(18)?,
+    })
+}
+
+fn read_kds_order(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+    id: &str,
+) -> Result<Option<KdsOrderRow>, DbError> {
+    conn.query_row(
+        "SELECT id, tenant_id, site_id, sale_id, table_id, table_label, sale_number,
+                station, station_name, dispatch_key, snapshot_version, version,
+                items_json, notes, status, created_at, ready_at, ready_by_user_id, updated_at
+         FROM kds_orders
+         WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3
+         LIMIT 1",
+        params![id, tenant_id, site_id],
+        parse_kds_order_row,
+    )
+    .optional()
+    .map_err(DbError::from)
+}
+
+fn escape_like_preserve_case(search: &str) -> String {
+    let mut out = String::with_capacity(search.len() + 2);
+    out.push('%');
+    for ch in search.chars() {
+        if matches!(ch, '!' | '%' | '_') {
+            out.push('!');
+        }
+        out.push(ch);
+    }
+    out.push('%');
+    out
+}
+
+pub fn list_kds_stations(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+) -> Result<Vec<KdsStationRow>, KdsError> {
+    require_kds_site(conn, tenant_id, Some(site_id))?;
+    let mut stmt = conn.prepare(
+        "SELECT id, tenant_id, site_id, code, name, is_active, position,
+                printer_config_json, version, created_at, updated_at
+         FROM kds_stations
+         WHERE tenant_id = ?1 AND site_id = ?2
+         ORDER BY position ASC, code ASC
+         LIMIT 64",
+    )?;
+    let rows = stmt
+        .query_map(params![tenant_id, site_id], parse_station_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KdsActorScope<'a> {
+    pub tenant_id: &'a str,
+    pub site_id: Option<&'a str>,
+    pub actor_id: &'a str,
+}
+
+#[derive(Debug, Clone)]
+pub struct ListKdsRoutingTargetsArgs<'a> {
+    pub site_id: &'a str,
+    pub target_kind: &'a str,
+    pub search: &'a str,
+    pub configured_only: bool,
+    pub cursor: Option<&'a str>,
+    pub limit: i64,
+}
+
+pub fn list_kds_routing_targets(
+    conn: &Connection,
+    tenant_id: &str,
+    args: &ListKdsRoutingTargetsArgs<'_>,
+) -> Result<KdsRoutingTargetsPage, KdsError> {
+    let site_id = args.site_id;
+    let target_kind = args.target_kind;
+    let search = args.search;
+    let configured_only = args.configured_only;
+    let cursor = args.cursor;
+    let limit = args.limit;
+    require_kds_site(conn, tenant_id, Some(site_id))?;
+    let is_product = target_kind == "product";
+    let table = if is_product { "products" } else { "categories" };
+    let search_clause = if is_product {
+        " AND (?5 = 0 OR c.name LIKE ?6 ESCAPE '!' OR c.sku LIKE ?6 ESCAPE '!')"
+    } else {
+        " AND (?5 = 0 OR c.name LIKE ?6 ESCAPE '!')"
+    };
+    let sql = format!(
+        "SELECT c.id, c.name, r.id, r.route, r.station_id, r.version
+         FROM {table} c
+         LEFT JOIN kds_routing_rules r
+           ON r.tenant_id = ?1
+          AND r.site_id = ?2
+          AND r.target_kind = ?3
+          AND r.target_id = c.id
+         WHERE c.tenant_id = ?1
+           AND (?7 = 0 OR r.id IS NOT NULL)
+           {search_clause}
+           AND (?8 = 0 OR c.id > ?9)
+         ORDER BY c.id ASC
+         LIMIT ?4"
+    );
+    let pattern = escape_like_preserve_case(search);
+    let fetch_limit = limit + 1;
+    let has_search = if search.is_empty() { 0 } else { 1 };
+    let has_configured = if configured_only { 1 } else { 0 };
+    let has_cursor = if cursor.is_some() { 1 } else { 0 };
+    let cursor_str = cursor.unwrap_or("");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows: Vec<KdsRoutingTargetItem> = stmt
+        .query_map(
+            params![
+                tenant_id,
+                site_id,
+                target_kind,
+                fetch_limit,
+                has_search,
+                pattern,
+                has_configured,
+                has_cursor,
+                cursor_str
+            ],
+            |r| {
+                let rule_id: Option<String> = r.get(2)?;
+                let rule = match rule_id {
+                    Some(id) => Some(KdsRoutingRuleSummary {
+                        id,
+                        route: r.get(3)?,
+                        station_id: r.get(4)?,
+                        version: r.get(5)?,
+                    }),
+                    None => None,
+                };
+                Ok(KdsRoutingTargetItem {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    rule,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let has_more = (rows.len() as i64) > limit;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_cursor = if has_more {
+        rows.last().map(|item| item.id.clone())
+    } else {
+        None
+    };
+    Ok(KdsRoutingTargetsPage {
+        items: rows,
+        next_cursor,
+    })
+}
+
+pub fn save_kds_station_tx(
+    conn: &mut Connection,
+    anchor: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    args: &SaveKdsStationArgs,
+) -> Result<KdsStationRow, KdsError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_kds_site(&tx, tenant_id, Some(&args.site_id))?;
+    require_kds_active_in_tx(&tx, tenant_id, "Kitchen display is not active")?;
+
+    let before = read_station_by_code(&tx, tenant_id, &args.site_id, &args.code)?;
+    let current_ver = before.as_ref().map(|s| s.version).unwrap_or(0);
+    if current_ver != args.expected_version {
+        return Err(stale_version(
+            "Kitchen configuration changed; refresh before saving",
+        ));
+    }
+
+    if !args.is_active {
+        let referenced = match before.as_ref() {
+            Some(b) => tx
+                .query_row(
+                    "SELECT id FROM kds_routing_rules
+                     WHERE tenant_id = ?1 AND site_id = ?2 AND station_id = ?3
+                     LIMIT 1",
+                    params![tenant_id, args.site_id, b.id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?
+                .is_some(),
+            None => false,
+        };
+        let pending = tx
+            .query_row(
+                "SELECT id FROM kds_orders
+                 WHERE tenant_id = ?1 AND site_id = ?2 AND station = ?3 AND status = 'pending'
+                 LIMIT 1",
+                params![tenant_id, args.site_id, args.code],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some();
+        if args.code == "main" || referenced || pending {
+            return Err(KdsError::Conflict {
+                error_code: "KDS_STATION_IN_USE",
+                message: "Kitchen station has active work or routing",
+            });
+        }
+    }
+
+    if before.is_none() {
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM kds_stations WHERE tenant_id = ?1 AND site_id = ?2",
+            params![tenant_id, args.site_id],
+            |r| r.get(0),
+        )?;
+        let main_exists = tx
+            .query_row(
+                "SELECT id FROM kds_stations
+                 WHERE tenant_id = ?1 AND site_id = ?2 AND code = 'main'
+                 LIMIT 1",
+                params![tenant_id, args.site_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some();
+        let max_allowed = if args.code == "main" || main_exists {
+            64
+        } else {
+            63
+        };
+        if count >= max_allowed {
+            return Err(invalid_config());
+        }
+    }
+
+    let next_printer_config: Option<KdsStationPrinterConfig> = match &args.printer_config {
+        PrinterConfigUpdate::Keep => before.as_ref().and_then(|b| b.printer_config.clone()),
+        PrinterConfigUpdate::Clear => None,
+        PrinterConfigUpdate::Set(cfg) => {
+            if cfg.mode == "none" {
+                None
+            } else {
+                Some(KdsStationPrinterConfig {
+                    mode: cfg.mode.clone(),
+                    host: if cfg.mode == "tcp" {
+                        cfg.host.as_deref().map(|h| h.trim().to_string())
+                    } else {
+                        None
+                    },
+                    port: if cfg.mode == "tcp" {
+                        Some(cfg.port.unwrap_or(9100))
+                    } else {
+                        None
+                    },
+                    paper_width: Some(
+                        cfg.paper_width
+                            .clone()
+                            .unwrap_or_else(|| "80mm".to_string()),
+                    ),
+                    character_set: Some(
+                        cfg.character_set
+                            .clone()
+                            .unwrap_or_else(|| "cp858".to_string()),
+                    ),
+                    copies: Some(cfg.copies.unwrap_or(1)),
+                })
+            }
+        }
+    };
+    let printer_json = next_printer_config
+        .as_ref()
+        .map(|cfg| serde_json::to_string(cfg).expect("KdsStationPrinterConfig serializes"));
+
+    let now = now_iso_utc();
+    let next_version = current_ver + 1;
+    if let Some(ref b) = before {
+        let updated = tx.execute(
+            "UPDATE kds_stations
+             SET name = ?1, is_active = ?2, position = ?3, printer_config_json = ?4,
+                 version = ?5, updated_at = ?6
+             WHERE tenant_id = ?7 AND site_id = ?8 AND code = ?9 AND version = ?10",
+            params![
+                args.name,
+                if args.is_active { 1 } else { 0 },
+                args.position,
+                printer_json,
+                next_version,
+                now,
+                tenant_id,
+                args.site_id,
+                b.code,
+                args.expected_version,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(stale_version(
+                "Kitchen configuration changed; refresh before saving",
+            ));
+        }
+    } else {
+        tx.execute(
+            "INSERT INTO kds_stations (
+                id, tenant_id, site_id, code, name, is_active, position,
+                printer_config_json, version, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                args.site_id,
+                args.code,
+                args.name,
+                if args.is_active { 1 } else { 0 },
+                args.position,
+                printer_json,
+                next_version,
+                now,
+                now,
+            ],
+        )?;
+    }
+
+    let after = read_station_by_code(&tx, tenant_id, &args.site_id, &args.code)?
+        .ok_or_else(|| stale_version("Kitchen configuration changed; refresh before saving"))?;
+    let before_val = before
+        .as_ref()
+        .map(|b| serde_json::to_value(b).expect("KdsStationRow serializes"));
+    let after_val = serde_json::to_value(&after).expect("KdsStationRow serializes");
+    write_audit_log_in_tx(
+        &tx,
+        anchor,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "kds.station.saved",
+            resource_type: "kds_configuration",
+            resource_id: &after.id,
+            before: before_val.as_ref(),
+            after: Some(&after_val),
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+
+    tx.commit()?;
+    Ok(after)
+}
+
+pub fn save_kds_routing_rule_tx(
+    conn: &mut Connection,
+    anchor: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    args: &SaveKdsRoutingRuleArgs,
+) -> Result<KdsRoutingRuleRow, KdsError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_kds_site(&tx, tenant_id, Some(&args.site_id))?;
+    require_kds_active_in_tx(&tx, tenant_id, "Kitchen display is not active")?;
+
+    let target_table = if args.target_kind == "product" {
+        "products"
+    } else {
+        "categories"
+    };
+    let target_exists = tx
+        .query_row(
+            &format!("SELECT id FROM {target_table} WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"),
+            params![args.target_id, tenant_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    if !target_exists {
+        return Err(invalid_config());
+    }
+
+    if args.route == "station" {
+        let Some(ref sid) = args.station_id else {
+            return Err(invalid_config());
+        };
+        let station_ok = tx
+            .query_row(
+                "SELECT id FROM kds_stations
+                 WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3 AND is_active = 1
+                 LIMIT 1",
+                params![sid, tenant_id, args.site_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .is_some();
+        if !station_ok {
+            return Err(invalid_config());
+        }
+    }
+
+    let before = read_routing_rule(
+        &tx,
+        tenant_id,
+        &args.site_id,
+        &args.target_kind,
+        &args.target_id,
+    )?;
+    if before.as_ref().map(|r| r.id.as_str()) != args.expected_rule_id.as_deref() {
+        return Err(stale_version(
+            "Kitchen configuration changed; refresh before saving",
+        ));
+    }
+    let current_ver = before.as_ref().map(|r| r.version).unwrap_or(0);
+    if current_ver != args.expected_version {
+        return Err(stale_version(
+            "Kitchen configuration changed; refresh before saving",
+        ));
+    }
+
+    let now = now_iso_utc();
+    let next_version = current_ver + 1;
+    if before.is_some() {
+        let updated = tx.execute(
+            "UPDATE kds_routing_rules
+             SET route = ?1, station_id = ?2, version = ?3, updated_at = ?4
+             WHERE tenant_id = ?5 AND site_id = ?6 AND target_kind = ?7
+               AND target_id = ?8 AND version = ?9",
+            params![
+                args.route,
+                args.station_id,
+                next_version,
+                now,
+                tenant_id,
+                args.site_id,
+                args.target_kind,
+                args.target_id,
+                args.expected_version,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(stale_version(
+                "Kitchen configuration changed; refresh before saving",
+            ));
+        }
+    } else {
+        tx.execute(
+            "INSERT INTO kds_routing_rules (
+                id, tenant_id, site_id, target_kind, target_id, route,
+                station_id, version, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                args.site_id,
+                args.target_kind,
+                args.target_id,
+                args.route,
+                args.station_id,
+                next_version,
+                now,
+                now,
+            ],
+        )?;
+    }
+
+    let after = read_routing_rule(
+        &tx,
+        tenant_id,
+        &args.site_id,
+        &args.target_kind,
+        &args.target_id,
+    )?
+    .ok_or_else(|| stale_version("Kitchen configuration changed; refresh before saving"))?;
+
+    let before_val = before
+        .as_ref()
+        .map(|b| serde_json::to_value(b).expect("KdsRoutingRuleRow serializes"));
+    let after_val = serde_json::to_value(&after).expect("KdsRoutingRuleRow serializes");
+    write_audit_log_in_tx(
+        &tx,
+        anchor,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "kds.routing.saved",
+            resource_type: "kds_configuration",
+            resource_id: &after.id,
+            before: before_val.as_ref(),
+            after: Some(&after_val),
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+
+    tx.commit()?;
+    Ok(after)
+}
+
+pub fn remove_kds_routing_rule_tx(
+    conn: &mut Connection,
+    anchor: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    args: &RemoveKdsRoutingRuleArgs,
+) -> Result<bool, KdsError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_kds_site(&tx, tenant_id, Some(&args.site_id))?;
+    require_kds_active_in_tx(&tx, tenant_id, "Kitchen display is not active")?;
+
+    let before = read_routing_rule(
+        &tx,
+        tenant_id,
+        &args.site_id,
+        &args.target_kind,
+        &args.target_id,
+    )?;
+    if before.as_ref().map(|r| r.id.as_str()) != args.expected_rule_id.as_deref() {
+        return Err(stale_version(
+            "Kitchen configuration changed; refresh before saving",
+        ));
+    }
+    let current_ver = before.as_ref().map(|r| r.version).unwrap_or(0);
+    if current_ver != args.expected_version {
+        return Err(stale_version(
+            "Kitchen configuration changed; refresh before saving",
+        ));
+    }
+
+    let Some(existing) = before else {
+        tx.commit()?;
+        return Ok(false);
+    };
+
+    let deleted = tx.execute(
+        "DELETE FROM kds_routing_rules
+         WHERE tenant_id = ?1 AND site_id = ?2 AND target_kind = ?3
+           AND target_id = ?4 AND version = ?5",
+        params![
+            tenant_id,
+            args.site_id,
+            args.target_kind,
+            args.target_id,
+            args.expected_version,
+        ],
+    )?;
+    if deleted != 1 {
+        return Err(stale_version(
+            "Kitchen configuration changed; refresh before saving",
+        ));
+    }
+
+    let before_val = serde_json::to_value(&existing).expect("KdsRoutingRuleRow serializes");
+    write_audit_log_in_tx(
+        &tx,
+        anchor,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "kds.routing.removed",
+            resource_type: "kds_configuration",
+            resource_id: &existing.id,
+            before: Some(&before_val),
+            after: None,
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+
+    tx.commit()?;
+    Ok(true)
+}
+
+fn validate_label(s: &str) -> bool {
+    let len = s.encode_utf16().count();
+    (1..=500).contains(&len) && !s.trim().is_empty()
+}
+
+fn validate_id_str(s: &str) -> bool {
+    let len = s.encode_utf16().count();
+    (1..=128).contains(&len)
+}
+
+fn validate_qty(q: f64) -> bool {
+    q.is_finite() && q > 0.0 && q <= 1_000_000_000.0
+}
+
+fn validate_kitchen_snapshots(items: &[KitchenItemSnapshot]) -> Result<(), KdsError> {
+    if items.is_empty() || items.len() > KDS_MAX_LINES {
+        return Err(snapshot_invalid(
+            "Kitchen submission contains invalid or oversized preparation data",
+        ));
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(items.len());
+    for item in items {
+        if !validate_id_str(&item.sale_item_id)
+            || !validate_id_str(&item.product_id)
+            || !validate_label(&item.product_name)
+            || !validate_qty(item.quantity)
+            || !seen.insert(item.sale_item_id.as_str())
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if let Some(ref ul) = item.unit_label
+            && ul.encode_utf16().count() > 80
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if let Some(ref n) = item.notes
+            && n.encode_utf16().count() > 8_192
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if let Some(ref rid) = item.round_id
+            && !validate_id_str(rid)
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if let Some(ref rl) = item.round_label
+            && !validate_label(rl)
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if let Some(ref ck) = item.course_key
+            && ck.encode_utf16().count() > 80
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if let Some(ref dl) = item.diner_label
+            && !validate_label(dl)
+        {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        if item.modifiers.len() > 20 {
+            return Err(snapshot_invalid(
+                "Kitchen submission contains invalid or oversized preparation data",
+            ));
+        }
+        for m in &item.modifiers {
+            if !validate_label(&m.name) || !validate_qty(m.quantity) {
+                return Err(snapshot_invalid(
+                    "Kitchen submission contains invalid or oversized preparation data",
+                ));
+            }
+            if let Some(ref k) = m.kind
+                && !matches!(k.as_str(), "choice" | "without" | "extra")
+            {
+                return Err(snapshot_invalid(
+                    "Kitchen submission contains invalid or oversized preparation data",
+                ));
+            }
+        }
+    }
+    let serialized = serde_json::to_string(items).unwrap_or_default();
+    if serialized.len() > KDS_MAX_SNAPSHOT_BYTES {
+        return Err(snapshot_invalid(
+            "Kitchen submission contains invalid or oversized preparation data",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_legacy_kitchen_items(blob: &str) -> Result<Vec<LegacyKitchenItem>, KdsError> {
+    if blob.len() > KDS_MAX_SNAPSHOT_BYTES {
+        return Err(snapshot_invalid("Kitchen snapshot cannot be decoded"));
+    }
+    let items: Vec<LegacyKitchenItem> = serde_json::from_str(blob)
+        .map_err(|_| snapshot_invalid("Kitchen snapshot cannot be decoded"))?;
+    if items.is_empty() || items.len() > KDS_MAX_LINES {
+        return Err(snapshot_invalid(
+            "Kitchen snapshot is incomplete or duplicated",
+        ));
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(items.len());
+    for item in &items {
+        if !validate_id_str(&item.sale_item_id)
+            || !validate_id_str(&item.product_id)
+            || !validate_label(&item.product_name)
+            || !validate_qty(item.quantity)
+            || !seen.insert(item.sale_item_id.as_str())
+        {
+            return Err(snapshot_invalid(
+                "Kitchen snapshot is incomplete or duplicated",
+            ));
+        }
+        if let Some(ref n) = item.notes
+            && n.encode_utf16().count() > 8_192
+        {
+            return Err(snapshot_invalid(
+                "Kitchen snapshot is incomplete or duplicated",
+            ));
+        }
+    }
+    Ok(items)
+}
+
+fn insert_kitchen_event(
+    tx: &Transaction<'_>,
+    order: &KdsOrderRow,
+    kind: &str,
+    actor_id: Option<&str>,
+    facts: &Value,
+    notify: bool,
+) -> Result<String, DbError> {
+    let event_id = nanoid_21();
+    let now = now_iso_utc();
+    let facts_json = serde_json::to_string(facts).unwrap_or_else(|_| "{}".to_string());
+    tx.execute(
+        "INSERT INTO kds_order_events (
+            id, tenant_id, site_id, order_id, sequence, kind, actor_id, facts, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            event_id,
+            order.tenant_id,
+            order.site_id,
+            order.id,
+            order.version,
+            kind,
+            actor_id,
+            facts_json,
+            now,
+        ],
+    )?;
+    if notify {
+        let payload = json!({
+            "eventId": event_id,
+            "orderId": order.id,
+            "siteId": order.site_id,
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO kds_outbox (
+                id, tenant_id, event_id, payload, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![nanoid_21(), order.tenant_id, event_id, payload, now, now],
+        )?;
+    }
+    Ok(event_id)
+}
+
+struct OrderStatusPatch {
+    status: String,
+    ready_at: Option<String>,
+    ready_by_user_id: Option<String>,
+}
+
+fn append_kitchen_event(
+    tx: &Transaction<'_>,
+    order: &KdsOrderRow,
+    kind: &str,
+    actor_id: Option<&str>,
+    facts: &Value,
+    patch: Option<OrderStatusPatch>,
+) -> Result<KdsOrderRow, KdsError> {
+    let now = now_iso_utc();
+    let next_version = order.version + 1;
+    let mut next = order.clone();
+    next.version = next_version;
+    next.updated_at = now.clone();
+    if let Some(p) = patch {
+        next.status = p.status;
+        next.ready_at = p.ready_at;
+        next.ready_by_user_id = p.ready_by_user_id;
+    }
+
+    let updated = tx.execute(
+        "UPDATE kds_orders
+         SET status = ?1, ready_at = ?2, ready_by_user_id = ?3,
+             version = ?4, updated_at = ?5
+         WHERE id = ?6 AND tenant_id = ?7 AND site_id = ?8 AND version = ?9",
+        params![
+            next.status,
+            next.ready_at,
+            next.ready_by_user_id,
+            next.version,
+            next.updated_at,
+            order.id,
+            order.tenant_id,
+            order.site_id,
+            order.version,
+        ],
+    )?;
+    if updated != 1 {
+        return Err(stale_version("Kitchen ticket version changed"));
+    }
+    insert_kitchen_event(tx, &next, kind, actor_id, facts, true)?;
+    Ok(next)
+}
+
+fn adopt_legacy_kitchen_order(
+    tx: &Transaction<'_>,
+    order: KdsOrderRow,
+) -> Result<KdsOrderRow, KdsError> {
+    if order.snapshot_version == 2 {
+        return Ok(order);
+    }
+    if order.snapshot_version != 1 {
+        return Err(snapshot_invalid("Unknown kitchen snapshot version"));
+    }
+    let items = parse_legacy_kitchen_items(&order.items_json)?;
+
+    let placeholders = (0..items.len())
+        .map(|i| format!("?{}", i + 2))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut p_vals: Vec<rusqlite::types::Value> = Vec::with_capacity(items.len() + 1);
+    p_vals.push(rusqlite::types::Value::Text(order.tenant_id.clone()));
+    for item in &items {
+        p_vals.push(rusqlite::types::Value::Text(item.sale_item_id.clone()));
+    }
+    let overlap_line = tx
+        .query_row(
+            &format!(
+                "SELECT id FROM kds_order_lines
+                 WHERE tenant_id = ?1 AND source_sale_item_id IN ({placeholders})
+                 LIMIT 1"
+            ),
+            rusqlite::params_from_iter(p_vals.clone()),
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    let overlap_dispatch = tx
+        .query_row(
+            &format!(
+                "SELECT id FROM kds_line_dispatches
+                 WHERE tenant_id = ?1 AND source_sale_item_id IN ({placeholders})
+                 LIMIT 1"
+            ),
+            rusqlite::params_from_iter(p_vals),
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    if overlap_line || overlap_dispatch {
+        return Err(snapshot_invalid(
+            "Legacy preparation overlaps another ticket",
+        ));
+    }
+
+    let line_status = if order.status == "cancelled" {
+        "voided"
+    } else {
+        order.status.as_str()
+    };
+    for item in &items {
+        let line_id = nanoid_21();
+        tx.execute(
+            "INSERT INTO kds_order_lines (
+                id, tenant_id, order_id, source_sale_item_id, product_id, product_name,
+                quantity, notes, modifiers, current_sale_id, current_table_id,
+                current_table_label, status, ready_at, ready_by_user_id,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '[]', ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                line_id,
+                order.tenant_id,
+                order.id,
+                item.sale_item_id,
+                item.product_id,
+                item.product_name,
+                item.quantity,
+                item.notes,
+                order.sale_id,
+                order.table_id,
+                order.table_label,
+                line_status,
+                order.ready_at,
+                order.ready_by_user_id,
+                order.created_at,
+                order.updated_at,
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO kds_line_dispatches (
+                id, tenant_id, site_id, source_sale_item_id, route,
+                station_code, order_line_id, created_at
+             ) VALUES (?1, ?2, ?3, ?4, 'station', ?5, ?6, ?7)",
+            params![
+                nanoid_21(),
+                order.tenant_id,
+                order.site_id,
+                item.sale_item_id,
+                order.station,
+                line_id,
+                order.created_at,
+            ],
+        )?;
+    }
+
+    tx.execute(
+        "UPDATE kds_orders SET snapshot_version = 2
+         WHERE id = ?1 AND tenant_id = ?2 AND snapshot_version = 1",
+        params![order.id, order.tenant_id],
+    )?;
+    let mut adopted = order;
+    adopted.snapshot_version = 2;
+    let facts = json!({ "source": "legacy", "lineCount": items.len() });
+    insert_kitchen_event(tx, &adopted, "adopted", None, &facts, false)?;
+    Ok(adopted)
+}
+
+fn project_kitchen_orders(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+    orders: &[KdsOrderRow],
+) -> Result<Vec<KdsOrderResponse>, DbError> {
+    let owned: Vec<&KdsOrderRow> = orders
+        .iter()
+        .filter(|o| o.tenant_id == tenant_id && o.site_id == site_id)
+        .collect();
+    if owned.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Count at most KDS_MAX_LINES + 1 entries per ticket so an oversized ticket cannot
+    // exhaust the read budget for healthy tickets on the same board.
+    let mut bounded_ids: Vec<String> = Vec::new();
+    {
+        let placeholders = (0..owned.len())
+            .map(|i| format!("?{}", i + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let max_plus_one = (KDS_MAX_LINES + 1) as i64;
+        let sql = format!(
+            "SELECT kds_orders.id, (
+                SELECT COUNT(*) FROM (
+                    SELECT 1 FROM kds_order_lines
+                    WHERE tenant_id = ?1 AND order_id = kds_orders.id
+                    LIMIT {max_plus_one}
+                )
+             )
+             FROM kds_orders
+             WHERE tenant_id = ?1 AND site_id = ?2 AND id IN ({placeholders})"
+        );
+        let mut p_vals: Vec<rusqlite::types::Value> = Vec::with_capacity(owned.len() + 2);
+        p_vals.push(rusqlite::types::Value::Text(tenant_id.to_string()));
+        p_vals.push(rusqlite::types::Value::Text(site_id.to_string()));
+        for o in &owned {
+            p_vals.push(rusqlite::types::Value::Text(o.id.clone()));
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(p_vals), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        for row in rows {
+            let (id, sz) = row?;
+            if (sz as usize) <= KDS_MAX_LINES {
+                bounded_ids.push(id);
+            }
+        }
+    }
+
+    struct ProjectedLineRow {
+        line: KdsOrderLineRow,
+        current_sale_number: Option<String>,
+        live_table_name: Option<String>,
+    }
+    let mut by_order: HashMap<String, Vec<ProjectedLineRow>> = HashMap::new();
+    if !bounded_ids.is_empty() {
+        let placeholders = (0..bounded_ids.len())
+            .map(|i| format!("?{}", i + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let row_limit = (bounded_ids.len() * KDS_MAX_LINES + 1) as i64;
+        let sql = format!(
+            "SELECT l.id, l.tenant_id, l.order_id, l.source_sale_item_id, l.product_id,
+                    l.product_name, l.quantity, l.unit_label, l.notes, l.round_id,
+                    l.round_label, l.course_key, l.diner_label, l.modifiers,
+                    l.current_sale_id, l.current_table_id, l.current_table_label,
+                    l.status, l.version, l.ready_at, l.ready_by_user_id, l.updated_at,
+                    s.sale_number, t.name
+             FROM kds_order_lines l
+             LEFT JOIN sales s
+               ON s.id = l.current_sale_id AND s.tenant_id = ?1
+             LEFT JOIN restaurant_tables t
+               ON t.id = l.current_table_id AND t.tenant_id = ?1 AND t.site_id = ?2
+             WHERE l.tenant_id = ?1 AND l.order_id IN ({placeholders})
+             ORDER BY l.created_at ASC, l.id ASC
+             LIMIT {row_limit}"
+        );
+        let mut p_vals: Vec<rusqlite::types::Value> = Vec::with_capacity(bounded_ids.len() + 2);
+        p_vals.push(rusqlite::types::Value::Text(tenant_id.to_string()));
+        p_vals.push(rusqlite::types::Value::Text(site_id.to_string()));
+        for id in &bounded_ids {
+            p_vals.push(rusqlite::types::Value::Text(id.clone()));
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(p_vals), |r| {
+            Ok(ProjectedLineRow {
+                line: KdsOrderLineRow {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    order_id: r.get(2)?,
+                    source_sale_item_id: r.get(3)?,
+                    product_id: r.get(4)?,
+                    product_name: r.get(5)?,
+                    quantity: r.get(6)?,
+                    unit_label: r.get(7)?,
+                    notes: r.get(8)?,
+                    round_id: r.get(9)?,
+                    round_label: r.get(10)?,
+                    course_key: r.get(11)?,
+                    diner_label: r.get(12)?,
+                    modifiers_raw: r.get(13)?,
+                    current_sale_id: r.get(14)?,
+                    current_table_id: r.get(15)?,
+                    current_table_label: r.get(16)?,
+                    status: r.get(17)?,
+                    version: r.get(18)?,
+                    ready_at: r.get(19)?,
+                    ready_by_user_id: r.get(20)?,
+                    updated_at: r.get(21)?,
+                },
+                current_sale_number: r.get(22)?,
+                live_table_name: r.get(23)?,
+            })
+        })?;
+        for row in rows {
+            let item = row?;
+            by_order
+                .entry(item.line.order_id.clone())
+                .or_default()
+                .push(item);
+        }
+    }
+
+    let mut out = Vec::with_capacity(owned.len());
+    for order in owned {
+        let mut response = KdsOrderResponse {
+            id: order.id.clone(),
+            version: order.version,
+            sale_id: order.sale_id.clone(),
+            sale_number: order.sale_number.clone(),
+            table_id: order.table_id.clone(),
+            table_label: order.table_label.clone(),
+            multiple_destinations: false,
+            station: order.station.clone(),
+            station_name: order.station_name.clone(),
+            items: Vec::new(),
+            integrity: "valid",
+            notes: order.notes.clone(),
+            status: order.status.clone(),
+            created_at: order.created_at.clone(),
+            ready_at: order.ready_at.clone(),
+            ready_by_user_id: order.ready_by_user_id.clone(),
+            updated_at: order.updated_at.clone(),
+        };
+
+        let projected: Result<Vec<KitchenBoardLine>, ()> = (|| {
+            if order.snapshot_version == 1 {
+                let legacy = parse_legacy_kitchen_items(&order.items_json).map_err(|_| ())?;
+                let line_status = if order.status == "cancelled" {
+                    "voided".to_string()
+                } else {
+                    order.status.clone()
+                };
+                return Ok(legacy
+                    .into_iter()
+                    .map(|item| KitchenBoardLine {
+                        snapshot: KitchenItemSnapshot {
+                            sale_item_id: item.sale_item_id,
+                            product_id: item.product_id,
+                            product_name: item.product_name,
+                            quantity: item.quantity,
+                            unit_label: None,
+                            notes: item.notes,
+                            round_id: None,
+                            round_label: None,
+                            course_key: None,
+                            diner_label: None,
+                            modifiers: Vec::new(),
+                        },
+                        id: None,
+                        version: None,
+                        status: line_status.clone(),
+                        current_sale_id: order.sale_id.clone(),
+                        current_sale_number: Some(order.sale_number.clone()),
+                        current_table_id: order.table_id.clone(),
+                        current_table_label: order.table_label.clone(),
+                    })
+                    .collect());
+            }
+
+            if order.snapshot_version != 2 || order.items_json.len() > KDS_MAX_SNAPSHOT_BYTES {
+                return Err(());
+            }
+            let snapshots: Vec<KitchenItemSnapshot> = if order.dispatch_key == "legacy" {
+                let legacy = parse_legacy_kitchen_items(&order.items_json).map_err(|_| ())?;
+                let mapped: Vec<KitchenItemSnapshot> = legacy
+                    .into_iter()
+                    .map(|item| KitchenItemSnapshot {
+                        sale_item_id: item.sale_item_id,
+                        product_id: item.product_id,
+                        product_name: item.product_name,
+                        quantity: item.quantity,
+                        unit_label: None,
+                        notes: item.notes,
+                        round_id: None,
+                        round_label: None,
+                        course_key: None,
+                        diner_label: None,
+                        modifiers: Vec::new(),
+                    })
+                    .collect();
+                validate_kitchen_snapshots(&mapped).map_err(|_| ())?;
+                mapped
+            } else {
+                let parsed: Vec<KitchenItemSnapshot> =
+                    serde_json::from_str(&order.items_json).map_err(|_| ())?;
+                validate_kitchen_snapshots(&parsed).map_err(|_| ())?;
+                parsed
+            };
+
+            let current = by_order.get(&order.id).map(Vec::as_slice).unwrap_or(&[]);
+            if current.len() != snapshots.len() {
+                return Err(());
+            }
+            let by_source: HashMap<&str, &ProjectedLineRow> = current
+                .iter()
+                .map(|r| (r.line.source_sale_item_id.as_str(), r))
+                .collect();
+
+            let mut board_lines = Vec::with_capacity(snapshots.len());
+            for snap in snapshots {
+                let proj_row = *by_source.get(snap.sale_item_id.as_str()).ok_or(())?;
+                let line = &proj_row.line;
+                if line.version < 1
+                    || !matches!(
+                        line.status.as_str(),
+                        "pending" | "preparing" | "ready" | "voided"
+                    )
+                    || proj_row.current_sale_number.is_none()
+                    || (line.current_table_id.is_some() && proj_row.live_table_name.is_none())
+                    || line.modifiers_raw.len() > KDS_MAX_MODIFIERS_BYTES
+                {
+                    return Err(());
+                }
+                let parsed_mods: Vec<KdsModifierSnapshot> =
+                    serde_json::from_str(&line.modifiers_raw).map_err(|_| ())?;
+                let reconstructed = KitchenItemSnapshot {
+                    sale_item_id: line.source_sale_item_id.clone(),
+                    product_id: line.product_id.clone(),
+                    product_name: line.product_name.clone(),
+                    quantity: line.quantity,
+                    unit_label: line.unit_label.clone(),
+                    notes: line.notes.clone(),
+                    round_id: line.round_id.clone(),
+                    round_label: line.round_label.clone(),
+                    course_key: line.course_key.clone(),
+                    diner_label: line.diner_label.clone(),
+                    modifiers: parsed_mods,
+                };
+                validate_kitchen_snapshots(std::slice::from_ref(&reconstructed)).map_err(|_| ())?;
+                if reconstructed != snap {
+                    return Err(());
+                }
+                board_lines.push(KitchenBoardLine {
+                    snapshot: snap,
+                    id: Some(line.id.clone()),
+                    version: Some(line.version),
+                    status: line.status.clone(),
+                    current_sale_id: line.current_sale_id.clone(),
+                    current_sale_number: proj_row.current_sale_number.clone(),
+                    current_table_id: line.current_table_id.clone(),
+                    current_table_label: proj_row
+                        .live_table_name
+                        .clone()
+                        .or_else(|| line.current_table_label.clone()),
+                });
+            }
+            Ok(board_lines)
+        })();
+
+        match projected {
+            Ok(items) => {
+                let live: Vec<&KitchenBoardLine> =
+                    items.iter().filter(|l| l.status != "voided").collect();
+                let dests: HashSet<Option<&str>> =
+                    live.iter().map(|l| l.current_table_id.as_deref()).collect();
+                response.multiple_destinations = dests.len() > 1;
+                if !live.is_empty() {
+                    if dests.len() == 1 {
+                        response.table_id = live[0].current_table_id.clone();
+                        response.table_label = live[0].current_table_label.clone();
+                    } else {
+                        response.table_id = None;
+                        response.table_label = None;
+                    }
+                }
+                response.items = items;
+            }
+            Err(()) => {
+                response.integrity = "invalid";
+                response.items.clear();
+            }
+        }
+        out.push(response);
+    }
+
+    Ok(out)
+}
+
+pub fn list_kds_orders(
+    conn: &mut Connection,
+    tenant_id: &str,
+    site_id: &str,
+    station: Option<&str>,
+    limit: i64,
+) -> Result<KdsListResponse, DbError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let cutoff = (Utc::now() - Duration::minutes(KDS_READY_TTL_MINUTES))
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let fetch_limit = limit + 1;
+    let has_station = station.is_some();
+    let station_val = station.unwrap_or("");
+
+    let mut stmt = tx.prepare(
+        "SELECT id, tenant_id, site_id, sale_id, table_id, table_label, sale_number,
+                station, station_name, dispatch_key, snapshot_version, version,
+                items_json, notes, status, created_at, ready_at, ready_by_user_id, updated_at
+         FROM kds_orders
+         WHERE tenant_id = ?1
+           AND site_id = ?2
+           AND (?3 = 0 OR station = ?4)
+           AND (
+             status = 'pending'
+             OR (status = 'ready' AND ready_at >= ?5)
+             OR (status = 'cancelled' AND updated_at >= ?5)
+           )
+         ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END ASC,
+                  created_at ASC,
+                  id ASC
+         LIMIT ?6",
+    )?;
+    let mut rows: Vec<KdsOrderRow> = stmt
+        .query_map(
+            params![
+                tenant_id,
+                site_id,
+                if has_station { 1 } else { 0 },
+                station_val,
+                cutoff,
+                fetch_limit,
+            ],
+            parse_kds_order_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let has_more = (rows.len() as i64) > limit;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let items = project_kitchen_orders(&tx, tenant_id, site_id, &rows)?;
+    tx.commit()?;
+    Ok(KdsListResponse {
+        items,
+        has_more,
+        ready_ttl_minutes: KDS_READY_TTL_MINUTES,
+    })
+}
+
+fn load_kitchen_order_lines(
+    tx: &Connection,
+    order: &KdsOrderRow,
+) -> Result<Vec<KdsOrderLineRow>, KdsError> {
+    let max_plus_one = (KDS_MAX_LINES + 1) as i64;
+    let mut stmt = tx.prepare(
+        "SELECT id, tenant_id, order_id, source_sale_item_id, product_id, product_name,
+                quantity, unit_label, notes, round_id, round_label, course_key, diner_label,
+                modifiers, current_sale_id, current_table_id, current_table_label,
+                status, version, ready_at, ready_by_user_id, updated_at
+         FROM kds_order_lines
+         WHERE tenant_id = ?1 AND order_id = ?2
+         LIMIT ?3",
+    )?;
+    let lines: Vec<KdsOrderLineRow> = stmt
+        .query_map(params![order.tenant_id, order.id, max_plus_one], |r| {
+            Ok(KdsOrderLineRow {
+                id: r.get(0)?,
+                tenant_id: r.get(1)?,
+                order_id: r.get(2)?,
+                source_sale_item_id: r.get(3)?,
+                product_id: r.get(4)?,
+                product_name: r.get(5)?,
+                quantity: r.get(6)?,
+                unit_label: r.get(7)?,
+                notes: r.get(8)?,
+                round_id: r.get(9)?,
+                round_label: r.get(10)?,
+                course_key: r.get(11)?,
+                diner_label: r.get(12)?,
+                modifiers_raw: r.get(13)?,
+                current_sale_id: r.get(14)?,
+                current_table_id: r.get(15)?,
+                current_table_label: r.get(16)?,
+                status: r.get(17)?,
+                version: r.get(18)?,
+                ready_at: r.get(19)?,
+                ready_by_user_id: r.get(20)?,
+                updated_at: r.get(21)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    if lines.is_empty() || lines.len() > KDS_MAX_LINES {
+        return Err(snapshot_invalid(
+            "Kitchen line projection is incomplete or exceeds its bound",
+        ));
+    }
+    Ok(lines)
+}
+
+fn update_line_status(
+    tx: &Transaction<'_>,
+    actor_id: &str,
+    line: &KdsOrderLineRow,
+    target: &str,
+) -> Result<KdsOrderLineRow, KdsError> {
+    if line.status == "voided"
+        || (target == "pending" && line.status != "ready")
+        || (target == "preparing" && line.status != "pending")
+    {
+        return Err(KdsError::BadRequest {
+            error_code: "KDS_LINE_STATE_INVALID",
+            message: "Kitchen line cannot enter the requested state",
+        });
+    }
+    let now = now_iso_utc();
+    let ready_at = if target == "ready" {
+        Some(now.clone())
+    } else {
+        None
+    };
+    let ready_by = if target == "ready" {
+        Some(actor_id.to_string())
+    } else {
+        None
+    };
+    let next_ver = line.version + 1;
+    let updated = tx.execute(
+        "UPDATE kds_order_lines
+         SET status = ?1, ready_at = ?2, ready_by_user_id = ?3,
+             version = ?4, updated_at = ?5
+         WHERE id = ?6 AND tenant_id = ?7 AND order_id = ?8 AND version = ?9",
+        params![
+            target,
+            ready_at,
+            ready_by,
+            next_ver,
+            now,
+            line.id,
+            line.tenant_id,
+            line.order_id,
+            line.version,
+        ],
+    )?;
+    if updated != 1 {
+        return Err(stale_version(
+            "Kitchen line changed before the action committed",
+        ));
+    }
+    let mut next = line.clone();
+    next.status = target.to_string();
+    next.ready_at = ready_at;
+    next.ready_by_user_id = ready_by;
+    next.version = next_ver;
+    next.updated_at = now;
+    Ok(next)
+}
+
+fn compute_kitchen_order_state(lines: &[KdsOrderLineRow], actor_id: &str) -> OrderStatusPatch {
+    let live: Vec<&KdsOrderLineRow> = lines.iter().filter(|l| l.status != "voided").collect();
+    if live.is_empty() {
+        return OrderStatusPatch {
+            status: "cancelled".to_string(),
+            ready_at: None,
+            ready_by_user_id: None,
+        };
+    }
+    if live.iter().all(|l| l.status == "ready") {
+        let latest = live
+            .iter()
+            .max_by(|a, b| {
+                a.ready_at
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.ready_at.as_deref().unwrap_or(""))
+            })
+            .copied()
+            .unwrap();
+        return OrderStatusPatch {
+            status: "ready".to_string(),
+            ready_at: Some(latest.ready_at.clone().unwrap_or_else(now_iso_utc)),
+            ready_by_user_id: Some(
+                latest
+                    .ready_by_user_id
+                    .clone()
+                    .unwrap_or_else(|| actor_id.to_string()),
+            ),
+        };
+    }
+    OrderStatusPatch {
+        status: "pending".to_string(),
+        ready_at: None,
+        ready_by_user_id: None,
+    }
+}
+
+fn audit_kds_transition(
+    tx: &Transaction<'_>,
+    anchor: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    before: &KdsOrderRow,
+    after: &KdsOrderRow,
+    action_suffix: &str,
+) -> Result<(), DbError> {
+    let action = format!("kds.order.{action_suffix}");
+    let before_val = json!({
+        "status": before.status,
+        "version": before.version,
+        "readyAt": before.ready_at,
+        "readyByUserId": before.ready_by_user_id,
+    });
+    let after_val = json!({
+        "status": after.status,
+        "version": after.version,
+        "readyAt": after.ready_at,
+        "readyByUserId": after.ready_by_user_id,
+    });
+    let meta_val = json!({ "siteId": before.site_id, "station": before.station });
+    write_audit_log_in_tx(
+        tx,
+        anchor,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: &action,
+            resource_type: "kds_order",
+            resource_id: &before.id,
+            before: Some(&before_val),
+            after: Some(&after_val),
+            metadata: Some(&meta_val),
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+    Ok(())
+}
+
+fn prepare_order_for_write(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: Option<&str>,
+    order_id: &str,
+) -> Result<(String, KdsOrderRow), KdsError> {
+    require_kds_active_in_tx(
+        tx,
+        tenant_id,
+        "Kitchen display is not active for this tenant",
+    )?;
+    let resolved_site = require_kds_site(tx, tenant_id, site_id)?;
+    let raw_order =
+        read_kds_order(tx, tenant_id, &resolved_site, order_id)?.ok_or(KdsError::NotFound {
+            error_code: "KDS_ORDER_NOT_FOUND",
+            message: "KDS order not found",
+        })?;
+    let order = adopt_legacy_kitchen_order(tx, raw_order)?;
+    let projected =
+        project_kitchen_orders(tx, tenant_id, &resolved_site, std::slice::from_ref(&order))?;
+    if projected.first().map(|p| p.integrity) != Some("valid") {
+        return Err(snapshot_invalid("Kitchen preparation cannot be verified"));
+    }
+    Ok((resolved_site, order))
+}
+
+pub fn transition_kds_order_tx(
+    conn: &mut Connection,
+    anchor: Option<&AuditAnchorKey>,
+    scope: &KdsActorScope<'_>,
+    order_id: &str,
+    target: &str,
+    expected_version: i64,
+) -> Result<KdsOrderResponse, KdsError> {
+    let tenant_id = scope.tenant_id;
+    let site_id = scope.site_id;
+    let actor_id = scope.actor_id;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (resolved_site, order) = prepare_order_for_write(&tx, tenant_id, site_id, order_id)?;
+
+    if order.version != expected_version {
+        return Err(stale_version(
+            "Kitchen work changed; refresh before applying the action",
+        ));
+    }
+    if order.status == "cancelled" {
+        return Err(KdsError::BadRequest {
+            error_code: "KDS_LINE_STATE_INVALID",
+            message: "Cancelled kitchen tickets cannot be prepared",
+        });
+    }
+    let final_order = if target == "ready" && order.status == "ready" {
+        order
+    } else {
+        if target == "pending" && order.status != "ready" {
+            return Err(KdsError::BadRequest {
+                error_code: "KDS_ORDER_NOT_READY",
+                message: "Only ready cards can be recalled",
+            });
+        }
+        let lines = load_kitchen_order_lines(&tx, &order)?;
+        let mut next_lines = Vec::with_capacity(lines.len());
+        for line in &lines {
+            if line.status == "voided" || line.status == target {
+                next_lines.push(line.clone());
+            } else {
+                next_lines.push(update_line_status(&tx, actor_id, line, target)?);
+            }
+        }
+        let line_ids: Vec<&str> = next_lines
+            .iter()
+            .filter(|l| l.status != "voided")
+            .map(|l| l.id.as_str())
+            .collect();
+        let kind = if target == "ready" {
+            "ready"
+        } else {
+            "recalled"
+        };
+        let state_patch = compute_kitchen_order_state(&next_lines, actor_id);
+        let facts = json!({ "lineIds": line_ids, "fromVersion": expected_version });
+        let after =
+            append_kitchen_event(&tx, &order, kind, Some(actor_id), &facts, Some(state_patch))?;
+        audit_kds_transition(&tx, anchor, tenant_id, actor_id, &order, &after, kind)?;
+        after
+    };
+
+    let projected = project_kitchen_orders(
+        &tx,
+        tenant_id,
+        &resolved_site,
+        std::slice::from_ref(&final_order),
+    )?;
+    tx.commit()?;
+    Ok(projected.into_iter().next().expect("order projects"))
+}
+
+#[derive(Debug, Clone)]
+pub struct TransitionKdsLineArgs<'a> {
+    pub order_id: &'a str,
+    pub line_id: &'a str,
+    pub expected_version: i64,
+    pub status: &'a str,
+}
+
+pub fn transition_kds_line_tx(
+    conn: &mut Connection,
+    anchor: Option<&AuditAnchorKey>,
+    scope: &KdsActorScope<'_>,
+    args: &TransitionKdsLineArgs<'_>,
+) -> Result<KdsOrderResponse, KdsError> {
+    let tenant_id = scope.tenant_id;
+    let site_id = scope.site_id;
+    let actor_id = scope.actor_id;
+    let order_id = args.order_id;
+    let line_id = args.line_id;
+    let expected_version = args.expected_version;
+    let status = args.status;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (resolved_site, order) = prepare_order_for_write(&tx, tenant_id, site_id, order_id)?;
+
+    let lines = load_kitchen_order_lines(&tx, &order)?;
+    let Some(target_line) = lines.iter().find(|l| l.id == line_id) else {
+        return Err(KdsError::NotFound {
+            error_code: "KDS_LINE_NOT_FOUND",
+            message: "Kitchen line not found",
+        });
+    };
+    if target_line.version != expected_version {
+        return Err(stale_version(
+            "Kitchen work changed; refresh before applying the action",
+        ));
+    }
+
+    let final_order = if target_line.status == status {
+        order
+    } else {
+        let updated_line = update_line_status(&tx, actor_id, target_line, status)?;
+        let next_lines: Vec<KdsOrderLineRow> = lines
+            .iter()
+            .map(|l| {
+                if l.id == target_line.id {
+                    updated_line.clone()
+                } else {
+                    l.clone()
+                }
+            })
+            .collect();
+        let kind = if status == "pending" {
+            "recalled"
+        } else {
+            status
+        };
+        let state_patch = compute_kitchen_order_state(&next_lines, actor_id);
+        let facts = json!({ "lineIds": [target_line.id], "fromVersion": target_line.version });
+        let after =
+            append_kitchen_event(&tx, &order, kind, Some(actor_id), &facts, Some(state_patch))?;
+        audit_kds_transition(&tx, anchor, tenant_id, actor_id, &order, &after, kind)?;
+        after
+    };
+
+    let projected = project_kitchen_orders(
+        &tx,
+        tenant_id,
+        &resolved_site,
+        std::slice::from_ref(&final_order),
+    )?;
+    tx.commit()?;
+    Ok(projected.into_iter().next().expect("order projects"))
+}
+
+pub fn resend_kds_order_tx(
+    conn: &mut Connection,
+    anchor: Option<&AuditAnchorKey>,
+    scope: &KdsActorScope<'_>,
+    order_id: &str,
+    expected_version: i64,
+) -> Result<KdsOrderResponse, KdsError> {
+    let tenant_id = scope.tenant_id;
+    let site_id = scope.site_id;
+    let actor_id = scope.actor_id;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (resolved_site, order) = prepare_order_for_write(&tx, tenant_id, site_id, order_id)?;
+
+    if order.version != expected_version {
+        return Err(stale_version(
+            "Kitchen work changed; refresh before applying the action",
+        ));
+    }
+    let facts = json!({ "fromVersion": expected_version });
+    let after = append_kitchen_event(&tx, &order, "resent", Some(actor_id), &facts, None)?;
+    audit_kds_transition(&tx, anchor, tenant_id, actor_id, &order, &after, "resent")?;
+
+    let projected = project_kitchen_orders(&tx, tenant_id, &resolved_site, &[after])?;
+    tx.commit()?;
+    Ok(projected.into_iter().next().expect("order projects"))
+}

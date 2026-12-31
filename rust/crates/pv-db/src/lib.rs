@@ -39,6 +39,7 @@ pub mod inventory;
 pub mod inventory_lots;
 pub mod inventory_transformations;
 pub mod inventory_write;
+pub mod kds;
 pub mod labor_policy;
 pub mod locale;
 pub mod logos;

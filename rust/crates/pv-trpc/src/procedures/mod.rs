@@ -25,6 +25,7 @@ pub mod health;
 pub mod inventory;
 pub mod inventory_lots;
 pub mod inventory_transformations;
+pub mod kds;
 pub mod locale;
 pub mod logos;
 pub mod loss_prevention;
