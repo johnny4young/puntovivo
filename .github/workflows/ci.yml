@@ -300,7 +300,7 @@ jobs:
   # Rust Workspace
   # ----------------------------------------------------------------------------
   # pv-desktop is left out: it links the system WebView libraries, which this
-  # runner does not have, and it is a spike no build ships.
+  # runner does not have. The next job runs it on macOS and Windows.
   # ============================================================================
   rust:
     name: Rust Workspace
@@ -329,6 +329,42 @@ jobs:
         run: cargo test --locked -p pv-db -p pv-keystore -p pv-trpc
       - name: Test the desktop setup script
         run: node --test crates/pv-desktop/tests/setup_bridge.test.mjs
+
+  # ============================================================================
+  # Rust Desktop — the shell and its key store on the systems they call
+  # ----------------------------------------------------------------------------
+  # The tests keep secrets in memory, so no runner opens a keychain or a prompt.
+  # ============================================================================
+  rust-desktop:
+    name: Rust Desktop (${{ matrix.os == 'windows-latest' && 'Windows' || 'macOS' }})
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.rust == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # Not calibrated yet: a run without cache compiles SQLCipher and OpenSSL.
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Cache Cargo build
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-desktop-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Build
+        run: cargo build --locked -p pv-keystore -p pv-desktop
+      - name: Lint
+        run: cargo clippy --locked -p pv-keystore -p pv-desktop --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked -p pv-keystore -p pv-desktop
 
   # ============================================================================
   # Release Automation Tests
