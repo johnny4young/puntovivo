@@ -21,6 +21,7 @@ base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["case-insensitive"] }
+fs4 = "1"
 futures-executor = "0.3"
 futures-util = "0.3"
 hex = "0.4"

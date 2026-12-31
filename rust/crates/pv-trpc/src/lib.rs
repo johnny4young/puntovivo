@@ -23,8 +23,10 @@ use axum::middleware::{self, Next};
 use axum::routing::{any, get, post};
 use base64::Engine as _;
 use pv_db::audit::AuditAnchorKey;
+use pv_db::audit_anchor::AuditAnchorStore;
 use pv_db::installation::InstallationSetupController;
-use pv_db::{DatabaseConfig, DbError, DbPool, schema};
+use pv_db::schema::{self, StartOptions};
+use pv_db::{DatabaseConfig, DbError, DbPool};
 use rand::RngCore;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
@@ -57,6 +59,10 @@ pub struct ServerConfig {
     pub disabled_procedures: HashSet<String>,
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
+    /// Folder where a desktop installation keeps the state of the audit chain.
+    pub audit_state_dir: Option<PathBuf>,
+    /// Refuses to start while another program has the database open.
+    pub exclusive_database: bool,
     pub static_web_dir: Option<PathBuf>,
     pub global_rate_limit_max: u32,
 }
@@ -218,6 +224,20 @@ impl ServerConfig {
             return Err(DbError::MissingEncryptionKey);
         }
         Ok(())
+    }
+
+    fn open_audit_anchor(
+        &self,
+        database: &DatabaseConfig,
+    ) -> Result<Option<AuditAnchorKey>, DbError> {
+        let Some(source) = self.audit_anchor_key.as_deref() else {
+            return Ok(None);
+        };
+        let key = AuditAnchorKey::from_source(source);
+        Ok(Some(match &self.audit_state_dir {
+            Some(dir) => key.with_store(AuditAnchorStore::new(dir, source, database)?),
+            None => key,
+        }))
     }
 
     /// The built web app, when this process serves it instead of forwarding to Fastify.
@@ -389,6 +409,8 @@ impl ServerConfig {
             disabled_procedures,
             internal_publish_token,
             audit_anchor_key,
+            audit_state_dir: None,
+            exclusive_database: false,
             static_web_dir,
             global_rate_limit_max,
         }
@@ -416,17 +438,27 @@ impl AppState {
             .with_pool_size(config.db_pool_size)
             .with_cache_size_kb(config.db_cache_size_kb)
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
-        let db = DbPool::open(&db_cfg)?;
+        let audit_anchor = config.open_audit_anchor(&db_cfg)?;
         // Behind an upstream, Fastify migrates the shared file.
         if config.owns_database() {
-            db.with_conn(|conn| {
-                if config.owns_first_run() {
-                    schema::create_if_empty(conn)?;
-                }
-                schema::assert_current(conn)?;
-                schema::seed_catalogs(conn)
-            })?;
+            let report = schema::prepare(
+                &db_cfg,
+                StartOptions {
+                    app_version: &config.app_version,
+                    can_create: config.owns_first_run(),
+                    accepts_untracked: config.is_development,
+                    exclusive: config.exclusive_database,
+                    anchor_key: audit_anchor.as_ref(),
+                },
+            )?;
+            if let Some(backup) = &report.backup {
+                tracing::info!(migrations = report.migrated, backup = %backup.display(), "database upgraded");
+            }
+            if let Some(err) = &report.unfinished {
+                tracing::error!(error = %err, "pending migration work failed; the next start retries it");
+            }
         }
+        let db = DbPool::open(&db_cfg)?;
         let installation_setup = Arc::new(if config.authority_mode == "hub_client" {
             InstallationSetupController::closed()
         } else {
@@ -437,10 +469,6 @@ impl AppState {
             .upstream_fastify_url
             .as_ref()
             .map(|url| FastifyProxy::new(url.clone(), config.authority_mode.clone()));
-        let audit_anchor = config
-            .audit_anchor_key
-            .as_deref()
-            .map(AuditAnchorKey::from_source);
         Ok(Self {
             db,
             config,
@@ -904,6 +932,8 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
             audit_anchor_key: Some("0123456789abcdef".repeat(4)),
+            audit_state_dir: None,
+            exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };
@@ -1611,6 +1641,8 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: None,
             audit_anchor_key: None,
+            audit_state_dir: None,
+            exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };

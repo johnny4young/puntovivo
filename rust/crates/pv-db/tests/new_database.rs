@@ -5,8 +5,7 @@ mod common;
 use std::fs;
 
 use common::{migrated_db, repo_path};
-use pv_db::DbError;
-use pv_db::schema::{assert_current, create_if_empty, seed_catalogs};
+use pv_db::schema::{create_if_empty, seed_catalogs};
 use rusqlite::Connection;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -77,7 +76,6 @@ fn an_empty_history_table_does_not_make_a_database_existing() {
     conn.execute_batch(history).unwrap();
     assert!(create_if_empty(&mut conn).unwrap());
     assert_eq!(objects(&conn), objects(&migrated_db()));
-    assert_current(&conn).unwrap();
 
     // A recorded migration says there was data here once.
     let mut conn = Connection::open_in_memory().unwrap();
@@ -85,47 +83,6 @@ fn an_empty_history_table_does_not_make_a_database_existing() {
     conn.execute_batch("INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('h', 1)")
         .unwrap();
     assert!(!create_if_empty(&mut conn).unwrap());
-}
-
-#[test]
-fn a_history_behind_or_ahead_of_the_binary_is_refused() {
-    let mut conn = Connection::open_in_memory().unwrap();
-    create_if_empty(&mut conn).unwrap();
-    assert_current(&conn).unwrap();
-
-    // Fastify corrects a timestamp by hash before it compares, so this one is current.
-    conn.execute_batch("UPDATE __drizzle_migrations SET created_at = 1")
-        .unwrap();
-    assert_current(&conn).unwrap();
-
-    conn.execute_batch(
-        "SAVEPOINT s;
-         INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('future', 9e15)",
-    )
-    .unwrap();
-    assert!(matches!(
-        assert_current(&conn),
-        Err(DbError::SchemaNewer { applied, bundled }) if applied == bundled + 1
-    ));
-    conn.execute_batch("ROLLBACK TO s").unwrap();
-
-    conn.execute_batch(
-        "DELETE FROM __drizzle_migrations
-         WHERE rowid > (SELECT max(rowid) - 2 FROM __drizzle_migrations)",
-    )
-    .unwrap();
-    assert!(matches!(
-        assert_current(&conn),
-        Err(DbError::SchemaOutdated { pending: 2, .. })
-    ));
-
-    // Fastify adopts a database without history.
-    conn.execute_batch("DELETE FROM __drizzle_migrations")
-        .unwrap();
-    assert_current(&conn).unwrap();
-    conn.execute_batch("DROP TABLE __drizzle_migrations")
-        .unwrap();
-    assert_current(&conn).unwrap();
 }
 
 #[test]

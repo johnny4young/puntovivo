@@ -3,6 +3,7 @@
 //! and `packages/server/src/services/audit-anchor.ts`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value as SqlValue};
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::audit_anchor::{AnchorPoint, AuditAnchorStore};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -35,6 +37,7 @@ pub struct WriteAuditLogArgs<'a> {
 #[derive(Debug, Clone)]
 pub struct AuditAnchorKey {
     key: [u8; 32],
+    store: Option<Arc<AuditAnchorStore>>,
 }
 
 impl AuditAnchorKey {
@@ -45,7 +48,14 @@ impl AuditAnchorKey {
         hasher.update(source.as_bytes());
         Self {
             key: hasher.finalize().into(),
+            store: None,
         }
+    }
+
+    /// Also tracks the heads outside the database, as the desktop app does.
+    pub fn with_store(mut self, store: AuditAnchorStore) -> Self {
+        self.store = Some(Arc::new(store));
+        self
     }
 
     pub fn compute_head_mac(&self, tenant_id: &str, head_hash: &str, counter: i64) -> String {
@@ -231,9 +241,165 @@ pub fn canonical_audit_payload(
 #[derive(Debug)]
 struct ChainHeadRow {
     head_hash: String,
-    head_mac: Option<String>,
     anchor_counter: i64,
     version: i64,
+}
+
+/// The chain of one business, once its head proved trustworthy.
+#[derive(Debug)]
+pub(crate) struct OpenChain(Option<ChainHeadRow>);
+
+impl OpenChain {
+    pub(crate) fn point(&self) -> AnchorPoint {
+        self.0.as_ref().map_or_else(
+            || AnchorPoint {
+                counter: 0,
+                head_hash: AUDIT_CHAIN_GENESIS.to_string(),
+            },
+            |head| AnchorPoint {
+                counter: head.anchor_counter,
+                head_hash: head.head_hash.clone(),
+            },
+        )
+    }
+}
+
+fn chain_error(code: &'static str) -> DbError {
+    DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(code.into()))
+}
+
+/// Never lets a write build on a head that somebody replaced offline.
+pub(crate) fn open_chain(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+) -> Result<OpenChain, DbError> {
+    let head: Option<(ChainHeadRow, Option<String>)> = tx
+        .query_row(
+            "SELECT head_hash, head_mac, anchor_counter, version
+             FROM audit_chain_heads
+             WHERE tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id],
+            |r| {
+                let head = ChainHeadRow {
+                    head_hash: r.get(0)?,
+                    anchor_counter: r.get(2)?,
+                    version: r.get(3)?,
+                };
+                Ok((head, r.get(1)?))
+            },
+        )
+        .optional()?;
+    if let (Some((h, mac)), Some(key)) = (&head, anchor_key)
+        && !mac
+            .as_deref()
+            .is_some_and(|m| key.verify_head_mac(tenant_id, &h.head_hash, h.anchor_counter, m))
+    {
+        return Err(chain_error("AUDIT_CHAIN_HEAD_UNTRUSTED"));
+    }
+    Ok(OpenChain(head.map(|(head, _)| head)))
+}
+
+/// Moves the head to `chain_hash`. The caller has already written its rows, so it holds the
+/// write lock and the state outside the database has one writer.
+pub(crate) fn advance_chain(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    chain: OpenChain,
+    chain_hash: &str,
+    updated_at: &str,
+) -> Result<(), DbError> {
+    let current = chain.point();
+    let next = AnchorPoint {
+        counter: current.counter + 1,
+        head_hash: chain_hash.to_string(),
+    };
+    if let Some(store) = anchor_key.and_then(|key| key.store.as_deref()) {
+        store.reserve(tenant_id, &current, &next)?;
+    }
+    let next_mac = anchor_key.map(|k| k.compute_head_mac(tenant_id, chain_hash, next.counter));
+    match chain.0 {
+        Some(h) => {
+            let changed = tx.execute(
+                "UPDATE audit_chain_heads
+                 SET head_hash = ?1,
+                     head_mac = ?2,
+                     anchor_counter = ?3,
+                     version = ?4,
+                     updated_at = ?5
+                 WHERE tenant_id = ?6 AND version = ?7 AND head_hash = ?8",
+                params![
+                    chain_hash,
+                    next_mac,
+                    next.counter,
+                    h.version + 1,
+                    updated_at,
+                    tenant_id,
+                    h.version,
+                    h.head_hash,
+                ],
+            )?;
+            if changed != 1 {
+                return Err(chain_error("AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED"));
+            }
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO audit_chain_heads (
+                    tenant_id, head_hash, head_mac, anchor_counter, version, adopted_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+                params![tenant_id, chain_hash, next_mac, next.counter, updated_at],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether any business has a signed history here.
+pub fn has_history(conn: &Connection) -> Result<bool, DbError> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master
+         WHERE type = 'table' AND name = 'audit_chain_heads')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(has_table
+        && conn.query_row("SELECT EXISTS (SELECT 1 FROM audit_chain_heads)", [], |r| {
+            r.get(0)
+        })?)
+}
+
+/// Refuses to start on a chain whose head was replaced or rewound while no app was running.
+pub fn assert_heads_trusted(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+) -> Result<(), DbError> {
+    let Some(key) = anchor_key else {
+        return Ok(());
+    };
+    let has_anchor: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('audit_chain_heads')
+         WHERE name = 'anchor_counter')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_anchor {
+        return Ok(());
+    }
+    let tenants = tx
+        .prepare("SELECT tenant_id FROM audit_chain_heads")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    for tenant_id in tenants {
+        open_chain(tx, anchor_key, &tenant_id)
+            .map_err(|_| DbError::AuditAnchor("the head of a business has another signature"))?;
+    }
+    match &key.store {
+        Some(store) => store.settle(tx),
+        None => Ok(()),
+    }
 }
 
 /// Writes a single chained audit row and advances `audit_chain_heads` inside
@@ -249,42 +415,13 @@ pub fn write_audit_log_in_tx(
         .map(ToString::to_string)
         .unwrap_or_else(now_iso_utc);
 
-    let head: Option<ChainHeadRow> = tx
-        .query_row(
-            "SELECT head_hash, head_mac, anchor_counter, version
-             FROM audit_chain_heads
-             WHERE tenant_id = ?1
-             LIMIT 1",
-            params![args.tenant_id],
-            |r| {
-                Ok(ChainHeadRow {
-                    head_hash: r.get(0)?,
-                    head_mac: r.get(1)?,
-                    anchor_counter: r.get(2)?,
-                    version: r.get(3)?,
-                })
-            },
-        )
-        .optional()?;
-
-    if let (Some(h), Some(key)) = (&head, anchor_key) {
-        let valid_mac = h.head_mac.as_deref().is_some_and(|m| {
-            key.verify_head_mac(args.tenant_id, &h.head_hash, h.anchor_counter, m)
-        });
-        if !valid_mac {
-            return Err(DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(
-                "AUDIT_CHAIN_HEAD_UNTRUSTED".into(),
-            )));
-        }
-    }
+    let chain = open_chain(tx, anchor_key, args.tenant_id)?;
 
     let before_norm = args.before.map(normalize_js_json);
     let after_norm = args.after.map(normalize_js_json);
     let metadata_norm = args.metadata.map(normalize_js_json);
 
-    let prev_hash = head
-        .as_ref()
-        .map_or(AUDIT_CHAIN_GENESIS, |h| h.head_hash.as_str());
+    let prev_hash = chain.point().head_hash;
     let canonical = canonical_audit_payload(
         &id,
         args.tenant_id,
@@ -347,53 +484,14 @@ pub fn write_audit_log_in_tx(
         return Ok(id);
     }
 
-    let next_counter = head.as_ref().map_or(1, |h| h.anchor_counter + 1);
-    let next_mac =
-        anchor_key.map(|k| k.compute_head_mac(args.tenant_id, &chain_hash, next_counter));
-
-    match head {
-        Some(h) => {
-            let changed = tx.execute(
-                "UPDATE audit_chain_heads
-                 SET head_hash = ?1,
-                     head_mac = ?2,
-                     anchor_counter = ?3,
-                     version = ?4,
-                     updated_at = ?5
-                 WHERE tenant_id = ?6 AND version = ?7 AND head_hash = ?8",
-                params![
-                    chain_hash,
-                    next_mac,
-                    next_counter,
-                    h.version + 1,
-                    created_at,
-                    args.tenant_id,
-                    h.version,
-                    h.head_hash,
-                ],
-            )?;
-            if changed != 1 {
-                return Err(DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(
-                    "AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED".into(),
-                )));
-            }
-        }
-        None => {
-            tx.execute(
-                "INSERT INTO audit_chain_heads (
-                    tenant_id, head_hash, head_mac, anchor_counter, version, adopted_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
-                params![
-                    args.tenant_id,
-                    chain_hash,
-                    next_mac,
-                    next_counter,
-                    created_at
-                ],
-            )?;
-        }
-    }
-
+    advance_chain(
+        tx,
+        anchor_key,
+        args.tenant_id,
+        chain,
+        &chain_hash,
+        &created_at,
+    )?;
     Ok(id)
 }
 
@@ -841,6 +939,29 @@ fn verify_audit_chain_attempt(
         }
         anchored = true;
     }
+    let store = anchor_key.and_then(|key| key.store.as_deref());
+    if let Some(store) = store {
+        let point = AnchorPoint {
+            counter: head.anchor_counter,
+            head_hash: head.head_hash.clone(),
+        };
+        if !store.knows(tenant_id, &point) {
+            let stable = initial == read_audit_snapshot(conn, tenant_id)?;
+            return Ok((
+                AuditChainVerification {
+                    valid: false,
+                    checked_count: 0,
+                    unchained_count,
+                    broken_at_id: None,
+                    anchored,
+                    freshness_anchored: false,
+                    reason: Some("anchor-divergence"),
+                },
+                stable,
+            ));
+        }
+    }
+    let freshness_anchored = store.is_some();
 
     if stats.unchained_after_adoption > 0 {
         let stable = initial == read_audit_snapshot(conn, tenant_id)?;
@@ -851,7 +972,7 @@ fn verify_audit_chain_attempt(
                 unchained_count,
                 broken_at_id: None,
                 anchored,
-                freshness_anchored: false,
+                freshness_anchored,
                 reason: Some("unchained-after-adoption"),
             },
             stable,
@@ -873,7 +994,7 @@ fn verify_audit_chain_attempt(
                     unchained_count,
                     broken_at_id: successor_id,
                     anchored,
-                    freshness_anchored: false,
+                    freshness_anchored,
                     reason: Some("missing-link"),
                 },
                 stable,
@@ -890,7 +1011,7 @@ fn verify_audit_chain_attempt(
                         unchained_count,
                         broken_at_id: successor_id,
                         anchored,
-                        freshness_anchored: false,
+                        freshness_anchored,
                         reason: Some("missing-link"),
                     },
                     stable,
@@ -907,7 +1028,7 @@ fn verify_audit_chain_attempt(
                         unchained_count,
                         broken_at_id: Some(row.id),
                         anchored,
-                        freshness_anchored: false,
+                        freshness_anchored,
                         reason: Some("redaction-invalid"),
                     },
                     stable,
@@ -922,7 +1043,7 @@ fn verify_audit_chain_attempt(
                         unchained_count,
                         broken_at_id: Some(row.id),
                         anchored,
-                        freshness_anchored: false,
+                        freshness_anchored,
                         reason: Some("content-mismatch"),
                     },
                     stable,
@@ -937,7 +1058,7 @@ fn verify_audit_chain_attempt(
                         unchained_count,
                         broken_at_id: Some(row.id),
                         anchored,
-                        freshness_anchored: false,
+                        freshness_anchored,
                         reason: Some("content-mismatch"),
                     },
                     stable,
@@ -952,7 +1073,7 @@ fn verify_audit_chain_attempt(
                         unchained_count,
                         broken_at_id: Some(row.id),
                         anchored,
-                        freshness_anchored: false,
+                        freshness_anchored,
                         reason: Some("link-mismatch"),
                     },
                     stable,
@@ -973,7 +1094,7 @@ fn verify_audit_chain_attempt(
                 unchained_count,
                 broken_at_id: None,
                 anchored,
-                freshness_anchored: false,
+                freshness_anchored,
                 reason: Some("missing-link"),
             },
             stable,
@@ -987,7 +1108,7 @@ fn verify_audit_chain_attempt(
                 unchained_count,
                 broken_at_id: None,
                 anchored,
-                freshness_anchored: false,
+                freshness_anchored,
                 reason: Some("orphan-rows"),
             },
             stable,
@@ -1000,7 +1121,7 @@ fn verify_audit_chain_attempt(
             unchained_count,
             broken_at_id: None,
             anchored,
-            freshness_anchored: false,
+            freshness_anchored,
             reason: None,
         },
         stable,

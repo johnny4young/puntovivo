@@ -137,13 +137,32 @@ impl StartupError {
                 addr.port()
             ),
             Self::ExternalUrl => "PUNTOVIVO_DESKTOP_URL debe ser una dirección http:// de este equipo. Corríjala o quítela y vuelva a intentarlo.".to_string(),
-            Self::Database(DbError::MissingEncryptionKey) => "Falta la clave que protege la base de datos (PUNTOVIVO_DB_KEY). Puntovivo no guarda datos sin protección.".to_string(),
-            Self::Database(DbError::MissingDatabasePath(_)) => "Falta indicar el archivo de la base de datos. Escriba la ruta completa en PUNTOVIVO_DB_PATH.".to_string(),
-            Self::Database(DbError::SchemaOutdated { .. }) => "La base de datos es de una versión anterior y esta versión no puede actualizarla. Sus datos no cambiaron. Abra la versión anterior de Puntovivo.".to_string(),
-            Self::Database(DbError::SchemaNewer { .. }) => "Una versión más reciente de Puntovivo ya actualizó la base de datos. Instale la última versión para continuar.".to_string(),
-            Self::Database(err) => support_message(&err.to_string()),
+            Self::Database(err) => database_message(err),
             Self::Backend(detail) => support_message(detail),
         }
+    }
+}
+
+const USE_PREVIOUS_VERSION: &str = "Sus datos no cambiaron. Abra una vez la versión anterior de Puntovivo, ciérrela y vuelva a intentarlo.";
+
+fn database_message(err: &DbError) -> String {
+    match err {
+        DbError::MissingEncryptionKey => "Falta la clave que protege la base de datos (PUNTOVIVO_DB_KEY). Puntovivo no guarda datos sin protección.".to_string(),
+        DbError::MissingDatabasePath(_) => "Falta indicar el archivo de la base de datos. Escriba la ruta completa en PUNTOVIVO_DB_PATH.".to_string(),
+        DbError::InUse => "Otro programa tiene abierta la base de datos. Cierre las otras ventanas de Puntovivo, también la versión anterior, y vuelva a intentarlo.".to_string(),
+        DbError::SchemaNewer { .. } => "Una versión más reciente de Puntovivo ya actualizó la base de datos. Instale la última versión para continuar.".to_string(),
+        DbError::SchemaUntracked => format!("La base de datos es de una versión muy antigua. {USE_PREVIOUS_VERSION}"),
+        DbError::InsufficientDiskSpace { needed_mb, free_mb } => format!(
+            "Falta espacio para actualizar la base de datos: se necesitan {needed_mb} MB y hay {free_mb} MB libres. Libere espacio y vuelva a intentarlo. Sus datos no cambiaron."
+        ),
+        DbError::PreMigrationBackup(_) | DbError::Migration { .. } | DbError::MigrationOrphans => format!(
+            "No se pudo actualizar la base de datos. Sus datos no cambiaron y puede seguir con la versión anterior. Envíe este detalle a soporte:\n\n{err}"
+        ),
+        DbError::AuditAnchor(_) => format!(
+            "El historial de auditoría no coincide con el que guardó este equipo. Sus datos no se borraron. Si restauró o copió la base de datos a mano, vuelva a poner la original. Envíe este detalle a soporte:\n\n{err}"
+        ),
+        err if err.is_unreadable() => "La clave no abre la base de datos, o el archivo está dañado. Sus datos no cambiaron.".to_string(),
+        err => support_message(&err.to_string()),
     }
 }
 
@@ -227,6 +246,7 @@ fn main() {
     }
     // As in packaged Electron, inherited variables never make a release build a development one.
     cfg.is_development &= cfg!(debug_assertions);
+    cfg.exclusive_database = true;
     if std::env::var("PUNTOVIVO_DB_POOL_SIZE").is_err() {
         cfg.db_pool_size = 2;
     }

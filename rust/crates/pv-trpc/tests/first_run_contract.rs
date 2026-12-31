@@ -38,6 +38,8 @@ fn empty_install() -> (TempDir, ServerConfig) {
         disabled_procedures: HashSet::new(),
         internal_publish_token: None,
         audit_anchor_key: None,
+        audit_state_dir: None,
+        exclusive_database: false,
         static_web_dir: None,
         global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
     };
@@ -193,6 +195,7 @@ async fn an_upstream_or_a_hub_keeps_the_first_run() {
     let state = AppState::open(config.clone()).unwrap();
     assert_eq!(count(&config, "sqlite_master"), 0);
     refuses_first_run(&state).await;
+    drop(state);
 
     // Also with the schema already there, as when this till was a standalone one.
     config.authority_mode = "device_local".to_string();
@@ -274,8 +277,8 @@ async fn a_database_error_is_not_a_completed_setup() {
 }
 
 #[tokio::test]
-async fn an_existing_database_gets_its_catalogs_and_an_old_one_stops_the_start() {
-    let (_dir, config) = empty_install();
+async fn only_the_process_that_owns_a_database_upgrades_it() {
+    let (_dir, mut config) = empty_install();
     drop(AppState::open(config.clone()).unwrap());
     let file = Connection::open(&config.db_path).unwrap();
     file.execute_batch("DELETE FROM country_catalog WHERE code = 'UY'")
@@ -283,17 +286,37 @@ async fn an_existing_database_gets_its_catalogs_and_an_old_one_stops_the_start()
     drop(AppState::open(config.clone()).unwrap());
     assert_eq!(count(&config, "country_catalog"), 21);
 
+    // As if the last migration had not run yet.
     file.execute_batch(
-        "DELETE FROM __drizzle_migrations
+        "ALTER TABLE cash_sessions DROP cashier_closing_note;
+         ALTER TABLE cash_sessions DROP cashier_closing_note_at;
+         DELETE FROM __drizzle_migrations
          WHERE rowid = (SELECT max(rowid) FROM __drizzle_migrations)",
     )
     .unwrap();
+    let recorded = count(&config, "__drizzle_migrations");
+
+    // Behind an upstream, Fastify decides.
+    let mut behind = config.clone();
+    behind.upstream_fastify_url = Some("http://127.0.0.1:9".to_string());
+    drop(AppState::open(behind).unwrap());
+    assert_eq!(count(&config, "__drizzle_migrations"), recorded);
+
     assert!(matches!(
         AppState::open(config.clone()).err(),
-        Some(DbError::SchemaOutdated { pending: 1, .. })
+        Some(DbError::InUse)
     ));
-    // Behind an upstream, Fastify decides.
-    let mut behind = config;
-    behind.upstream_fastify_url = Some("http://127.0.0.1:9".to_string());
-    AppState::open(behind).unwrap();
+    drop(file);
+    drop(AppState::open(config.clone()).unwrap());
+    assert_eq!(count(&config, "__drizzle_migrations"), recorded + 1);
+
+    // A database without history is only accepted in development.
+    let file = Connection::open(&config.db_path).unwrap();
+    file.execute_batch("DELETE FROM __drizzle_migrations")
+        .unwrap();
+    drop(file);
+    drop(AppState::open(config.clone()).unwrap());
+    config.is_development = false;
+    config.encryption_key = Some("ab".repeat(32));
+    assert!(AppState::open(config).is_err_and(|err| err.is_unreadable()));
 }
