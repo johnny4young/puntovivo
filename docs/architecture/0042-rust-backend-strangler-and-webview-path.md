@@ -60,7 +60,11 @@ future cloud deployments share one UI codebase:
    macOS and Windows it copies those that Electron sealed with `safeStorage` the
    first time it opens an existing installation, and leaves the originals in
    place. Linux still needs a bridge release that re-seals them; until then
-   `pv-desktop` refuses to start there on an Electron installation.
+   `pv-desktop` refuses to start there on an Electron installation. Going back to
+   Electron works only for a business that Electron created: `pv-desktop` writes
+   no `safeStorage` envelopes, so Electron reports a business created by
+   `pv-desktop` as damaged. Its data stay intact and `pv-desktop` still opens
+   them.
 
 ## Consequences
 

@@ -68,7 +68,11 @@ base de código de interfaz:
    en Linux). En macOS y Windows copia los que Electron selló con `safeStorage`
    la primera vez que abre una instalación existente y deja los originales en su
    lugar. Linux aún necesita una versión puente que los reselle; mientras tanto,
-   `pv-desktop` no inicia allí sobre una instalación de Electron.
+   `pv-desktop` no inicia allí sobre una instalación de Electron. Volver a
+   Electron solo funciona con un negocio que creó Electron: `pv-desktop` no
+   escribe sobres de `safeStorage`, así que Electron informa que un negocio
+   creado por `pv-desktop` está dañado. Sus datos siguen intactos y `pv-desktop`
+   los sigue abriendo.
 
 ## Consecuencias
 

@@ -66,6 +66,7 @@ pub struct AuditAnchorStore {
     path: PathBuf,
     key: [u8; 32],
     database: DatabaseConfig,
+    sync_commits: fn(&Path) -> std::io::Result<()>,
 }
 
 impl fmt::Debug for AuditAnchorStore {
@@ -94,7 +95,35 @@ impl AuditAnchorStore {
             path: dir.join(STATE_FILE),
             key: hmac(&extracted, &[b"puntovivo:audit-anchor-state:v1", &[1]]),
             database: database.clone(),
+            sync_commits,
         })
+    }
+
+    /// Whether the secret of this store opens the state, or there is none to open yet.
+    pub(crate) fn opens(&self) -> Result<bool, DbError> {
+        match fs::read(&self.path) {
+            Ok(sealed) if sealed.starts_with(MAGIC) => Ok(self.unseal(&sealed).is_ok()),
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(true),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Rewrites, once, a state that Electron before 1.16 sealed with `safeStorage`, which `open`
+    /// undoes. A failure leaves the file as it was.
+    pub fn convert_legacy(
+        &self,
+        open: impl FnOnce(&[u8]) -> Result<String, String>,
+    ) -> Result<(), String> {
+        let sealed = match fs::read(&self.path) {
+            Ok(sealed) if sealed.starts_with(MAGIC) => return Ok(()),
+            Ok(sealed) => sealed,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.to_string()),
+        };
+        parse_root(open(&sealed)?.as_bytes())
+            .and_then(|root| self.write(&root))
+            .map_err(|err| err.to_string())
     }
 
     fn read(&self) -> Result<Root, DbError> {
@@ -108,6 +137,10 @@ impl AuditAnchorStore {
             }
             Err(err) => return Err(err.into()),
         };
+        self.unseal(&sealed)
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> Result<Root, DbError> {
         let unreadable = DbError::AuditAnchor("the state file cannot be read");
         let Some((nonce, tag, body)) = sealed.strip_prefix(MAGIC).and_then(|rest| {
             let (nonce, rest) = rest.split_at_checked(NONCE_LEN)?;
@@ -128,20 +161,7 @@ impl AuditAnchorStore {
         {
             return Err(unreadable);
         }
-        let root: Root = serde_json::from_slice(&plain).map_err(|_| unreadable)?;
-        let is_valid = root.version == 1
-            && root.tenants.values().all(|tenant| {
-                matches!(tenant.version, 1 | 2)
-                    && tenant
-                        .pending
-                        .iter()
-                        .zip(tenant.confirmed.counter + 1..)
-                        .all(|(point, counter)| point.counter == counter)
-            });
-        if !is_valid {
-            return Err(DbError::AuditAnchor("the state file is not valid"));
-        }
-        Ok(root)
+        parse_root(&plain)
     }
 
     fn write(&self, root: &Root) -> Result<(), DbError> {
@@ -173,6 +193,7 @@ impl AuditAnchorStore {
             let conn = crate::open_connection(&self.database)?;
             if let Some(committed) = head_of(&conn, tenant_id)?
                 && let Some(at) = tenant.pending.iter().position(|p| *p == committed)
+                && (self.sync_commits)(Path::new(&self.database.db_path)).is_ok()
             {
                 tenant.pending.drain(..=at);
                 tenant.confirmed = committed;
@@ -209,9 +230,43 @@ impl AuditAnchorStore {
             tenant.pending.clear();
         }
         if is_changed {
+            (self.sync_commits)(Path::new(&self.database.db_path))?;
             self.write(&root)?;
         }
         Ok(())
+    }
+}
+
+fn parse_root(plain: &[u8]) -> Result<Root, DbError> {
+    let invalid = || DbError::AuditAnchor("the state file is not valid");
+    let mut root: Root = serde_json::from_slice(plain).map_err(|_| invalid())?;
+    if root.version != 1 {
+        return Err(invalid());
+    }
+    for tenant in root.tenants.values_mut() {
+        let is_ordered = tenant
+            .pending
+            .iter()
+            .zip(tenant.confirmed.counter + 1..)
+            .all(|(point, counter)| point.counter == counter);
+        if !matches!(tenant.version, 1 | 2) || !is_ordered {
+            return Err(invalid());
+        }
+        // Electron reads a version 1 list as damaged.
+        tenant.version = 2;
+    }
+    Ok(root)
+}
+
+/// Commits stay in the WAL until a checkpoint syncs them, so a power loss could undo one that
+/// this state already confirmed. Nothing is locked on that file, so closing it is safe.
+fn sync_commits(db_path: &Path) -> std::io::Result<()> {
+    let mut wal = db_path.as_os_str().to_owned();
+    wal.push("-wal");
+    match File::options().write(true).open(wal) {
+        Ok(file) => file.sync_all(),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
     }
 }
 
@@ -236,7 +291,6 @@ fn accept<'a>(
         );
     }
     let tenant = root.tenants.get_mut(tenant_id).expect("just inserted");
-    tenant.version = 2;
     if let Some(at) = tenant.pending.iter().position(|point| point == head) {
         tenant.pending.truncate(at + 1);
     } else if tenant.confirmed == *head {
@@ -284,4 +338,187 @@ fn write_durably(path: &Path, content: &[u8]) -> std::io::Result<()> {
         File::open(dir)?.sync_all()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::{
+        AuditAnchorKey, WriteAuditLogArgs, confirm_heads, verify_audit_chain, write_audit_log_in_tx,
+    };
+    use crate::{open_connection, schema};
+    use rusqlite::Connection;
+
+    const SECRET: &str = "abababababababababababababababababababababababababababababababab";
+
+    struct Shop {
+        dir: PathBuf,
+        config: DatabaseConfig,
+    }
+
+    impl Drop for Shop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn sibling(db_path: &Path, suffix: &str) -> PathBuf {
+        let mut path = db_path.as_os_str().to_owned();
+        path.push(suffix);
+        path.into()
+    }
+
+    /// Copies what a real sync would leave on the disk.
+    fn copy_to_disk(db_path: &Path) -> std::io::Result<()> {
+        for suffix in ["", "-wal"] {
+            fs::copy(
+                sibling(db_path, suffix),
+                sibling(db_path, &format!("{suffix}.disk")),
+            )?;
+        }
+        Ok(())
+    }
+
+    impl Shop {
+        fn new() -> (Self, Connection) {
+            let dir = std::env::temp_dir().join(format!("pv-anchor-{}", crate::nanoid_21()));
+            fs::create_dir(&dir).unwrap();
+            let config = DatabaseConfig::new(dir.join("local.db").to_str().unwrap());
+            let shop = Self { dir, config };
+            let mut conn = open_connection(&shop.config).unwrap();
+            schema::create_if_empty(&mut conn).unwrap();
+            schema::seed_catalogs(&mut conn).unwrap();
+            conn.execute_batch(
+                "INSERT INTO tenants (id, name, slug) VALUES ('t', 'T', 't');
+                 INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+                   VALUES ('u', 't', 'u@t.co', 'U', 'x', 'admin');",
+            )
+            .unwrap();
+            (shop, conn)
+        }
+
+        fn path(&self) -> &Path {
+            Path::new(&self.config.db_path)
+        }
+
+        fn key(&self) -> AuditAnchorKey {
+            let mut store = AuditAnchorStore::new(&self.dir, SECRET, &self.config).unwrap();
+            store.sync_commits = copy_to_disk;
+            AuditAnchorKey::from_source(SECRET).with_store(store)
+        }
+
+        /// Puts back what `suffix` kept, as a power loss or a restored copy would.
+        fn put_back(&self, suffix: &str) -> Connection {
+            let _ = fs::remove_file(sibling(self.path(), "-shm"));
+            for file in ["", "-wal"] {
+                let kept = sibling(self.path(), &format!("{file}{suffix}"));
+                fs::copy(kept, sibling(self.path(), file)).unwrap();
+            }
+            open_connection(&self.config).unwrap()
+        }
+    }
+
+    fn sell(conn: &mut Connection, key: &AuditAnchorKey) {
+        let row = WriteAuditLogArgs {
+            tenant_id: "t",
+            actor_id: "u",
+            action: "sale.void",
+            resource_type: "sale",
+            resource_id: "sale",
+            before: None,
+            after: None,
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: None,
+        };
+        let tx = conn.transaction().unwrap();
+        write_audit_log_in_tx(&tx, Some(key), &row).unwrap();
+        tx.commit().unwrap();
+    }
+
+    #[test]
+    fn commits_lost_with_the_power_are_not_a_rewound_database() {
+        for sales in [1, 5, 63, 64, 65, 130] {
+            let (shop, mut conn) = Shop::new();
+            let key = shop.key();
+            sell(&mut conn, &key);
+            confirm_heads(&mut conn, Some(&key)).unwrap();
+            for _ in 0..sales {
+                sell(&mut conn, &key);
+            }
+            // Every commit after the last sync is lost.
+            drop(conn);
+            let mut conn = shop.put_back(".disk");
+            confirm_heads(&mut conn, Some(&key)).unwrap_or_else(|err| panic!("{sales}: {err}"));
+            sell(&mut conn, &key);
+            assert!(verify_audit_chain(&conn, Some(&key), "t").unwrap().valid);
+        }
+    }
+
+    #[test]
+    fn a_copy_older_than_the_last_confirmation_is_refused() {
+        let (shop, mut conn) = Shop::new();
+        let key = shop.key();
+        sell(&mut conn, &key);
+        for suffix in ["", "-wal"] {
+            let old = sibling(shop.path(), &format!("{suffix}.old"));
+            fs::copy(sibling(shop.path(), suffix), old).unwrap();
+        }
+        // One movement is enough once the app closes.
+        sell(&mut conn, &key);
+        confirm_heads(&mut conn, Some(&key)).unwrap();
+        drop(conn);
+        let mut conn = shop.put_back(".old");
+        assert!(matches!(
+            confirm_heads(&mut conn, Some(&key)),
+            Err(DbError::AuditAnchor(_))
+        ));
+    }
+
+    #[test]
+    fn the_state_of_an_old_electron_is_converted_once() {
+        let (shop, mut conn) = Shop::new();
+        sell(&mut conn, &shop.key());
+        let head = head_of(&conn, "t").unwrap().unwrap();
+        let point = |p: &AnchorPoint| {
+            format!(
+                r#"{{"counter":{},"headHash":"{}"}}"#,
+                p.counter, p.head_hash
+            )
+        };
+        let genesis = r#"{"counter":0,"headHash":"genesis"}"#;
+        // Version 1 of a business kept one point or none.
+        let legacy = format!(
+            r#"{{"version":1,"tenants":{{
+                "t":{{"version":1,"confirmed":{genesis},"pending":{}}},
+                "gone":{{"version":1,"confirmed":{genesis},"pending":null}}}}}}"#,
+            point(&head)
+        );
+        let path = shop.dir.join(STATE_FILE);
+        let store = AuditAnchorStore::new(&shop.dir, SECRET, &shop.config).unwrap();
+
+        fs::write(&path, b"v10sealed").unwrap();
+        for failed in [Err("no permission".to_string()), Ok("{}".to_string())] {
+            assert!(store.convert_legacy(|_| failed.clone()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), b"v10sealed");
+        }
+        // What a crash in the middle leaves.
+        fs::write(shop.dir.join(format!("{STATE_FILE}.tmp")), b"half").unwrap();
+        store
+            .convert_legacy(|sealed| {
+                assert_eq!(sealed, b"v10sealed");
+                Ok(legacy.clone())
+            })
+            .unwrap();
+        let root = store.read().unwrap();
+        assert!(root.tenants.values().all(|tenant| tenant.version == 2));
+        confirm_heads(&mut conn, Some(&shop.key())).unwrap();
+
+        let converted = fs::read(&path).unwrap();
+        store
+            .convert_legacy(|_| panic!("already converted"))
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), converted);
+    }
 }

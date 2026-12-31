@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hmac::{Hmac, Mac};
-use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Value as SqlValue};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params,
+    types::Value as SqlValue,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -357,18 +360,59 @@ pub(crate) fn advance_chain(
     Ok(())
 }
 
-/// Whether any business has a signed history here.
-pub fn has_history(conn: &Connection) -> Result<bool, DbError> {
-    let has_table: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master
-         WHERE type = 'table' AND name = 'audit_chain_heads')",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(has_table
-        && conn.query_row("SELECT EXISTS (SELECT 1 FROM audit_chain_heads)", [], |r| {
-            r.get(0)
-        })?)
+/// Whether `key` signed the head of every business and opens the state outside the database.
+/// `conn` is none while there is no database.
+pub fn is_signed_by(conn: Option<&Connection>, key: &AuditAnchorKey) -> Result<bool, DbError> {
+    if let Some(store) = &key.store
+        && !store.opens()?
+    {
+        return Ok(false);
+    }
+    let Some(conn) = conn else {
+        return Ok(true);
+    };
+    let columns = conn
+        .prepare("SELECT name FROM pragma_table_info('audit_chain_heads')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<HashSet<String>, _>>()?;
+    if columns.is_empty() {
+        return Ok(true);
+    }
+    // Old schemas had no signature, and then no counter.
+    let or = |name: &'static str, missing| {
+        if columns.contains(name) {
+            name
+        } else {
+            missing
+        }
+    };
+    let sql = format!(
+        "SELECT tenant_id, head_hash, {}, {} FROM audit_chain_heads",
+        or("anchor_counter", "0"),
+        or("head_mac", "NULL"),
+    );
+    let mut heads = conn.prepare(&sql)?;
+    let mut heads = heads.query([])?;
+    while let Some(head) = heads.next()? {
+        let mac: Option<String> = head.get(3)?;
+        let (tenant_id, head_hash): (String, String) = (head.get(0)?, head.get(1)?);
+        if !mac.is_some_and(|mac| {
+            head.get(2)
+                .is_ok_and(|counter| key.verify_head_mac(&tenant_id, &head_hash, counter, &mac))
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Confirms outside the database what is committed, so an older copy is refused from now on.
+pub fn confirm_heads(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+) -> Result<(), DbError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_heads_trusted(&tx, anchor_key)
 }
 
 /// Refuses to start on a chain whose head was replaced or rewound while no app was running.

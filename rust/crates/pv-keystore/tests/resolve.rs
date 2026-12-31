@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use pv_keystore::{KeyError, Probe, SecretStore, Secrets, open_with_password, resolve};
+use pv_keystore::{Database, KeyError, SecretStore, Secrets, open_with_password, resolve};
 
 /// Sealed by Electron 45 with `--use-mock-keychain`, which fixes this password.
 const PASSWORD: &[u8] = b"mock_password";
@@ -55,6 +55,21 @@ impl SecretStore for FakeStore {
     }
 }
 
+struct FakeDatabase<'a> {
+    opens_with: &'a str,
+    signed_by: Option<&'a str>,
+}
+
+impl Database for FakeDatabase<'_> {
+    fn opens_with(&self, key: &str) -> Result<bool, KeyError> {
+        Ok(key == self.opens_with)
+    }
+
+    fn is_signed_by(&self, _key: Option<&str>, secret: &str) -> Result<bool, KeyError> {
+        Ok(self.signed_by.is_none_or(|signer| signer == secret))
+    }
+}
+
 struct Folder(PathBuf);
 
 impl Drop for Folder {
@@ -90,18 +105,24 @@ impl Folder {
         files.collect()
     }
 
-    /// `opens_with` is the key of the database, if it has one.
+    /// A database with that key and no history.
     fn resolve(&self, store: &FakeStore, opens_with: &str) -> Result<Secrets, KeyError> {
+        self.resolve_signed(store, opens_with, None)
+    }
+
+    /// `signed_by` is the secret that signed the history, if it has one.
+    fn resolve_signed(
+        &self,
+        store: &FakeStore,
+        opens_with: &str,
+        signed_by: Option<&str>,
+    ) -> Result<Secrets, KeyError> {
         let before = self.files();
-        let result = resolve(&self.0.join("local.db"), store, |key| {
-            Ok(if key == opens_with {
-                Probe::Opens {
-                    has_audit_history: true,
-                }
-            } else {
-                Probe::WrongKey
-            })
-        });
+        let database = FakeDatabase {
+            opens_with,
+            signed_by,
+        };
+        let result = resolve(&self.0.join("local.db"), store, &database);
         assert_eq!(self.files(), before, "no file may change");
         result
     }
@@ -215,9 +236,67 @@ fn a_signed_history_never_gets_a_new_secret() {
     let folder = Folder::new();
     folder.put("local.db", b"sealed");
     let store = FakeStore::with(&[("database-key", &database_key())]);
-    let refused = folder.resolve(&store, &database_key()).err();
-    assert!(matches!(refused, Some(KeyError::Missing)));
+    let resolve = |folder: &Folder, store: &FakeStore, signer: &str| {
+        folder.resolve_signed(store, &database_key(), Some(signer))
+    };
+    let refused = resolve(&folder, &store, "lost").err();
+    assert!(matches!(refused, Some(KeyError::HistoryNotSigned)));
     assert_eq!(store.entry("audit-anchor-key"), None);
+
+    // Neither of the two that are kept.
+    let folder = Folder::from_electron();
+    folder.put("local.db", b"sealed");
+    let own = "ee".repeat(32);
+    store.write("audit-anchor-key", &own).unwrap();
+    let refused = resolve(&folder, &store, "lost").err();
+    assert!(matches!(refused, Some(KeyError::HistoryNotSigned)));
+    assert_eq!(store.entry("audit-anchor-key"), Some(own));
+}
+
+#[test]
+fn each_history_gets_the_secret_that_signed_it() {
+    let (own_key, own_secret) = ("11".repeat(32), "22".repeat(32));
+    let both = || {
+        FakeStore::with(&[
+            ("database-key", &own_key),
+            ("audit-anchor-key", &own_secret),
+        ])
+    };
+
+    // This app, Electron again with new secrets, and back here.
+    let (folder, store) = (Folder::from_electron(), both());
+    folder.put("local.db", b"sealed");
+    for _ in 0..2 {
+        let found = folder
+            .resolve_signed(&store, &database_key(), Some(&anchor_secret()))
+            .unwrap();
+        assert_eq!(found.anchor_secret, anchor_secret());
+        assert_eq!(store.entry("audit-anchor-key"), Some(own_secret.clone()));
+    }
+    // With no history yet, both secrets come from Electron.
+    let found = folder.resolve(&store, &database_key()).unwrap();
+    assert_eq!(found.anchor_secret, anchor_secret());
+
+    // Electron opened the folder of this app: it left its secrets and could not open the data.
+    let found = folder
+        .resolve_signed(&store, &own_key, Some(&own_secret))
+        .unwrap();
+    assert_eq!(found.database_key, own_key);
+    assert_eq!(found.anchor_secret, own_secret);
+
+    // Electron changed only the key of the database.
+    let found = folder
+        .resolve_signed(&store, &database_key(), Some(&own_secret))
+        .unwrap();
+    assert_eq!(found.anchor_secret, own_secret);
+
+    // Only this app was ever here.
+    let folder = Folder::new();
+    folder.put("local.db", b"sealed");
+    let found = folder
+        .resolve_signed(&both(), &own_key, Some(&own_secret))
+        .unwrap();
+    assert_eq!(found.anchor_secret, own_secret);
 }
 
 #[test]

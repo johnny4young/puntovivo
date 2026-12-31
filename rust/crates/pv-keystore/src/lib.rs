@@ -37,6 +37,10 @@ pub enum KeyError {
     PreviousKeyUnreadable(String),
     #[error("the database exists but its key is not in the system's secure store")]
     Missing,
+    #[error("no stored secret signed the audit history of the database")]
+    HistoryNotSigned,
+    #[error("the audit state was sealed by a version before 1.16 and cannot be read: {0}")]
+    AuditStateUnreadable(String),
     #[error("the stored key does not open the database")]
     Wrong,
     #[error("the previous version did not finish an operation on the database: {} exists", .0.display())]
@@ -55,11 +59,11 @@ pub trait SecretStore {
     fn open_electron(&self, sealed: &[u8]) -> Result<String, KeyError>;
 }
 
-/// What a key shows of an existing database.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
-    WrongKey,
-    Opens { has_audit_history: bool },
+/// What the secrets show of the data already there.
+pub trait Database {
+    fn opens_with(&self, key: &str) -> Result<bool, KeyError>;
+    /// Whether `secret` signed the audit history. `key` is none while there is no database.
+    fn is_signed_by(&self, key: Option<&str>, secret: &str) -> Result<bool, KeyError>;
 }
 
 pub struct Secrets {
@@ -73,19 +77,26 @@ pub struct Secrets {
 pub fn resolve(
     db_path: &Path,
     store: &dyn SecretStore,
-    probe: impl Fn(&str) -> Result<Probe, KeyError>,
+    database: &dyn Database,
 ) -> Result<Secrets, KeyError> {
     let dir = db_path.parent().unwrap_or(Path::new(""));
     assert_finished(dir, db_path)?;
     let envelope = |name: &str| read_envelope(&dir.join(name), store);
 
     if !has_data(db_path)? {
+        let database_key = match read_secret(store, DATABASE_KEY)? {
+            Some(key) => key,
+            None => {
+                let key = envelope(DATABASE_ENVELOPE)?.unwrap_or_else(generate);
+                save(store, DATABASE_KEY, &key)?;
+                key
+            }
+        };
+        let is_signed = |secret: &str| database.is_signed_by(None, secret);
         return Ok(Secrets {
-            database_key: stored_or(store, DATABASE_KEY, || {
-                Ok(envelope(DATABASE_ENVELOPE)?.unwrap_or_else(generate))
-            })?,
-            anchor_secret: stored_or(store, ANCHOR_SECRET, || {
-                Ok(envelope(ANCHOR_ENVELOPE)?.unwrap_or_else(generate))
+            database_key,
+            anchor_secret: find_anchor_secret(store, false, is_signed, || {
+                envelope(ANCHOR_ENVELOPE)
             })?,
         });
     }
@@ -94,33 +105,69 @@ pub fn resolve(
     }
 
     let own = read_secret(store, DATABASE_KEY)?;
-    let own_probe = own.as_deref().map(&probe).transpose()?;
-    let (database_key, has_audit_history) = match (own, own_probe) {
-        (Some(key), Some(Probe::Opens { has_audit_history })) => (key, has_audit_history),
-        (own, _) => {
+    let (database_key, is_from_electron) = match &own {
+        Some(key) if database.opens_with(key)? => (key.clone(), false),
+        _ => {
             let Some(key) = envelope(DATABASE_ENVELOPE)? else {
                 return Err(own.map_or(KeyError::Missing, |_| KeyError::Wrong));
             };
-            let Probe::Opens { has_audit_history } = probe(&key)? else {
+            if !database.opens_with(&key)? {
                 return Err(KeyError::Wrong);
-            };
+            }
             // One that opens nothing here may still open an old copy, so it is not replaced.
             if own.is_none() {
                 save(store, DATABASE_KEY, &key)?;
             }
-            (key, has_audit_history)
+            (key, true)
         }
     };
-    let anchor_secret = stored_or(store, ANCHOR_SECRET, || match envelope(ANCHOR_ENVELOPE)? {
-        Some(secret) => Ok(secret),
-        // A new one would not match the signatures already there.
-        None if has_audit_history => Err(KeyError::Missing),
-        None => Ok(generate()),
+    let is_signed = |secret: &str| database.is_signed_by(Some(&database_key), secret);
+    let anchor_secret = find_anchor_secret(store, is_from_electron, is_signed, || {
+        envelope(ANCHOR_ENVELOPE)
     })?;
     Ok(Secrets {
         database_key,
         anchor_secret,
     })
+}
+
+/// The secret that signed the history. The two apps may each have their own, and the one that
+/// comes with the database key goes first.
+fn find_anchor_secret(
+    store: &dyn SecretStore,
+    is_from_electron: bool,
+    is_signed: impl Fn(&str) -> Result<bool, KeyError>,
+    envelope: impl FnOnce() -> Result<Option<String>, KeyError>,
+) -> Result<String, KeyError> {
+    let own = read_secret(store, ANCHOR_SECRET)?;
+    if !is_from_electron
+        && let Some(secret) = &own
+        && is_signed(secret)?
+    {
+        return Ok(secret.clone());
+    }
+    let sealed = envelope()?;
+    if let Some(secret) = &sealed
+        && is_signed(secret)?
+    {
+        if own.is_none() {
+            save(store, ANCHOR_SECRET, secret)?;
+        }
+        return Ok(secret.clone());
+    }
+    if is_from_electron
+        && let Some(secret) = &own
+        && is_signed(secret)?
+    {
+        return Ok(secret.clone());
+    }
+    // A new one is only for a history that has not started.
+    let secret = generate();
+    if own.is_some() || sealed.is_some() || !is_signed(&secret)? {
+        return Err(KeyError::HistoryNotSigned);
+    }
+    save(store, ANCHOR_SECRET, &secret)?;
+    Ok(secret)
 }
 
 fn generate() -> String {
@@ -141,19 +188,6 @@ fn read_secret(store: &dyn SecretStore, name: &str) -> Result<Option<String>, Ke
         ))),
         secret => Ok(secret),
     }
-}
-
-fn stored_or(
-    store: &dyn SecretStore,
-    name: &str,
-    find: impl FnOnce() -> Result<String, KeyError>,
-) -> Result<String, KeyError> {
-    if let Some(secret) = read_secret(store, name)? {
-        return Ok(secret);
-    }
-    let secret = find()?;
-    save(store, name, &secret)?;
-    Ok(secret)
 }
 
 /// Reads the secret back, because data sealed with one that was not kept is lost.

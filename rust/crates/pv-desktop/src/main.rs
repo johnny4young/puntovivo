@@ -15,6 +15,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use pv_db::DbError;
+use pv_db::audit::confirm_heads;
 use pv_keystore::KeyError;
 use pv_trpc::first_run::claim_installation;
 use pv_trpc::{AppState, ServerConfig, build_router};
@@ -149,15 +150,23 @@ impl StartupError {
     }
 }
 
-const USE_PREVIOUS_VERSION: &str = "Sus datos no cambiaron. Abra una vez la versión anterior de Puntovivo, ciérrela y vuelva a intentarlo.";
+/// Only for what a version with Electron left: it cannot open the data of a business made here.
+const USE_PREVIOUS_VERSION: &str = "Sus datos no cambiaron. Abra una vez la versión de Puntovivo que usaba antes, ciérrela y vuelva a intentarlo.";
+const KEEP_FOLDER: &str = "No borre la carpeta de datos ni la abra con otra versión de Puntovivo";
 
 fn key_message(err: &KeyError) -> String {
     match err {
         KeyError::StoreUnavailable(_) => "El sistema no dio acceso al lugar donde se guarda la clave de sus datos. Desbloquee el llavero o inicie sesión de nuevo, acepte el permiso si aparece y vuelva a intentarlo. No se creó ni se cambió nada.".to_string(),
         KeyError::PreviousKeyUnreadable(detail) => format!(
-            "No se pudo leer la clave que guardó la versión anterior de Puntovivo. Sus datos no cambiaron. Si el sistema pide permiso para usarla, acéptelo. Si continúa, siga con la versión anterior y envíe este detalle a soporte:\n\n{detail}"
+            "No se pudo leer la clave que guardó la versión de Puntovivo que usaba antes. Sus datos no cambiaron: no borre la carpeta de datos. Si el sistema pide permiso para usar la clave, acéptelo. Si continúa, siga con la versión que usaba antes y envíe este detalle a soporte:\n\n{detail}"
         ),
-        KeyError::Missing | KeyError::Wrong => "Este equipo tiene datos de Puntovivo, pero no la clave que los abre. Sus datos no cambiaron. Entre con el usuario del sistema que instaló Puntovivo o restaure una copia de seguridad con la versión anterior.".to_string(),
+        KeyError::Missing | KeyError::Wrong => format!(
+            "Este equipo tiene datos de Puntovivo, pero no la clave que los abre. Sus datos no cambiaron. Entre con el usuario del sistema que instaló Puntovivo. Si no lo tiene, escriba a soporte. {KEEP_FOLDER}."
+        ),
+        KeyError::HistoryNotSigned => history_message(&err.to_string()),
+        KeyError::AuditStateUnreadable(detail) => format!(
+            "Una versión de Puntovivo anterior a la 1.16 guardó el control de su historial de auditoría y no se pudo leer aquí. Sus datos no cambiaron. Si el sistema pide permiso, acéptelo. Si continúa, instale Puntovivo 1.16, ábralo una vez, ciérrelo y vuelva a instalar esta versión.\n\n{detail}"
+        ),
         KeyError::Unfinished(_) => format!(
             "La versión anterior de Puntovivo no terminó una operación con la base de datos. {USE_PREVIOUS_VERSION}"
         ),
@@ -177,14 +186,18 @@ fn database_message(err: &DbError) -> String {
             "Falta espacio para actualizar la base de datos: se necesitan {needed_mb} MB y hay {free_mb} MB libres. Libere espacio y vuelva a intentarlo. Sus datos no cambiaron."
         ),
         DbError::PreMigrationBackup(_) | DbError::Migration { .. } | DbError::MigrationOrphans => format!(
-            "No se pudo actualizar la base de datos. Sus datos no cambiaron y puede seguir con la versión anterior. Envíe este detalle a soporte:\n\n{err}"
+            "No se pudo actualizar la base de datos. Sus datos no cambiaron y puede seguir con la versión que usaba antes de actualizar. Envíe este detalle a soporte:\n\n{err}"
         ),
-        DbError::AuditAnchor(_) => format!(
-            "El historial de auditoría no coincide con el que guardó este equipo. Sus datos no se borraron. Si restauró o copió la base de datos a mano, vuelva a poner la original. Envíe este detalle a soporte:\n\n{err}"
-        ),
+        DbError::AuditAnchor(_) => history_message(&err.to_string()),
         err if err.is_unreadable() => "La clave no abre la base de datos, o el archivo está dañado. Sus datos no cambiaron.".to_string(),
         err => support_message(&err.to_string()),
     }
+}
+
+fn history_message(detail: &str) -> String {
+    format!(
+        "El historial de auditoría no coincide con el que guardó este equipo. Sus datos no se borraron. Si restauró o copió la base de datos a mano, vuelva a poner la original. {KEEP_FOLDER}. Envíe este detalle a soporte:\n\n{detail}"
+    )
 }
 
 fn support_message(detail: &str) -> String {
@@ -242,8 +255,7 @@ async fn listen(addr: SocketAddr) -> Result<tokio::net::TcpListener, StartupErro
         })
 }
 
-/// Points `cfg` at the data of the installed app when nobody chose a database. Returns the
-/// installation whose stored secrets are needed.
+/// Points `cfg` at the data of the installed app when nobody chose a database.
 fn find_installation(cfg: &mut ServerConfig) -> Result<Option<Installation>, StartupError> {
     let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
     if cfg.upstream_fastify_url.is_some() || is_set("PUNTOVIVO_DB_PATH") {
@@ -256,16 +268,10 @@ fn find_installation(cfg: &mut ServerConfig) -> Result<Option<Installation>, Sta
         |name| std::env::var_os(name),
     )
     .map_err(StartupError::Backend)?;
-    let Some(found) = found else {
-        return Ok(None);
-    };
-    cfg.db_path = found
-        .database_path()
-        .into_os_string()
-        .into_string()
-        .map_err(|_| StartupError::Backend("the data folder is not valid text".to_string()))?;
-    // An explicit key belongs to whoever set it, as for the standalone server.
-    Ok(cfg.encryption_key.is_none().then_some(found))
+    if let Some(found) = &found {
+        found.select(cfg).map_err(StartupError::Backend)?;
+    }
+    Ok(found)
 }
 
 fn main() {
@@ -463,6 +469,7 @@ fn main() {
             }
         });
 
+    let open_state = state.clone();
     let own_origins = [default_origin, format!("http://{addr}")];
     if state.awaits_first_run()
         && trusts_page(&allowed_origin, &own_origins, cfg!(debug_assertions))
@@ -521,6 +528,15 @@ fn main() {
             Event::UserEvent(UserEvent::SmokeExit) => {
                 tracing::info!("pv-desktop smoke timer elapsed; exiting cleanly");
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::LoopDestroyed => {
+                let anchor_key = open_state.audit_anchor.as_ref();
+                if let Err(err) = open_state
+                    .db
+                    .with_conn(|conn| confirm_heads(conn, anchor_key))
+                {
+                    tracing::error!(error = %err, "the audit history was not confirmed on exit");
+                }
             }
             _ => {}
         }
