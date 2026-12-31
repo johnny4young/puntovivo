@@ -39,6 +39,7 @@ pub mod inventory;
 pub mod inventory_lots;
 pub mod inventory_transformations;
 pub mod inventory_write;
+pub mod kds;
 pub mod labor_policy;
 pub mod locale;
 pub mod logos;
@@ -68,6 +69,8 @@ pub mod register_incidents;
 pub mod register_zones;
 pub mod reports;
 pub mod reservations;
+pub mod restaurant_modifiers;
+pub mod restaurant_services;
 pub mod restaurant_settings;
 pub mod restaurant_tables;
 pub mod sales;
@@ -431,6 +434,7 @@ impl DbPool {
 }
 
 /// Whether `site_id` belongs to `tenant_id`. A closed site counts, so its history stays readable.
+#[must_use = "check the returned bool and return Site not found when false"]
 pub fn ensure_tenant_site(
     conn: &Connection,
     tenant_id: &str,

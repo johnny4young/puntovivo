@@ -680,12 +680,25 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "sales.resume"
         | "sales.previewDiscard"
         | "sales.carryOver"
+        | "sales.changeTable"
         | "sales.discardDraft"
         | "sales.completeDraft" => Some(("sales", "saleId")),
-        "sales.create" => Some(("restaurant_tables", "tableId")),
+        "sales.create"
+        | "restaurantServices.openCheck"
+        | "restaurantServices.addRound"
+        | "restaurantServices.getPrecheck"
+        | "restaurantServices.printPrecheck"
+        | "restaurantServices.splitEqual"
+        | "restaurantServices.splitSharedLine"
+        | "restaurantServices.regroupChecks"
+        | "restaurantServices.setBillRequested"
+        | "restaurantServices.setPendingRound"
+        | "restaurantServices.getTableState" => Some(("restaurant_tables", "tableId")),
         "restaurantTables.getById" | "restaurantTables.update" | "restaurantTables.archive" => {
             Some(("restaurant_tables", "id"))
         }
+        "kds.markReady" | "kds.recall" | "kds.resend" => Some(("kds_orders", "id")),
+        "kds.transitionLine" => Some(("kds_orders", "orderId")),
         "fiscalNumbering.activate" | "fiscalNumbering.retire" | "fiscalNumbering.remove" => {
             Some(("fiscal_numbering_resolutions", "id"))
         }
@@ -760,6 +773,7 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "inventoryLots.expiring"
             | "inventoryTransformations.list"
             | "inventoryTransformations.listRecipes"
+            | "kds.list"
             | "managerApprovals.queue"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"
@@ -870,11 +884,12 @@ pub fn confine_to_paired_site(
             None | Some(Value::Null) => Map::new(),
             other => return Ok(other),
         };
-        let has_site = map
-            .get("siteId")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_site {
+        let should_inject_site = match map.get("siteId") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s.is_empty(),
+            _ => false,
+        };
+        if should_inject_site {
             map.insert("siteId".to_string(), Value::String(paired_site.to_string()));
         }
         return Ok(Some(Value::Object(map)));

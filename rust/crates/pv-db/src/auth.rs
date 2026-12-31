@@ -1060,6 +1060,7 @@ pub fn resolve_record_site_for_paired_guard(
         "cash_sessions" => {
             "SELECT site_id FROM cash_sessions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "kds_orders" => "SELECT site_id FROM kds_orders WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
         "purchases" => "SELECT site_id FROM purchases WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
         "orders" => "SELECT site_id FROM orders WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
         "inventory_movements" => {

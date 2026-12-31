@@ -147,6 +147,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.returnableToday", ProcedureKind::Query),
     ("sales.getForReprint", ProcedureKind::Mutation),
     ("sales.carryOver", ProcedureKind::Mutation),
+    ("sales.changeTable", ProcedureKind::Mutation),
     ("sales.previewDiscard", ProcedureKind::Query),
     ("sales.resume", ProcedureKind::Mutation),
     ("sales.suspend", ProcedureKind::Mutation),
@@ -166,6 +167,33 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("whatsNew.listUnseen", ProcedureKind::Query),
     ("whatsNew.markSeen", ProcedureKind::Mutation),
     ("whatsNew.publish", ProcedureKind::Mutation),
+    ("kds.list", ProcedureKind::Query),
+    ("kds.markReady", ProcedureKind::Mutation),
+    ("kds.recall", ProcedureKind::Mutation),
+    ("kds.transitionLine", ProcedureKind::Mutation),
+    ("kds.resend", ProcedureKind::Mutation),
+    ("kds.stations", ProcedureKind::Query),
+    ("kds.routingTargets", ProcedureKind::Query),
+    ("kds.saveStation", ProcedureKind::Mutation),
+    ("kds.saveRoutingRule", ProcedureKind::Mutation),
+    ("kds.removeRoutingRule", ProcedureKind::Mutation),
+    ("restaurantModifiers.list", ProcedureKind::Query),
+    ("restaurantModifiers.save", ProcedureKind::Mutation),
+    ("restaurantModifiers.groups", ProcedureKind::Query),
+    ("restaurantModifiers.productGroups", ProcedureKind::Query),
+    ("restaurantModifiers.saveGroup", ProcedureKind::Mutation),
+    ("restaurantModifiers.getBomComponents", ProcedureKind::Query),
+    ("restaurantServices.getTableState", ProcedureKind::Query),
+    (
+        "restaurantServices.setBillRequested",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "restaurantServices.setPendingRound",
+        ProcedureKind::Mutation,
+    ),
+    ("restaurantServices.getPrecheck", ProcedureKind::Query),
+    ("restaurantServices.printPrecheck", ProcedureKind::Mutation),
     ("restaurantSettings.get", ProcedureKind::Query),
     ("restaurantSettings.update", ProcedureKind::Mutation),
     ("restaurantTables.list", ProcedureKind::Query),
@@ -1041,6 +1069,7 @@ async fn dispatch_rust_procedure(
         "sales.returnableToday" => procedures::sales_drafts::returnable_today(state, ctx).await,
         "sales.getForReprint" => procedures::sales_drafts::get_for_reprint(state, ctx, input).await,
         "sales.carryOver" => procedures::sales_drafts::carry_over(state, ctx, input).await,
+        "sales.changeTable" => procedures::sales_drafts::change_table(state, ctx, input).await,
         "sales.previewDiscard" => {
             procedures::sales_drafts::preview_discard(state, ctx, input).await
         }
@@ -1070,6 +1099,49 @@ async fn dispatch_rust_procedure(
         "whatsNew.listUnseen" => procedures::whats_new::list_unseen(state, ctx).await,
         "whatsNew.markSeen" => procedures::whats_new::mark_seen(state, ctx, input).await,
         "whatsNew.publish" => procedures::whats_new::publish(state, ctx, input).await,
+        "kds.list" => procedures::kds::list(state, ctx, input).await,
+        "kds.markReady" => procedures::kds::mark_ready(state, ctx, input).await,
+        "kds.recall" => procedures::kds::recall(state, ctx, input).await,
+        "kds.transitionLine" => procedures::kds::transition_line(state, ctx, input).await,
+        "kds.resend" => procedures::kds::resend(state, ctx, input).await,
+        "kds.stations" => procedures::kds::stations(state, ctx, input).await,
+        "kds.routingTargets" => procedures::kds::routing_targets(state, ctx, input).await,
+        "kds.saveStation" => procedures::kds::save_station(state, ctx, input).await,
+        "kds.saveRoutingRule" => procedures::kds::save_routing_rule(state, ctx, input).await,
+        "kds.removeRoutingRule" => procedures::kds::remove_routing_rule(state, ctx, input).await,
+        "restaurantModifiers.list" => {
+            procedures::restaurant_modifiers::list(state, ctx, input).await
+        }
+        "restaurantModifiers.save" => {
+            procedures::restaurant_modifiers::save(state, ctx, input).await
+        }
+        "restaurantModifiers.groups" => {
+            procedures::restaurant_modifiers::groups(state, ctx, input).await
+        }
+        "restaurantModifiers.productGroups" => {
+            procedures::restaurant_modifiers::product_groups(state, ctx, input).await
+        }
+        "restaurantModifiers.saveGroup" => {
+            procedures::restaurant_modifiers::save_group(state, ctx, input).await
+        }
+        "restaurantModifiers.getBomComponents" => {
+            procedures::restaurant_modifiers::get_bom_components(state, ctx, input).await
+        }
+        "restaurantServices.getTableState" => {
+            procedures::restaurant_services::get_table_state_handler(state, ctx, input).await
+        }
+        "restaurantServices.setBillRequested" => {
+            procedures::restaurant_services::set_bill_requested(state, ctx, input).await
+        }
+        "restaurantServices.setPendingRound" => {
+            procedures::restaurant_services::set_pending_round(state, ctx, input).await
+        }
+        "restaurantServices.getPrecheck" => {
+            procedures::restaurant_services::get_precheck(state, ctx, input).await
+        }
+        "restaurantServices.printPrecheck" => {
+            procedures::restaurant_services::print_precheck(state, ctx, input).await
+        }
         "restaurantSettings.get" => procedures::restaurant_settings::get(state, ctx).await,
         "restaurantSettings.update" => {
             procedures::restaurant_settings::update(state, ctx, input).await

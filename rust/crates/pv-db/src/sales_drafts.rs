@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{Duration, SecondsFormat, Utc};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
@@ -17,13 +17,18 @@ use crate::DbError;
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::{local_day_start_to_utc, parse_supported_timezone};
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
+use crate::kds::{KdsError, reconcile_kitchen_sale_relocation_in_tx};
 use crate::locale::resolve_tenant_locale;
 use crate::loss_prevention::{
     ShiftApprovalSummary, evaluate_shift_loss_prevention, summarize_shift_approval,
 };
 use crate::manager_approvals::can_role_approve_action;
 use crate::modules::is_module_active_for_tenant;
+use crate::nanoid_21;
 use crate::now_iso_utc;
+use crate::restaurant_services::{
+    RESTAURANT_MAX_OPEN_CHECKS, RESTAURANT_MAX_OPEN_LINES, RESTAURANT_MAX_OPEN_MODIFIERS,
+};
 use crate::sales_read::{
     create_sale_resource_command_result_ref, sale_record_needs_fastify_fallback,
 };
@@ -89,10 +94,40 @@ pub enum SalesDraftError {
     DiscardSiteMismatch,
     #[error("{message}")]
     KdsSnapshotInvalid { message: &'static str },
+    #[error("Only suspended draft sales can be moved between tables")]
+    ChangeTableInvalidStatus {
+        actual_status: String,
+        suspended: bool,
+    },
+    #[error("Module '{module_id}' is not activated for this tenant")]
+    ModuleNotActivated { module_id: &'static str },
+    #[error("{message}")]
+    RestaurantTableNotFound { message: String, details: Value },
+    #[error("A normalized restaurant check cannot be detached from its physical table")]
+    RestaurantServiceTableRequired,
+    #[error("Reservation is unavailable or has changed; refresh and review its state")]
+    ReservationTableHeld,
+    #[error("The current party does not fit at the target table")]
+    RestaurantServiceCapacityExceeded { guest_count: i64, seat_count: i64 },
+    #[error("A shared restaurant party cannot be split or merged implicitly between tables")]
+    RestaurantServicePartyReassignmentRequired { details: Value },
+    #[error("{message}")]
+    RestaurantServiceLimitReached {
+        message: &'static str,
+        details: Value,
+    },
+    #[error("KDS error")]
+    Kds(KdsError),
     #[error("Fastify fallback required")]
     FallbackRequired,
     #[error(transparent)]
     Db(#[from] DbError),
+}
+
+impl From<KdsError> for SalesDraftError {
+    fn from(value: KdsError) -> Self {
+        Self::Kds(value)
+    }
 }
 
 impl From<rusqlite::Error> for SalesDraftError {
@@ -2049,6 +2084,675 @@ pub fn suspend_retail_sale_tx(
             idempotency_key: Some(idem_guard.idempotency_key),
             device_id: Some(idem_guard.device_id),
         },
+    )?;
+
+    let lookup = IdempotencyLookup {
+        tenant_id,
+        device_id: idem_guard.device_id,
+        idempotency_key: idem_guard.idempotency_key,
+        operation_kind: idem_guard.operation_kind,
+    };
+    let result_ref = create_sale_resource_command_result_ref(sale_id);
+    complete_command_in_tx(
+        &tx,
+        &lookup,
+        &idem_guard.identity,
+        idem_guard.reservation_id,
+        idem_guard.request_hash,
+        &result_ref,
+    )?;
+
+    tx.commit()?;
+    Ok(())
+}
+
+// ============================================================================
+// sales.changeTable
+// ============================================================================
+
+struct ActiveTableSummary {
+    id: String,
+    seat_count: Option<i64>,
+}
+
+fn assert_active_table_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    table_id: &str,
+) -> Result<ActiveTableSummary, SalesDraftError> {
+    let row: Option<(String, Option<i64>, i64)> = tx
+        .query_row(
+            "SELECT id, seat_count, is_active
+             FROM restaurant_tables
+             WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3
+             LIMIT 1",
+            params![table_id, tenant_id, site_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, seat_count, is_active)) = row else {
+        return Err(SalesDraftError::RestaurantTableNotFound {
+            message: "Restaurant table was not found at the active site".to_string(),
+            details: json!({ "tableId": table_id, "siteId": site_id }),
+        });
+    };
+    if is_active == 0 {
+        return Err(SalesDraftError::RestaurantTableNotFound {
+            message: "Restaurant table was not found at the active site".to_string(),
+            details: json!({ "tableId": table_id, "siteId": site_id }),
+        });
+    }
+    Ok(ActiveTableSummary { id, seat_count })
+}
+
+fn assert_no_reservation_hold_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    table_id: &str,
+    now: &str,
+) -> Result<(), SalesDraftError> {
+    let held: Option<String> = tx
+        .query_row(
+            "SELECT id
+             FROM restaurant_reservations
+             WHERE tenant_id = ?1 AND table_id = ?2
+               AND (
+                   status = 'arrived'
+                   OR (status = 'booked' AND starts_at <= ?3 AND ends_at > ?3)
+               )
+             LIMIT 1",
+            params![tenant_id, table_id, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if held.is_some() {
+        return Err(SalesDraftError::ReservationTableHeld);
+    }
+    Ok(())
+}
+
+fn move_restaurant_check_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    sale_id: &str,
+    target_table_id: Option<&str>,
+    now: &str,
+) -> Result<(), SalesDraftError> {
+    let check: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT id, service_id, status
+             FROM restaurant_checks
+             WHERE tenant_id = ?1 AND sale_id = ?2
+             LIMIT 1",
+            params![tenant_id, sale_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((_check_id, service_id, check_status)) = check else {
+        return Ok(());
+    };
+    if check_status != "open" {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Only an open restaurant check can move to another table",
+            details: None,
+        });
+    }
+    let Some(target_tid) = target_table_id else {
+        return Err(SalesDraftError::RestaurantServiceTableRequired);
+    };
+
+    struct OpenServiceRow {
+        id: String,
+        site_id: String,
+        table_id: String,
+        status: String,
+        guest_count: Option<i64>,
+        version: i64,
+    }
+    let source_service: Option<OpenServiceRow> = tx
+        .query_row(
+            "SELECT id, site_id, table_id, status, guest_count, version
+             FROM restaurant_services
+             WHERE id = ?1 AND tenant_id = ?2
+             LIMIT 1",
+            params![service_id, tenant_id],
+            |r| {
+                Ok(OpenServiceRow {
+                    id: r.get(0)?,
+                    site_id: r.get(1)?,
+                    table_id: r.get(2)?,
+                    status: r.get(3)?,
+                    guest_count: r.get(4)?,
+                    version: r.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(source_service) = source_service else {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Restaurant check has no open service at its sale site",
+            details: None,
+        });
+    };
+    if source_service.status != "open" || source_service.site_id != site_id {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Restaurant check has no open service at its sale site",
+            details: None,
+        });
+    }
+
+    let source_sale: Option<(String, Option<String>, Option<String>)> = tx
+        .query_row(
+            "SELECT status, suspended_at, table_id
+             FROM sales
+             WHERE id = ?1 AND tenant_id = ?2
+             LIMIT 1",
+            params![sale_id, tenant_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((sale_status, suspended_at, sale_table_id)) = source_sale else {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Restaurant check does not match its suspended sale and physical table",
+            details: None,
+        });
+    };
+    if sale_status != "draft"
+        || suspended_at.is_none()
+        || (sale_table_id.as_deref() != Some(source_service.table_id.as_str())
+            && sale_table_id.as_deref() != Some(target_tid))
+    {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Restaurant check does not match its suspended sale and physical table",
+            details: None,
+        });
+    }
+
+    assert_active_table_in_tx(tx, tenant_id, site_id, &source_service.table_id)?;
+    if source_service.table_id == target_tid {
+        return Ok(());
+    }
+    if !is_module_active_for_tenant(tx, tenant_id, "dine-in")? {
+        return Err(SalesDraftError::ModuleNotActivated {
+            module_id: "dine-in",
+        });
+    }
+    let target_table = assert_active_table_in_tx(tx, tenant_id, site_id, target_tid)?;
+    assert_no_reservation_hold_in_tx(tx, tenant_id, &target_table.id, now)?;
+    if let (Some(guest_count), Some(seat_count)) =
+        (source_service.guest_count, target_table.seat_count)
+        && guest_count > seat_count
+    {
+        return Err(SalesDraftError::RestaurantServiceCapacityExceeded {
+            guest_count,
+            seat_count,
+        });
+    }
+
+    let source_check_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM restaurant_checks
+         WHERE tenant_id = ?1 AND service_id = ?2",
+        params![tenant_id, source_service.id],
+        |r| r.get(0),
+    )?;
+    let source_has_another_draft = tx
+        .query_row(
+            "SELECT id FROM sales
+             WHERE tenant_id = ?1 AND table_id = ?2 AND status = 'draft' AND id != ?3
+             LIMIT 1",
+            params![tenant_id, source_service.table_id, sale_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    let target_has_open_service = tx
+        .query_row(
+            "SELECT id FROM restaurant_services
+             WHERE tenant_id = ?1 AND table_id = ?2 AND status = 'open'
+             LIMIT 1",
+            params![tenant_id, target_tid],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    let target_has_draft = tx
+        .query_row(
+            "SELECT id FROM sales
+             WHERE tenant_id = ?1 AND table_id = ?2 AND status = 'draft' AND id != ?3
+             LIMIT 1",
+            params![tenant_id, target_tid, sale_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some();
+    if source_check_count != 1
+        || source_has_another_draft
+        || target_has_open_service
+        || target_has_draft
+    {
+        return Err(
+            SalesDraftError::RestaurantServicePartyReassignmentRequired {
+                details: json!({
+                    "sourceCheckCount": source_check_count,
+                    "sourceHasAnotherDraft": source_has_another_draft,
+                    "targetOccupied": target_has_open_service || target_has_draft,
+                }),
+            },
+        );
+    }
+
+    let changed = tx.execute(
+        "UPDATE restaurant_services
+         SET table_id = ?1, version = ?2, updated_at = ?3
+         WHERE id = ?4 AND tenant_id = ?5 AND table_id = ?6
+           AND status = 'open' AND version = ?7",
+        params![
+            target_table.id,
+            source_service.version + 1,
+            now,
+            source_service.id,
+            tenant_id,
+            source_service.table_id,
+            source_service.version,
+        ],
+    )?;
+    if changed != 1 {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Restaurant service changed while it was moving tables",
+            details: None,
+        });
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_restaurant_check_for_suspended_sale_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    actor_id: &str,
+    sale_id: &str,
+    table_id: &str,
+    label: Option<&str>,
+    now: &str,
+) -> Result<(), SalesDraftError> {
+    let existing_check: Option<String> = tx
+        .query_row(
+            "SELECT id FROM restaurant_checks
+             WHERE tenant_id = ?1 AND sale_id = ?2
+             LIMIT 1",
+            params![tenant_id, sale_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing_check.is_some() {
+        return move_restaurant_check_in_tx(tx, tenant_id, site_id, sale_id, Some(table_id), now);
+    }
+
+    if !is_module_active_for_tenant(tx, tenant_id, "dine-in")? {
+        return Err(SalesDraftError::ModuleNotActivated {
+            module_id: "dine-in",
+        });
+    }
+    assert_active_table_in_tx(tx, tenant_id, site_id, table_id)?;
+
+    let existing_service: Option<(String, String)> = tx
+        .query_row(
+            "SELECT id, site_id
+             FROM restaurant_services
+             WHERE tenant_id = ?1 AND table_id = ?2 AND status = 'open'
+             LIMIT 1",
+            params![tenant_id, table_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let service_id = match existing_service {
+        Some((sid, svc_site)) => {
+            if svc_site != site_id {
+                return Err(SalesDraftError::RestaurantServiceStateInvalid {
+                    message: "The open restaurant service belongs to another site",
+                    details: None,
+                });
+            }
+            sid
+        }
+        None => {
+            assert_no_reservation_hold_in_tx(tx, tenant_id, table_id, now)?;
+            let new_sid = nanoid_21();
+            tx.execute(
+                "INSERT INTO restaurant_services (
+                    id, tenant_id, site_id, table_id, status, guest_count,
+                    opened_by, opened_at, closed_by, closed_at,
+                    bill_requested_at, bill_requested_by, pending_rounds,
+                    version, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, 'open', NULL, ?5, ?6, NULL, NULL, NULL, NULL, NULL, 1, ?6, ?6)",
+                params![new_sid, tenant_id, site_id, table_id, actor_id, now],
+            )?;
+            new_sid
+        }
+    };
+
+    let open_checks: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM restaurant_checks
+         WHERE tenant_id = ?1 AND service_id = ?2 AND status = 'open'",
+        params![tenant_id, service_id],
+        |r| r.get(0),
+    )?;
+    if open_checks >= RESTAURANT_MAX_OPEN_CHECKS {
+        return Err(SalesDraftError::RestaurantServiceLimitReached {
+            message: "The restaurant service reached the maximum number of open checks",
+            details: json!({ "maximumOpenChecks": RESTAURANT_MAX_OPEN_CHECKS }),
+        });
+    }
+
+    let item_ids: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM sale_items WHERE sale_id = ?1")?;
+        stmt.query_map(params![sale_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let current_line_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM restaurant_check_lines cl
+         INNER JOIN restaurant_checks rc
+           ON rc.id = cl.check_id AND rc.tenant_id = ?1
+         WHERE cl.tenant_id = ?1 AND rc.service_id = ?2 AND rc.status = 'open'",
+        params![tenant_id, service_id],
+        |r| r.get(0),
+    )?;
+    let current_modifier_count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM restaurant_line_modifiers m
+         INNER JOIN restaurant_check_lines cl
+           ON cl.id = m.check_line_id AND cl.tenant_id = ?1
+         INNER JOIN restaurant_checks rc
+           ON rc.id = cl.check_id AND rc.tenant_id = ?1
+         WHERE m.tenant_id = ?1 AND rc.service_id = ?2 AND rc.status = 'open'",
+        params![tenant_id, service_id],
+        |r| r.get(0),
+    )?;
+    let requested_lines = item_ids.len() as i64;
+    if current_line_count + requested_lines > RESTAURANT_MAX_OPEN_LINES
+        || current_modifier_count > RESTAURANT_MAX_OPEN_MODIFIERS
+    {
+        return Err(SalesDraftError::RestaurantServiceLimitReached {
+            message: "Settle or split existing checks before adding more lines to this table service",
+            details: json!({
+                "currentLineCount": current_line_count,
+                "requestedLineCount": requested_lines,
+                "maximumLineCount": RESTAURANT_MAX_OPEN_LINES,
+                "currentModifierCount": current_modifier_count,
+                "requestedModifierCount": 0,
+                "maximumModifierCount": RESTAURANT_MAX_OPEN_MODIFIERS,
+            }),
+        });
+    }
+
+    let check_id = nanoid_21();
+    tx.execute(
+        "INSERT INTO restaurant_checks (
+            id, tenant_id, service_id, sale_id, label, status,
+            opened_by, opened_at, version, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, 1, ?7, ?7)",
+        params![
+            check_id, tenant_id, service_id, sale_id, label, actor_id, now
+        ],
+    )?;
+    for item_id in item_ids {
+        tx.execute(
+            "INSERT INTO restaurant_check_lines (
+                id, tenant_id, check_id, sale_item_id, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![nanoid_21(), tenant_id, check_id, item_id, now],
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn change_sale_table_tx(
+    conn: &mut Connection,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    sale_id: &str,
+    table_id: Option<&str>,
+    operation_id: &str,
+    idem_guard: &TxIdempotencyGuard<'_>,
+) -> Result<(), SalesDraftError> {
+    let now = now_iso_utc();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    struct ExistingSale {
+        id: String,
+        sale_number: String,
+        status: String,
+        suspended_at: Option<String>,
+        suspended_by: Option<String>,
+        suspended_label: Option<String>,
+        cash_session_id: Option<String>,
+        table_id: Option<String>,
+        sync_version: Option<i64>,
+    }
+    let existing: Option<ExistingSale> = tx
+        .query_row(
+            "SELECT id, sale_number, status, suspended_at, suspended_by,
+                    suspended_label, cash_session_id, table_id, sync_version
+             FROM sales
+             WHERE id = ?1 AND tenant_id = ?2
+             LIMIT 1",
+            params![sale_id, tenant_id],
+            |r| {
+                Ok(ExistingSale {
+                    id: r.get(0)?,
+                    sale_number: r.get(1)?,
+                    status: r.get(2)?,
+                    suspended_at: r.get(3)?,
+                    suspended_by: r.get(4)?,
+                    suspended_label: r.get(5)?,
+                    cash_session_id: r.get(6)?,
+                    table_id: r.get(7)?,
+                    sync_version: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(existing) = existing else {
+        return Err(SalesDraftError::SaleNotFound);
+    };
+    if existing.status != "draft" || existing.suspended_at.is_none() {
+        return Err(SalesDraftError::ChangeTableInvalidStatus {
+            actual_status: existing.status,
+            suspended: existing.suspended_at.is_some(),
+        });
+    }
+    if table_id.is_some() && !is_module_active_for_tenant(&tx, tenant_id, "dine-in")? {
+        return Err(SalesDraftError::ModuleNotActivated {
+            module_id: "dine-in",
+        });
+    }
+
+    let draft_site = resolve_draft_site_evidence(
+        &tx,
+        tenant_id,
+        &existing.id,
+        existing.cash_session_id.as_deref(),
+        existing.table_id.as_deref(),
+    )?;
+    if table_id.is_some() && draft_site.site_id.is_none() {
+        return Err(SalesDraftError::DraftSiteUnknown {
+            message: "The draft site must be reconciled before moving it to a table",
+            details: json!({ "saleId": existing.id, "tableId": table_id }),
+        });
+    }
+    if table_id.is_none() && draft_site.restaurant.is_none() && existing.cash_session_id.is_none() {
+        return Err(SalesDraftError::DraftSiteUnknown {
+            message: "The current table is the draft's only remaining site evidence",
+            details: json!({ "saleId": existing.id, "tableId": existing.table_id }),
+        });
+    }
+
+    let resolved_table: Option<(String, String)> = match table_id {
+        Some(tid) => {
+            let site_id = draft_site.site_id.as_deref().unwrap_or("");
+            let found: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id, name
+                     FROM restaurant_tables
+                     WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1 AND site_id = ?3
+                     LIMIT 1",
+                    params![tid, tenant_id, site_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if found.is_none() {
+                return Err(SalesDraftError::RestaurantTableNotFound {
+                    message: format!("Restaurant table {tid} not found for this tenant"),
+                    details: json!({
+                        "tenantId": tenant_id,
+                        "tableId": tid,
+                        "siteId": draft_site.site_id,
+                    }),
+                });
+            }
+            found
+        }
+        None => None,
+    };
+
+    let prior_table_name: Option<String> = match existing.table_id.as_deref() {
+        Some(prev_tid) => tx
+            .query_row(
+                "SELECT name FROM restaurant_tables
+                 WHERE id = ?1 AND tenant_id = ?2
+                 LIMIT 1",
+                params![prev_tid, tenant_id],
+                |r| r.get(0),
+            )
+            .optional()?,
+        None => None,
+    };
+
+    let next_table_id = resolved_table.as_ref().map(|(id, _)| id.as_str());
+    let next_label = resolved_table
+        .as_ref()
+        .map(|(_, name)| name.clone())
+        .or_else(|| existing.suspended_label.clone());
+
+    let effective_site_id = draft_site.site_id.as_deref().unwrap_or("");
+    move_restaurant_check_in_tx(
+        &tx,
+        tenant_id,
+        effective_site_id,
+        sale_id,
+        next_table_id,
+        &now,
+    )?;
+
+    let next_sync_version = existing.sync_version.unwrap_or(0) + 1;
+    let changed = tx.execute(
+        "UPDATE sales
+         SET table_id = ?1, suspended_label = ?2, sync_status = 'pending',
+             sync_version = ?3, updated_at = ?4
+         WHERE id = ?5 AND tenant_id = ?6 AND status = 'draft'",
+        params![
+            next_table_id,
+            next_label,
+            next_sync_version,
+            now,
+            sale_id,
+            tenant_id,
+        ],
+    )?;
+    if changed != 1 {
+        return Err(SalesDraftError::RestaurantServiceStateInvalid {
+            message: "Draft sale changed while it was moving tables",
+            details: None,
+        });
+    }
+
+    if let Some((ref target_tid, _)) = resolved_table {
+        ensure_restaurant_check_for_suspended_sale_in_tx(
+            &tx,
+            tenant_id,
+            effective_site_id,
+            actor_id,
+            sale_id,
+            target_tid,
+            next_label.as_deref(),
+            &now,
+        )?;
+    }
+
+    let before_val = json!({
+        "tableId": existing.table_id,
+        "suspendedLabel": existing.suspended_label,
+    });
+    let after_val = json!({
+        "tableId": next_table_id,
+        "suspendedLabel": next_label,
+    });
+    let mut meta = Map::new();
+    meta.insert("saleNumber".to_string(), json!(existing.sale_number));
+    if let Some(prev) = prior_table_name {
+        meta.insert("priorTableName".to_string(), json!(prev));
+    }
+    if let Some((_, ref next_name)) = resolved_table {
+        meta.insert("nextTableName".to_string(), json!(next_name));
+    }
+    if let Some(ref orig) = existing.suspended_by
+        && orig != actor_id
+    {
+        meta.insert("override".to_string(), json!(true));
+        meta.insert("originalSuspendedBy".to_string(), json!(orig));
+    }
+    let meta_val = Value::Object(meta);
+    write_audit_log_in_tx(
+        &tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "sale.changeTable",
+            resource_type: "sale",
+            resource_id: sale_id,
+            before: Some(&before_val),
+            after: Some(&after_val),
+            metadata: Some(&meta_val),
+            operation_id: None,
+            id: None,
+            created_at: None,
+        },
+    )?;
+
+    let sync_data = json!({
+        "id": sale_id,
+        "status": "draft",
+        "tableId": next_table_id,
+        "suspendedLabel": next_label,
+        "syncVersion": next_sync_version,
+    });
+    enqueue_sync_in_tx(
+        &tx,
+        &EnqueueSyncArgs {
+            tenant_id,
+            entity_type: "sales",
+            entity_id: sale_id,
+            operation: "update",
+            data: &sync_data,
+            operation_id: Some(operation_id),
+            idempotency_key: Some(idem_guard.idempotency_key),
+            device_id: Some(idem_guard.device_id),
+        },
+    )?;
+
+    reconcile_kitchen_sale_relocation_in_tx(
+        &tx,
+        anchor_key,
+        tenant_id,
+        effective_site_id,
+        actor_id,
+        sale_id,
     )?;
 
     let lookup = IdempotencyLookup {

@@ -357,12 +357,24 @@ pub fn abort_critical_command_for_fallback(
     operation_kind: &str,
     cmd: &ActiveCommand,
 ) {
-    let _ = db.with_conn(|conn| -> Result<(), pv_db::DbError> {
+    let _ = try_abort_critical_command_for_fallback(db, tenant_id, operation_kind, cmd);
+}
+
+/// Checked variant of `abort_critical_command_for_fallback` for TOCTOU recheck paths
+/// that must never forward to Fastify while an idempotency lease could still be live.
+pub fn try_abort_critical_command_for_fallback(
+    db: &DbPool,
+    tenant_id: &str,
+    operation_kind: &str,
+    cmd: &ActiveCommand,
+) -> Result<(), TrpcError> {
+    db.with_conn(|conn| -> Result<(), pv_db::DbError> {
         let lookup = cmd.lookup(tenant_id, operation_kind);
-        let _ = fail_idempotency_key(conn, &lookup, &cmd.reservation_id, &cmd.request_hash);
-        let _ = mark_operation_completed(conn, &cmd.operation_event_id, "failed");
+        fail_idempotency_key(conn, &lookup, &cmd.reservation_id, &cmd.request_hash)?;
+        mark_operation_completed(conn, &cmd.operation_event_id, "failed")?;
         Ok(())
-    });
+    })
+    .map_err(|err| TrpcError::from(err).for_command())
 }
 
 /// Offloads `begin_critical_command` onto Tokio's blocking pool so async worker
