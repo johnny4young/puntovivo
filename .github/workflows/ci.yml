@@ -327,6 +327,8 @@ jobs:
         run: cargo clippy --locked -p pv-db -p pv-trpc --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked -p pv-db -p pv-trpc
+      - name: Test the desktop setup script
+        run: node --test crates/pv-desktop/tests/setup_bridge.test.mjs
 
   # ============================================================================
   # Release Automation Tests

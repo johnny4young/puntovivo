@@ -4,7 +4,8 @@
   if (window !== window.top) return;
   const key = '__KEY__';
   const waiting = new Map();
-  let lastId = 0;
+  // A random start, so a reply to the page before a reload never matches a request of this one.
+  let lastId = crypto.getRandomValues(new Uint32Array(1))[0] * 2 ** 20;
   Object.defineProperty(window, '__puntovivoSetupReply', {
     value: (id, result) => {
       waiting.get(id)?.(result);
