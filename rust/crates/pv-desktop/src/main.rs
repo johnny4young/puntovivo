@@ -5,6 +5,7 @@
 //! OS process and renders `apps/web/dist` inside the platform WebView
 //! (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux) via `tao` + `wry`.
 
+mod installation;
 mod setup_bridge;
 
 use std::fmt;
@@ -14,6 +15,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use pv_db::DbError;
+use pv_keystore::KeyError;
 use pv_trpc::first_run::claim_installation;
 use pv_trpc::{AppState, ServerConfig, build_router};
 use serde_json::Value;
@@ -24,6 +26,7 @@ use tao::window::WindowBuilder;
 use tracing_subscriber::EnvFilter;
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
+use crate::installation::Installation;
 use crate::setup_bridge::{SetupBridge, reply_script, trusts_page};
 
 enum UserEvent {
@@ -103,6 +106,7 @@ enum StartupError {
     PortTaken(SocketAddr),
     UpstreamIsSelf(SocketAddr),
     ExternalUrl,
+    Key(KeyError),
     Database(DbError),
     Backend(String),
 }
@@ -119,6 +123,7 @@ impl fmt::Display for StartupError {
                 f,
                 "refused non-loopback PUNTOVIVO_DESKTOP_URL; only http:// loopback origins are allowed"
             ),
+            Self::Key(err) => write!(f, "the secrets could not be read: {err}"),
             Self::Database(err) => write!(f, "database open failed: {err}"),
             Self::Backend(detail) => f.write_str(detail),
         }
@@ -137,6 +142,7 @@ impl StartupError {
                 addr.port()
             ),
             Self::ExternalUrl => "PUNTOVIVO_DESKTOP_URL debe ser una dirección http:// de este equipo. Corríjala o quítela y vuelva a intentarlo.".to_string(),
+            Self::Key(err) => key_message(err),
             Self::Database(err) => database_message(err),
             Self::Backend(detail) => support_message(detail),
         }
@@ -144,6 +150,21 @@ impl StartupError {
 }
 
 const USE_PREVIOUS_VERSION: &str = "Sus datos no cambiaron. Abra una vez la versión anterior de Puntovivo, ciérrela y vuelva a intentarlo.";
+
+fn key_message(err: &KeyError) -> String {
+    match err {
+        KeyError::StoreUnavailable(_) => "El sistema no dio acceso al lugar donde se guarda la clave de sus datos. Desbloquee el llavero o inicie sesión de nuevo, acepte el permiso si aparece y vuelva a intentarlo. No se creó ni se cambió nada.".to_string(),
+        KeyError::PreviousKeyUnreadable(detail) => format!(
+            "No se pudo leer la clave que guardó la versión anterior de Puntovivo. Sus datos no cambiaron. Si el sistema pide permiso para usarla, acéptelo. Si continúa, siga con la versión anterior y envíe este detalle a soporte:\n\n{detail}"
+        ),
+        KeyError::Missing | KeyError::Wrong => "Este equipo tiene datos de Puntovivo, pero no la clave que los abre. Sus datos no cambiaron. Entre con el usuario del sistema que instaló Puntovivo o restaure una copia de seguridad con la versión anterior.".to_string(),
+        KeyError::Unfinished(_) => format!(
+            "La versión anterior de Puntovivo no terminó una operación con la base de datos. {USE_PREVIOUS_VERSION}"
+        ),
+        KeyError::ClearText => format!("La base de datos todavía no tiene protección. {USE_PREVIOUS_VERSION}"),
+        KeyError::Database(detail) => support_message(detail),
+    }
+}
 
 fn database_message(err: &DbError) -> String {
     match err {
@@ -221,6 +242,32 @@ async fn listen(addr: SocketAddr) -> Result<tokio::net::TcpListener, StartupErro
         })
 }
 
+/// Points `cfg` at the data of the installed app when nobody chose a database. Returns the
+/// installation whose stored secrets are needed.
+fn find_installation(cfg: &mut ServerConfig) -> Result<Option<Installation>, StartupError> {
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if cfg.upstream_fastify_url.is_some() || is_set("PUNTOVIVO_DB_PATH") {
+        return Ok(None);
+    }
+    let found = Installation::find(
+        cfg!(debug_assertions),
+        std::env::consts::OS,
+        std::env::home_dir(),
+        |name| std::env::var_os(name),
+    )
+    .map_err(StartupError::Backend)?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    cfg.db_path = found
+        .database_path()
+        .into_os_string()
+        .into_string()
+        .map_err(|_| StartupError::Backend("the data folder is not valid text".to_string()))?;
+    // An explicit key belongs to whoever set it, as for the standalone server.
+    Ok(cfg.encryption_key.is_none().then_some(found))
+}
+
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -247,6 +294,7 @@ fn main() {
     // As in packaged Electron, inherited variables never make a release build a development one.
     cfg.is_development &= cfg!(debug_assertions);
     cfg.exclusive_database = true;
+    let installation = find_installation(&mut cfg).unwrap_or_else(|err| exit_with(&err));
     if std::env::var("PUNTOVIVO_DB_POOL_SIZE").is_err() {
         cfg.db_pool_size = 2;
     }
@@ -309,6 +357,12 @@ fn main() {
                     }
                 }
 
+                if let Some(installation) = installation
+                    && let Err(e) = installation.unlock(&mut runtime_cfg)
+                {
+                    let _ = ready_tx.send(Err(StartupError::Key(e)));
+                    return;
+                }
                 let state = match AppState::open(runtime_cfg) {
                     Ok(s) => s,
                     Err(e) => {
