@@ -589,6 +589,17 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("events.listDeliveries", ProcedureKind::Query),
     ("events.retryDelivery", ProcedureKind::Mutation),
     ("events.peekOutbox", ProcedureKind::Query),
+    ("sync.getContract", ProcedureKind::Query),
+    ("sync.status", ProcedureKind::Query),
+    ("sync.pull", ProcedureKind::Query),
+    ("sync.listQueue", ProcedureKind::Query),
+    ("sync.addToQueue", ProcedureKind::Mutation),
+    ("sync.removeFromQueue", ProcedureKind::Mutation),
+    ("sync.listConflicts", ProcedureKind::Query),
+    ("sync.resolve", ProcedureKind::Mutation),
+    ("sync.push", ProcedureKind::Mutation),
+    ("sync.peekOutbox", ProcedureKind::Query),
+    ("sync.retry", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1864,6 +1875,17 @@ async fn dispatch_rust_procedure(
         "events.listDeliveries" => procedures::events::list_deliveries(state, ctx, input).await,
         "events.retryDelivery" => procedures::events::retry_delivery(state, ctx, input).await,
         "events.peekOutbox" => procedures::events::peek_outbox(state, ctx, input).await,
+        "sync.getContract" => procedures::sync::get_contract(state, ctx).await,
+        "sync.status" => procedures::sync::status(state, ctx).await,
+        "sync.pull" => procedures::sync::pull(state, ctx, input).await,
+        "sync.listQueue" => procedures::sync::list_queue(state, ctx, input).await,
+        "sync.addToQueue" => procedures::sync::add_to_queue(state, ctx, input).await,
+        "sync.removeFromQueue" => procedures::sync::remove_from_queue(state, ctx, input).await,
+        "sync.listConflicts" => procedures::sync::list_conflicts(state, ctx, input).await,
+        "sync.resolve" => procedures::sync::resolve(state, ctx, input).await,
+        "sync.push" => procedures::sync::push(state, ctx, input).await,
+        "sync.peekOutbox" => procedures::sync::peek_outbox(state, ctx, input).await,
+        "sync.retry" => procedures::sync::retry(state, ctx, input).await,
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)

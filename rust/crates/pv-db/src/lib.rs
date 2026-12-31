@@ -99,6 +99,7 @@ pub mod setup_readiness;
 pub mod sites;
 pub mod surfaces;
 pub mod sync;
+pub mod sync_ops;
 pub mod transfer_destinations;
 pub mod transfers;
 pub mod users;
