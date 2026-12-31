@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{Duration, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
@@ -183,12 +183,28 @@ pub struct RemoveKdsRoutingRuleArgs {
     pub expected_version: i64,
 }
 
+fn required_nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d)
+}
+
+fn deserialize_non_null_option<'de, T, D>(d: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KdsModifierSnapshot {
     pub name: String,
     pub quantity: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
     pub kind: Option<String>,
 }
 
@@ -199,11 +215,17 @@ pub struct KitchenItemSnapshot {
     pub product_id: String,
     pub product_name: String,
     pub quantity: f64,
+    #[serde(deserialize_with = "required_nullable")]
     pub unit_label: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub notes: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub round_id: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub round_label: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub course_key: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub diner_label: Option<String>,
     pub modifiers: Vec<KdsModifierSnapshot>,
 }
@@ -1116,7 +1138,9 @@ fn validate_kitchen_snapshots(items: &[KitchenItemSnapshot]) -> Result<(), KdsEr
             }
         }
     }
-    let serialized = serde_json::to_string(items).unwrap_or_default();
+    let normalized =
+        crate::audit::normalize_js_json(&serde_json::to_value(items).unwrap_or(Value::Null));
+    let serialized = serde_json::to_string(&normalized).unwrap_or_default();
     if serialized.len() > KDS_MAX_SNAPSHOT_BYTES {
         return Err(snapshot_invalid(
             "Kitchen submission contains invalid or oversized preparation data",
@@ -2406,4 +2430,108 @@ pub fn reconcile_kitchen_sale_relocation_in_tx(
     }
 
     Ok(changed_line_ids)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_rejects_missing_nullable_keys_and_null_modifier_kind() {
+        let missing_unit_label = json!([{
+            "saleItemId": "si-1",
+            "productId": "p-1",
+            "productName": "Burger",
+            "quantity": 1,
+            "notes": null,
+            "roundId": null,
+            "roundLabel": null,
+            "courseKey": null,
+            "dinerLabel": null,
+            "modifiers": []
+        }]);
+        assert!(serde_json::from_value::<Vec<KitchenItemSnapshot>>(missing_unit_label).is_err());
+
+        let null_mod_kind = json!([{
+            "saleItemId": "si-1",
+            "productId": "p-1",
+            "productName": "Burger",
+            "quantity": 1,
+            "unitLabel": null,
+            "notes": null,
+            "roundId": null,
+            "roundLabel": null,
+            "courseKey": null,
+            "dinerLabel": null,
+            "modifiers": [{ "name": "Queso", "quantity": 1, "kind": null }]
+        }]);
+        assert!(serde_json::from_value::<Vec<KitchenItemSnapshot>>(null_mod_kind).is_err());
+
+        let omitted_mod_kind = json!([{
+            "saleItemId": "si-1",
+            "productId": "p-1",
+            "productName": "Burger",
+            "quantity": 1.0,
+            "unitLabel": null,
+            "notes": null,
+            "roundId": null,
+            "roundLabel": null,
+            "courseKey": null,
+            "dinerLabel": null,
+            "modifiers": [{ "name": "Queso", "quantity": 1.0 }]
+        }]);
+        let parsed: Vec<KitchenItemSnapshot> = serde_json::from_value(omitted_mod_kind).unwrap();
+        assert_eq!(parsed[0].modifiers[0].kind, None);
+        assert!(validate_kitchen_snapshots(&parsed).is_ok());
+    }
+
+    #[test]
+    fn snapshot_size_limit_uses_js_number_formatting() {
+        // Build 200 items with 20 modifiers each whose JS JSON size sits right under 512 KiB
+        // (with integer `f64` quantities that serde_json alone formats as `1.0`, adding >8 KiB).
+        let base_items: Vec<KitchenItemSnapshot> = (0..200)
+            .map(|i| KitchenItemSnapshot {
+                sale_item_id: format!("si-{i:03}"),
+                product_id: format!("p-{i:03}"),
+                product_name: "Plato".to_string(),
+                quantity: 1.0,
+                unit_label: None,
+                notes: Some(String::new()),
+                round_id: None,
+                round_label: None,
+                course_key: None,
+                diner_label: None,
+                modifiers: (0..20)
+                    .map(|j| KdsModifierSnapshot {
+                        name: format!("Mod-{j:02}"),
+                        quantity: 1.0,
+                        kind: Some("extra".to_string()),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let raw_len = serde_json::to_string(&base_items).unwrap().len();
+        let js_len = serde_json::to_string(&crate::audit::normalize_js_json(
+            &serde_json::to_value(&base_items).unwrap(),
+        ))
+        .unwrap()
+        .len();
+        assert!(raw_len > js_len + 4_000);
+        // Pad notes so JS size is <= 512 KiB while raw serde_json size exceeds 512 KiB.
+        let pad_total = KDS_MAX_SNAPSHOT_BYTES - js_len - 500;
+        let per_item = pad_total / 200;
+        let mut padded = base_items;
+        for item in &mut padded {
+            item.notes = Some("x".repeat(per_item));
+        }
+        let padded_raw_len = serde_json::to_string(&padded).unwrap().len();
+        let padded_js_len = serde_json::to_string(&crate::audit::normalize_js_json(
+            &serde_json::to_value(&padded).unwrap(),
+        ))
+        .unwrap()
+        .len();
+        assert!(padded_js_len <= KDS_MAX_SNAPSHOT_BYTES);
+        assert!(padded_raw_len > KDS_MAX_SNAPSHOT_BYTES);
+        assert!(validate_kitchen_snapshots(&padded).is_ok());
+    }
 }

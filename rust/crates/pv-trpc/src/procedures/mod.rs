@@ -78,7 +78,9 @@ use crate::error::TrpcError;
 
 /// `z.string().nullable()`: null clears the value, but a missing key is an error.
 /// Serde defaults a missing `Option` to `None`, which would clear it silently.
-fn required_nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn required_nullable<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
     Option::deserialize(d)
 }
 

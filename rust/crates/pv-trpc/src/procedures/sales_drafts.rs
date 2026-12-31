@@ -1789,49 +1789,7 @@ pub async fn change_table(
         )));
     }
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Sale ID is required",
-        )
-        .with_zod_field_error("saleId", "Sale ID is required")));
-    };
-    if raw_for_hash
-        .as_object()
-        .is_none_or(|o| !o.contains_key("tableId"))
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "tableId is required",
-        )
-        .with_zod_field_error("tableId", "Required")));
-    }
-    let parsed: RawChangeTableInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid sales.changeTable input: {err}"),
-            )));
-        }
-    };
-    if parsed.sale_id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Sale ID is required",
-        )
-        .with_zod_field_error("saleId", "Sale ID is required")));
-    }
-    if let Some(ref tid) = parsed.table_id
-        && tid.is_empty()
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Table ID must not be empty",
-        )
-        .with_zod_field_error("tableId", "String must contain at least 1 character(s)")));
-    }
-
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
     let ctx_clone = ctx.clone();
@@ -1850,6 +1808,49 @@ pub async fn change_table(
             }
             Ok(CriticalCommandGate::Proceed(c)) => c,
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+        let parsed = (|| -> Result<RawChangeTableInput, TrpcError> {
+            if raw_for_hash.is_null() {
+                return Err(TrpcError::new(TrpcCode::BadRequest, "Sale ID is required")
+                    .with_zod_field_error("saleId", "Sale ID is required"));
+            }
+            if raw_for_hash
+                .as_object()
+                .is_none_or(|o| !o.contains_key("tableId"))
+            {
+                return Err(TrpcError::new(TrpcCode::BadRequest, "tableId is required")
+                    .with_zod_field_error("tableId", "Required"));
+            }
+            let parsed: RawChangeTableInput =
+                serde_json::from_value(raw_for_hash).map_err(|err| {
+                    TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!("Invalid sales.changeTable input: {err}"),
+                    )
+                })?;
+            if parsed.sale_id.is_empty() {
+                return Err(TrpcError::new(TrpcCode::BadRequest, "Sale ID is required")
+                    .with_zod_field_error("saleId", "Sale ID is required"));
+            }
+            if let Some(ref tid) = parsed.table_id
+                && tid.is_empty()
+            {
+                return Err(
+                    TrpcError::new(TrpcCode::BadRequest, "Table ID must not be empty")
+                        .with_zod_field_error(
+                            "tableId",
+                            "String must contain at least 1 character(s)",
+                        ),
+                );
+            }
+            Ok(parsed)
+        })();
+        let parsed = match parsed {
+            Ok(p) => p,
+            Err(err) => {
+                return settle_failed_sale_command(&db, &tenant_id, "sales.changeTable", &cmd, err);
+            }
         };
 
         let idem_guard = TxIdempotencyGuard {

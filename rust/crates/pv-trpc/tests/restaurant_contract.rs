@@ -495,6 +495,23 @@ async fn restaurant_modifiers_full_lifecycle_bom_groups_and_rbac() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(grp_list["result"]["data"].as_array().unwrap().len(), 2);
+
+    let (st, cashier_grp_list) = call_query(
+        &app,
+        &cashier,
+        "restaurantModifiers.groups",
+        &json!({ "siteId": "s", "includeArchived": true }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        cashier_grp_list["result"]["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["isActive"] == true),
+        "cashier must not see archived groups: {cashier_grp_list}"
+    );
 }
 
 #[tokio::test]
@@ -521,24 +538,30 @@ async fn kds_configuration_routing_and_ticket_transitions() {
     let admin = login_with_device(&app, "m@t.co").await;
     let cashier = login_with_device(&app, "u@t.co").await;
 
-    // 1) TCP printer SSRF policy blocks public IP and localhost.
-    let (st, _) = call_mutation(
-        &app,
-        &admin,
-        "kds.saveStation",
-        &json!({
-            "siteId": "s",
-            "code": "grill",
-            "name": "Parrilla",
-            "isActive": true,
-            "position": 1,
-            "expectedVersion": 0,
-            "printerConfig": { "mode": "tcp", "host": "127.0.0.1", "port": 9100 },
-        }),
-        "kds-bad-tcp",
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // 1) TCP printer SSRF policy blocks loopback, public IP, cloud metadata, IPv6 loopback, and unspecified host.
+    for blocked_host in ["127.0.0.1", "8.8.8.8", "169.254.169.254", "::1", "0.0.0.0"] {
+        let (st, _) = call_mutation(
+            &app,
+            &admin,
+            "kds.saveStation",
+            &json!({
+                "siteId": "s",
+                "code": "grill",
+                "name": "Parrilla",
+                "isActive": true,
+                "position": 1,
+                "expectedVersion": 0,
+                "printerConfig": { "mode": "tcp", "host": blocked_host, "port": 9100 },
+            }),
+            &format!("kds-bad-tcp-{blocked_host}"),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "host {blocked_host} should be rejected"
+        );
+    }
 
     // 2) Valid private LAN TCP station succeeds.
     let (st, st_row) = call_mutation(
@@ -981,4 +1004,667 @@ async fn sales_change_table_moves_service_relocates_kds_and_enforces_invariants(
         board["result"]["data"]["items"][0]["items"][0]["currentTableLabel"],
         "Mesa VIP 5"
     );
+}
+
+#[tokio::test]
+async fn ensure_tenant_site_returns_404_site_not_found_across_kds_and_modifiers() {
+    let shop = Shop::new(
+        "INSERT INTO tenants (id, name, slug, settings, default_currency_code)
+           VALUES ('t2', 'Otro Tenant', 't2', '{\"modules\":{\"dine-in\":true,\"kds\":true}}', 'COP');
+         INSERT INTO companies (id, tenant_id, name) VALUES ('co2', 't2', 'C2');
+         INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+           VALUES
+             ('s-inactive', 't', 'co', 'Sede Cerrada', 0),
+             ('s-other', 't2', 'co2', 'Sede Ajena', 1);",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    for bad_site in ["s-missing", "s-other"] {
+        // restaurantModifiers.* queries
+        for (path, input) in [
+            ("restaurantModifiers.list", json!({ "siteId": bad_site })),
+            ("restaurantModifiers.groups", json!({ "siteId": bad_site })),
+            (
+                "restaurantModifiers.productGroups",
+                json!({ "siteId": bad_site, "productId": "p-any" }),
+            ),
+            (
+                "restaurantModifiers.getBomComponents",
+                json!({ "siteId": bad_site, "catalogId": "c-any" }),
+            ),
+            ("kds.list", json!({ "siteId": bad_site })),
+            ("kds.stations", json!({ "siteId": bad_site })),
+            (
+                "kds.routingTargets",
+                json!({ "siteId": bad_site, "targetKind": "product" }),
+            ),
+        ] {
+            let (st, body) = call_query(&app, &admin, path, &input).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{path} ({bad_site}): {body}");
+            assert_eq!(body["error"]["message"], "Site not found", "{path}");
+            assert!(
+                body["error"]["data"]["errorCode"].is_null(),
+                "{path} should not leak domain errorCode: {body}"
+            );
+        }
+
+        // restaurantModifiers.* and kds.* mutations
+        for (idx, (path, input)) in [
+            (
+                "restaurantModifiers.save",
+                json!({
+                    "siteId": bad_site,
+                    "expectedVersion": 0,
+                    "name": "Extra",
+                    "unitPriceDelta": 1000,
+                    "maxQuantity": 1,
+                    "requiresManager": false,
+                    "isActive": true,
+                }),
+            ),
+            (
+                "restaurantModifiers.saveGroup",
+                json!({
+                    "siteId": bad_site,
+                    "expectedVersion": 0,
+                    "name": "Grupo",
+                    "kind": "extra",
+                    "selection": "single",
+                    "minSelections": 0,
+                    "maxSelections": 1,
+                    "isActive": true,
+                    "catalogIds": ["c-1"],
+                    "productIds": [],
+                }),
+            ),
+            (
+                "kds.saveStation",
+                json!({
+                    "siteId": bad_site,
+                    "code": "grill",
+                    "name": "Parrilla",
+                    "isActive": true,
+                    "position": 1,
+                    "expectedVersion": 0,
+                }),
+            ),
+            (
+                "kds.saveRoutingRule",
+                json!({
+                    "siteId": bad_site,
+                    "targetKind": "product",
+                    "targetId": "p-1",
+                    "expectedRuleId": null,
+                    "expectedVersion": 0,
+                    "route": "exclude",
+                    "stationId": null,
+                }),
+            ),
+            (
+                "kds.removeRoutingRule",
+                json!({
+                    "siteId": bad_site,
+                    "targetKind": "product",
+                    "targetId": "p-1",
+                    "expectedRuleId": null,
+                    "expectedVersion": 0,
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (st, body) = call_mutation(
+                &app,
+                &admin,
+                path,
+                &input,
+                &format!("bad-site-{bad_site}-{idx}"),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{path} ({bad_site}): {body}");
+            assert_eq!(body["error"]["message"], "Site not found", "{path}");
+            assert!(
+                body["error"]["data"]["errorCode"].is_null(),
+                "{path} should not leak domain errorCode: {body}"
+            );
+        }
+    }
+
+    // Inactive site owned by the caller's tenant still passes ensure_tenant_site and hits domain guards.
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "restaurantModifiers.save",
+        &json!({
+            "siteId": "s-inactive",
+            "expectedVersion": 0,
+            "name": "Extra",
+            "unitPriceDelta": 1000,
+            "maxQuantity": 1,
+            "requiresManager": false,
+            "isActive": true,
+        }),
+        "inactive-site-mod",
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "inactive mod: {body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "RESTAURANT_MODIFIER_UNAVAILABLE"
+    );
+
+    let (st, body) = call_query(
+        &app,
+        &admin,
+        "kds.stations",
+        &json!({ "siteId": "s-inactive" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "inactive kds: {body}");
+    assert_eq!(body["error"]["data"]["errorCode"], "KDS_ORDER_NOT_FOUND");
+
+    // Additional RBAC denials for cashier.
+    let (st, _) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantModifiers.saveGroup",
+        &json!({
+            "siteId": "s",
+            "expectedVersion": 0,
+            "name": "Grupo",
+            "kind": "extra",
+            "selection": "single",
+            "minSelections": 0,
+            "maxSelections": 1,
+            "isActive": true,
+            "catalogIds": ["c-1"],
+            "productIds": [],
+        }),
+        "rbac-save-group",
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = call_query(
+        &app,
+        &cashier,
+        "kds.routingTargets",
+        &json!({ "siteId": "s", "targetKind": "product" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, _) = call_mutation(
+        &app,
+        &cashier,
+        "kds.saveStation",
+        &json!({
+            "siteId": "s",
+            "code": "grill",
+            "name": "Parrilla",
+            "isActive": true,
+            "position": 1,
+            "expectedVersion": 0,
+        }),
+        "rbac-save-station",
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn kds_validation_strictness_and_envelope_precedence() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, is_active, created_at, updated_at)
+           VALUES ('tbl-v1', 't', 's', 'Mesa 1', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // 1) Omitted nullable fields in saveRoutingRule / removeRoutingRule must fail deserialization (not domain errors).
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveRoutingRule",
+        &json!({
+            "siteId": "s",
+            "targetKind": "product",
+            "targetId": "p",
+            "expectedVersion": 0,
+            "route": "exclude",
+            "stationId": null,
+        }),
+        "kds-omit-rule-id",
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "omitted expectedRuleId: {body}"
+    );
+    assert!(
+        body["error"]["data"]["errorCode"].is_null()
+            && body["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("expectedRuleId"),
+        "expected deserialization error for expectedRuleId, got: {body}"
+    );
+
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveRoutingRule",
+        &json!({
+            "siteId": "s",
+            "targetKind": "product",
+            "targetId": "p",
+            "expectedRuleId": null,
+            "expectedVersion": 0,
+            "route": "exclude",
+        }),
+        "kds-omit-station-id",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "omitted stationId: {body}");
+    assert!(
+        body["error"]["data"]["errorCode"].is_null()
+            && body["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("stationId"),
+        "expected deserialization error for stationId, got: {body}"
+    );
+
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "kds.removeRoutingRule",
+        &json!({
+            "siteId": "s",
+            "targetKind": "product",
+            "targetId": "p",
+            "expectedVersion": 0,
+        }),
+        "kds-remove-omit-rule-id",
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "remove omitted expectedRuleId: {body}"
+    );
+    assert!(
+        body["error"]["data"]["errorCode"].is_null()
+            && body["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("expectedRuleId"),
+        "expected deserialization error for expectedRuleId on remove, got: {body}"
+    );
+
+    // 2) printerConfig.host max length (253) enforced for non-TCP modes too.
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "kds.saveStation",
+        &json!({
+            "siteId": "s",
+            "code": "grill",
+            "name": "Parrilla",
+            "isActive": true,
+            "position": 1,
+            "expectedVersion": 0,
+            "printerConfig": { "mode": "site_printer", "host": "a".repeat(254) },
+        }),
+        "kds-long-host-site-printer",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "long host non-tcp: {body}");
+
+    // 3) printPrecheck and sales.changeTable run envelope check before input validation.
+    for (path, bad_input) in [
+        (
+            "restaurantServices.printPrecheck",
+            json!({ "tableId": "tbl-v1", "tipPercent": 150 }),
+        ),
+        ("sales.changeTable", json!({ "saleId": "sale-x" })),
+    ] {
+        let req = Request::post(format!("/api/trpc/{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", admin.token))
+            .header(header::COOKIE, &admin.cookie)
+            .header("x-csrf-token", &admin.csrf)
+            .header("x-site-id", "s")
+            .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+            .body(Body::from(bad_input.to_string()))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let body = body_json(resp).await;
+        assert_eq!(
+            body["error"]["data"]["errorCode"], "DEVICE_NOT_REGISTERED",
+            "{path} should check device/envelope before input validation (status {status}): {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinement() {
+    let shop = Shop::new(
+        "INSERT INTO sites (id, tenant_id, company_id, name, is_active) VALUES ('s2', 't', 'co', 'Sede B', 1);
+         INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES
+             ('tbl-a', 't', 's', 'Mesa A', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-null-cap', 't', 's', 'Mesa Patio', NULL, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-b', 't', 's2', 'Mesa B', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-b-booked', 't', 's2', 'Mesa B Res', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+           VALUES ('p-soup', 't', 'Sopa', 'SOP-1', 12000, 4000, 1, 1);
+         INSERT INTO sales (id, tenant_id, sale_number, cash_session_id, created_by, subtotal, tax_amount, discount_amount, service_charge_amount, total, status, table_id, suspended_at, suspended_by, suspended_label, currency_code)
+           VALUES ('sale-a', 't', 'V-100', 'cs', 'u', 12000, 0, 0, 0, 12000, 'draft', 'tbl-a', '2026-12-30T12:00:00.000Z', 'u', 'Mesa A', 'COP');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, quantity, unit_price, total, product_name_snapshot)
+           VALUES ('si-a', 'sale-a', 'p-soup', 'un', 1, 12000, 12000, 'Sopa');
+         INSERT INTO restaurant_services (id, tenant_id, site_id, table_id, status, guest_count, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('svc-a', 't', 's', 'tbl-a', 'open', 3, 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_checks (id, tenant_id, service_id, sale_id, label, status, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('chk-a', 't', 'svc-a', 'sale-a', 'Mesa A', 'open', 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_check_lines (id, tenant_id, check_id, sale_item_id, created_at)
+           VALUES ('cl-a', 't', 'chk-a', 'si-a', '2026-12-30T12:00:00.000Z');
+         INSERT INTO kds_orders (id, tenant_id, site_id, sale_id, table_id, table_label, sale_number, station, station_name, dispatch_key, snapshot_version, version, items_json, status, created_at, updated_at)
+           VALUES ('kds-a', 't', 's', 'sale-a', 'tbl-a', 'Mesa A', 'V-100', 'main', 'Cocina', 'dk-a', 2, 1, '[{\"saleItemId\":\"si-a\",\"productId\":\"p-soup\",\"productName\":\"Sopa\",\"quantity\":1,\"unitLabel\":null,\"notes\":null,\"roundId\":null,\"roundLabel\":null,\"courseKey\":null,\"dinerLabel\":null,\"modifiers\":[]}]', 'pending', '2026-12-30T12:01:00.000Z', '2026-12-30T12:01:00.000Z');
+         INSERT INTO kds_order_lines (id, tenant_id, order_id, source_sale_item_id, product_id, product_name, quantity, modifiers, current_sale_id, current_table_id, current_table_label, status, version, created_at, updated_at)
+           VALUES ('kl-a', 't', 'kds-a', 'si-a', 'p-soup', 'Sopa', 1, '[]', 'sale-a', 'tbl-a', 'Mesa A', 'pending', 1, '2026-12-30T12:01:00.000Z', '2026-12-30T12:01:00.000Z');
+         INSERT INTO restaurant_reservations (id, tenant_id, site_id, table_id, guest_name, party_size, starts_at, ends_at, status, version, created_at, updated_at)
+           VALUES ('res-booked', 't', 's', 'tbl-null-cap', 'Reserva Booked', 2, '2020-01-01T00:00:00.000Z', '2099-01-01T00:00:00.000Z', 'booked', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO site_peripherals (id, tenant_id, site_id, display_name, kind, driver, config_json, is_active, created_at, updated_at)
+           VALUES ('per-escpos', 't', 's', 'Caja Thermal', 'printer', 'escpos', '{}', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO devices (id, tenant_id, kind, name, registered_by_user_id, active_user_id, identity_version, authority_role, paired_site_id, is_active, created_at, updated_at)
+           VALUES ('dev-paired-b', 't', 'web', 'Caja Sede B', 'm', NULL, 1, 'hub_client', 's2', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // 1) Unpaired caller with missing or invalid x-site-id on multi-site tenant gets RESTAURANT_TABLE_NOT_FOUND.
+    for site_hdr in [None, Some("s-missing")] {
+        let encoded: String = url::form_urlencoded::byte_serialize(
+            json!({ "tableId": "tbl-a" }).to_string().as_bytes(),
+        )
+        .collect();
+        let mut req = Request::get(format!(
+            "/api/trpc/restaurantServices.getPrecheck?input={encoded}"
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {}", cashier.token))
+        .header(header::COOKIE, &cashier.cookie)
+        .header("x-device-id", &cashier.device_id);
+        if let Some(sh) = site_hdr {
+            req = req.header("x-site-id", sh);
+        }
+        let resp = app
+            .clone()
+            .oneshot(
+                req.extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = body_json(resp).await;
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "getPrecheck ({site_hdr:?}): {body}"
+        );
+        assert_eq!(
+            body["error"]["data"]["errorCode"],
+            "RESTAURANT_TABLE_NOT_FOUND"
+        );
+
+        let envelope = json!({
+            "operationId": if site_hdr.is_none() { "11111111-1111-4111-8111-111111111111" } else { "22222222-2222-4222-8222-222222222222" },
+            "idempotencyKey": if site_hdr.is_none() { "33333333-3333-4333-8333-333333333333" } else { "44444444-4444-4444-8444-444444444444" },
+            "clientCreatedAt": "2026-12-30T12:00:00.000Z",
+        });
+        let mut mreq = Request::post("/api/trpc/restaurantServices.printPrecheck")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", cashier.token))
+            .header(header::COOKIE, &cashier.cookie)
+            .header("x-csrf-token", &cashier.csrf)
+            .header("x-device-id", &cashier.device_id)
+            .header("x-puntovivo-envelope", envelope.to_string());
+        if let Some(sh) = site_hdr {
+            mreq = mreq.header("x-site-id", sh);
+        }
+        let mresp = app
+            .clone()
+            .oneshot(
+                mreq.extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+                    .body(Body::from(
+                        json!({ "tableId": "tbl-a", "markBillRequested": true }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mstatus = mresp.status();
+        let mbody = body_json(mresp).await;
+        assert_eq!(
+            mstatus,
+            StatusCode::NOT_FOUND,
+            "printPrecheck ({site_hdr:?}): {mbody}"
+        );
+        assert_eq!(
+            mbody["error"]["data"]["errorCode"],
+            "RESTAURANT_TABLE_NOT_FOUND"
+        );
+    }
+
+    // 2) printPrecheck at ESC/POS site delegates cleanly with zero idempotency/operation/audit writes.
+    let (st, fb_body) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.printPrecheck",
+        &json!({ "tableId": "tbl-a", "tipPercent": 10, "markBillRequested": true }),
+        "rs-print-escpos-fallback",
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "fallback without upstream: {fb_body}"
+    );
+    assert!(
+        fb_body["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("No procedure found on path"),
+        "expected FallbackToFastify marker, got: {fb_body}"
+    );
+    let db_conn = Connection::open(&shop.config.db_path).unwrap();
+    let idem_count: i64 = db_conn
+        .query_row(
+            "SELECT COUNT(*) FROM idempotency_keys WHERE operation_kind = 'restaurantServices.printPrecheck'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        idem_count, 2,
+        "only the 2 null-site calls should have reserved idempotency keys, not the ESC/POS fallback"
+    );
+    let bill_req: Option<String> = db_conn
+        .query_row(
+            "SELECT bill_requested_at FROM restaurant_services WHERE id = 'svc-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(bill_req.is_none());
+
+    // 3) Paired terminal confinement (DEVICE_PAIRED_SITE_MISMATCH) + non-string siteId rejection on kds.list.
+    let paired_b = AuthSession {
+        token: admin.token.clone(),
+        cookie: admin.cookie.clone(),
+        csrf: admin.csrf.clone(),
+        device_id: "dev-paired-b".to_string(),
+    };
+    let encoded_bad: String =
+        url::form_urlencoded::byte_serialize(json!({ "siteId": 123 }).to_string().as_bytes())
+            .collect();
+    let req = Request::get(format!("/api/trpc/kds.list?input={encoded_bad}"))
+        .header(header::AUTHORIZATION, format!("Bearer {}", paired_b.token))
+        .header(header::COOKIE, &paired_b.cookie)
+        .header("x-site-id", "s2")
+        .header("x-device-id", &paired_b.device_id)
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "non-string siteId on kds.list must not be overwritten"
+    );
+
+    for (path, input, is_query) in [
+        (
+            "kds.markReady",
+            json!({ "id": "kds-a", "expectedVersion": 1 }),
+            false,
+        ),
+        (
+            "restaurantServices.getTableState",
+            json!({ "tableId": "tbl-a" }),
+            true,
+        ),
+        (
+            "sales.changeTable",
+            json!({ "saleId": "sale-a", "tableId": "tbl-b" }),
+            false,
+        ),
+    ] {
+        let (st, body) = if is_query {
+            let enc: String =
+                url::form_urlencoded::byte_serialize(input.to_string().as_bytes()).collect();
+            let qreq = Request::get(format!("/api/trpc/{path}?input={enc}"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", paired_b.token))
+                .header(header::COOKIE, &paired_b.cookie)
+                .header("x-site-id", "s2")
+                .header("x-device-id", &paired_b.device_id)
+                .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+                .body(Body::empty())
+                .unwrap();
+            let qresp = app.clone().oneshot(qreq).await.unwrap();
+            (qresp.status(), body_json(qresp).await)
+        } else {
+            let env = json!({
+                "operationId": "55555555-5555-4555-8555-555555555555",
+                "idempotencyKey": "66666666-6666-4666-8666-666666666666",
+                "clientCreatedAt": "2026-12-30T12:00:00.000Z",
+            });
+            let mreq = Request::post(format!("/api/trpc/{path}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", paired_b.token))
+                .header(header::COOKIE, &paired_b.cookie)
+                .header("x-csrf-token", &paired_b.csrf)
+                .header("x-site-id", "s2")
+                .header("x-device-id", &paired_b.device_id)
+                .header("x-puntovivo-envelope", env.to_string())
+                .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+                .body(Body::from(input.to_string()))
+                .unwrap();
+            let mresp = app.clone().oneshot(mreq).await.unwrap();
+            (mresp.status(), body_json(mresp).await)
+        };
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path} paired mismatch: {body}");
+        assert_eq!(
+            body["error"]["data"]["errorCode"],
+            "DEVICE_PAIRED_SITE_MISMATCH"
+        );
+    }
+
+    // 4) sales.changeTable: cross-site target rejected, booked reservation hold enforced,
+    //    then nullable seat_count target succeeds and persists audit_logs + kds_order_events + kds_outbox.
+    let (st, cross) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-a", "tableId": "tbl-b" }),
+        "ct-cross-site",
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "cross-site target: {cross}");
+    assert_eq!(
+        cross["error"]["data"]["errorCode"],
+        "RESTAURANT_TABLE_NOT_FOUND"
+    );
+
+    let (st, booked) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-a", "tableId": "tbl-null-cap" }),
+        "ct-booked-hold",
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "booked hold: {booked}");
+    assert_eq!(
+        booked["error"]["data"]["errorCode"],
+        "RESERVATION_TABLE_HELD"
+    );
+
+    db_conn
+        .execute(
+            "DELETE FROM restaurant_reservations WHERE id = 'res-booked'",
+            [],
+        )
+        .unwrap();
+    let (st, moved) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-a", "tableId": "tbl-null-cap" }),
+        "ct-null-cap-ok",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "null seat_count move: {moved}");
+    let sale_audit: i64 = db_conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs WHERE action = 'sale.changeTable' AND resource_id = 'sale-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let kds_audit: i64 = db_conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs WHERE action = 'kds.order.relocated' AND resource_id = 'kds-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let kds_events: i64 = db_conn
+        .query_row(
+            "SELECT COUNT(*) FROM kds_order_events WHERE order_id = 'kds-a' AND kind = 'relocated'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let kds_outbox: i64 = db_conn
+        .query_row(
+            "SELECT COUNT(*) FROM kds_outbox o
+             INNER JOIN kds_order_events e ON e.id = o.event_id
+             WHERE e.order_id = 'kds-a'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(sale_audit, 1);
+    assert_eq!(kds_audit, 1);
+    assert_eq!(kds_events, 1);
+    assert_eq!(kds_outbox, 1);
 }
