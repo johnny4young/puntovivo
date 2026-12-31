@@ -578,6 +578,17 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("workforce.schedulePlans.publish", ProcedureKind::Mutation),
     ("operations.acknowledgeAlert", ProcedureKind::Mutation),
     ("operations.retryAlertDelivery", ProcedureKind::Mutation),
+    ("ownerPush.status", ProcedureKind::Query),
+    ("ownerPush.subscribe", ProcedureKind::Mutation),
+    ("ownerPush.unsubscribe", ProcedureKind::Mutation),
+    ("events.getContract", ProcedureKind::Query),
+    ("events.listSubscriptions", ProcedureKind::Query),
+    ("events.createSubscription", ProcedureKind::Mutation),
+    ("events.disableSubscription", ProcedureKind::Mutation),
+    ("events.revokeSubscription", ProcedureKind::Mutation),
+    ("events.listDeliveries", ProcedureKind::Query),
+    ("events.retryDelivery", ProcedureKind::Mutation),
+    ("events.peekOutbox", ProcedureKind::Query),
 ];
 
 #[derive(Debug, Clone)]
@@ -1836,6 +1847,23 @@ async fn dispatch_rust_procedure(
         "workforce.schedulePlans.publish" => {
             procedures::workforce_schedule_plans::publish(state, ctx, input).await
         }
+        "ownerPush.status" => procedures::owner_push::status(state, ctx, input).await,
+        "ownerPush.subscribe" => procedures::owner_push::subscribe(state, ctx, input).await,
+        "ownerPush.unsubscribe" => procedures::owner_push::unsubscribe(state, ctx, input).await,
+        "events.getContract" => procedures::events::get_contract(state, ctx).await,
+        "events.listSubscriptions" => procedures::events::list_subscriptions(state, ctx).await,
+        "events.createSubscription" => {
+            procedures::events::create_subscription(state, ctx, input).await
+        }
+        "events.disableSubscription" => {
+            procedures::events::disable_subscription(state, ctx, input).await
+        }
+        "events.revokeSubscription" => {
+            procedures::events::revoke_subscription(state, ctx, input).await
+        }
+        "events.listDeliveries" => procedures::events::list_deliveries(state, ctx, input).await,
+        "events.retryDelivery" => procedures::events::retry_delivery(state, ctx, input).await,
+        "events.peekOutbox" => procedures::events::peek_outbox(state, ctx, input).await,
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)

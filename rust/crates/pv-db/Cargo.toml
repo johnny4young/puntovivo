@@ -19,6 +19,7 @@ hmac.workspace = true
 icu_properties.workspace = true
 qrcode.workspace = true
 rand.workspace = true
+ring.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
