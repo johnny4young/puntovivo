@@ -2319,7 +2319,7 @@ fn claim_manager_approval_grant(
     let req: Option<ReqRow> = conn
         .query_row(
             "SELECT id, site_id, action, resource_type, resource_id, status,
-                    decided_by, approvals, required_approvals, grant_expires_at
+                    decided_by, approval_evidence, required_approvals, grant_expires_at
              FROM manager_approval_requests
              WHERE id = ?1 AND tenant_id = ?2 AND requester_id = ?3
              LIMIT 1",
