@@ -885,11 +885,12 @@ pub fn confine_to_paired_site(
             None | Some(Value::Null) => Map::new(),
             other => return Ok(other),
         };
-        let has_site = map
-            .get("siteId")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_site {
+        let should_inject_site = match map.get("siteId") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => s.is_empty(),
+            _ => false,
+        };
+        if should_inject_site {
             map.insert("siteId".to_string(), Value::String(paired_site.to_string()));
         }
         return Ok(Some(Value::Object(map)));

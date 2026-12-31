@@ -279,7 +279,9 @@ pub async fn list(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out = list_restaurant_modifiers(
                 conn,
                 &tenant_id,
@@ -448,16 +450,30 @@ pub async fn save(
     let anchor = state.audit_anchor.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let site_check = db.with_conn(|conn| ensure_tenant_site(conn, &tenant_id, &args.site_id));
-        if let Err(e) = site_check {
-            let err = TrpcError::from(e);
-            crate::envelope::finish_critical_command_err(
-                &db,
-                &tenant_id,
-                "restaurantModifiers.save",
-                &cmd,
-                &err,
-            );
-            return Err(err);
+        match site_check {
+            Ok(true) => {}
+            Ok(false) => {
+                let err = TrpcError::new(TrpcCode::NotFound, "Site not found");
+                crate::envelope::finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "restaurantModifiers.save",
+                    &cmd,
+                    &err,
+                );
+                return Err(err);
+            }
+            Err(e) => {
+                let err = TrpcError::from(e);
+                crate::envelope::finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "restaurantModifiers.save",
+                    &cmd,
+                    &err,
+                );
+                return Err(err);
+            }
         }
 
         let idem_guard = TxIdempotencyGuard {
@@ -554,7 +570,9 @@ pub async fn groups(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out =
                 list_restaurant_modifier_groups(conn, &tenant_id, &site_id, include_archived)?;
             let val = serde_json::to_value(out)
@@ -620,7 +638,9 @@ pub async fn product_groups(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out = product_modifier_groups(conn, &tenant_id, &site_id, &product_id)?;
             let val = serde_json::to_value(out)
                 .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
@@ -808,16 +828,30 @@ pub async fn save_group(
     let anchor = state.audit_anchor.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let site_check = db.with_conn(|conn| ensure_tenant_site(conn, &tenant_id, &args.site_id));
-        if let Err(e) = site_check {
-            let err = TrpcError::from(e);
-            crate::envelope::finish_critical_command_err(
-                &db,
-                &tenant_id,
-                "restaurantModifiers.saveGroup",
-                &cmd,
-                &err,
-            );
-            return Err(err);
+        match site_check {
+            Ok(true) => {}
+            Ok(false) => {
+                let err = TrpcError::new(TrpcCode::NotFound, "Site not found");
+                crate::envelope::finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "restaurantModifiers.saveGroup",
+                    &cmd,
+                    &err,
+                );
+                return Err(err);
+            }
+            Err(e) => {
+                let err = TrpcError::from(e);
+                crate::envelope::finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "restaurantModifiers.saveGroup",
+                    &cmd,
+                    &err,
+                );
+                return Err(err);
+            }
         }
 
         let idem_guard = TxIdempotencyGuard {
@@ -921,7 +955,9 @@ pub async fn get_bom_components(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out =
                 get_modifier_bom_components(conn, &tenant_id, &site_id, &catalog_id, show_cost)?;
             let val = serde_json::to_value(out)

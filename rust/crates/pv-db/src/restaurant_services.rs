@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
@@ -36,6 +36,7 @@ pub enum RestaurantServiceError {
         message: &'static str,
         details: Option<Value>,
     },
+    FallbackEscpos,
     Db(DbError),
 }
 
@@ -51,9 +52,30 @@ impl From<rusqlite::Error> for RestaurantServiceError {
     }
 }
 
+fn deserialize_whole_i64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let val = Value::deserialize(d)?;
+    match val {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                return Ok(i);
+            }
+            if let Some(f) = n.as_f64()
+                && f.is_finite()
+                && f.fract() == 0.0
+                && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&f)
+            {
+                return Ok(f as i64);
+            }
+            Err(serde::de::Error::custom("expected integer"))
+        }
+        _ => Err(serde::de::Error::custom("expected integer")),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingRoundEntry {
+    #[serde(deserialize_with = "deserialize_whole_i64")]
     pub items: i64,
     pub since: String,
     pub seen_at: String,
@@ -286,7 +308,16 @@ pub struct PrintPrecheckResult {
 
 fn parse_service_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RestaurantServiceRow> {
     let raw_pending: Option<String> = r.get(12)?;
-    let pending_rounds = raw_pending.and_then(|s| serde_json::from_str(&s).ok());
+    let pending_rounds = match raw_pending {
+        Some(s) => Some(serde_json::from_str(&s).map_err(|err| {
+            rusqlite::Error::FromSqlConversionFailure(
+                12,
+                rusqlite::types::Type::Text,
+                Box::new(err),
+            )
+        })?),
+        None => None,
+    };
     Ok(RestaurantServiceRow {
         id: r.get(0)?,
         tenant_id: r.get(1)?,
@@ -1327,10 +1358,24 @@ pub struct PrecheckBuildArgs<'a> {
     pub tip_percent: f64,
 }
 
+pub fn build_restaurant_precheck_snapshot(
+    conn: &mut Connection,
+    args: &PrecheckBuildArgs<'_>,
+) -> Result<RestaurantPrecheckDocument, RestaurantServiceError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    build_restaurant_precheck(&tx, args)
+}
+
 pub fn build_restaurant_precheck(
     conn: &Connection,
     args: &PrecheckBuildArgs<'_>,
 ) -> Result<RestaurantPrecheckDocument, RestaurantServiceError> {
+    if args.caller_site_id.is_none() {
+        return Err(RestaurantServiceError::NotFound {
+            error_code: "RESTAURANT_TABLE_NOT_FOUND",
+            message: "Restaurant table was not found at the active site",
+        });
+    }
     let tip_percent = round_money(args.tip_percent);
     let (table, service_opt) = find_active_table_and_open_service(
         conn,
@@ -1668,8 +1713,12 @@ pub fn build_restaurant_precheck(
 pub fn site_has_active_escpos_printer(
     conn: &Connection,
     tenant_id: &str,
+    caller_site_id: Option<&str>,
     table_id: &str,
 ) -> Result<bool, DbError> {
+    let Some(site_id) = caller_site_id else {
+        return Ok(false);
+    };
     let found: Option<String> = conn
         .query_row(
             "SELECT sp.id
@@ -1680,9 +1729,12 @@ pub fn site_has_active_escpos_printer(
               AND sp.kind = 'printer'
               AND sp.driver = 'escpos'
               AND sp.is_active = 1
-             WHERE rt.id = ?1 AND rt.tenant_id = ?2
+             WHERE rt.id = ?1
+               AND rt.tenant_id = ?2
+               AND rt.site_id = ?3
+               AND rt.is_active = 1
              LIMIT 1",
-            params![table_id, tenant_id],
+            params![table_id, tenant_id, site_id],
             |r| r.get(0),
         )
         .optional()?;
@@ -1699,6 +1751,9 @@ pub fn print_browser_precheck_tx(
 ) -> Result<PrintPrecheckResult, RestaurantServiceError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let precheck = build_restaurant_precheck(&tx, args)?;
+    if site_has_active_escpos_printer(&tx, args.tenant_id, args.caller_site_id, args.table_id)? {
+        return Err(RestaurantServiceError::FallbackEscpos);
+    }
     let now = now_iso_utc();
 
     let table_site_id: String = tx.query_row(
@@ -1785,4 +1840,212 @@ pub fn print_browser_precheck_tx(
 
     tx.commit()?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::idempotency::CommandIdentity;
+
+    fn minimal_service_conn(pending_rounds: Option<&str>) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE restaurant_services (
+               id TEXT PRIMARY KEY,
+               tenant_id TEXT NOT NULL,
+               site_id TEXT NOT NULL,
+               table_id TEXT NOT NULL,
+               status TEXT NOT NULL,
+               guest_count INTEGER,
+               opened_by TEXT,
+               opened_at TEXT NOT NULL,
+               closed_by TEXT,
+               closed_at TEXT,
+               bill_requested_at TEXT,
+               bill_requested_by TEXT,
+               pending_rounds TEXT,
+               version INTEGER NOT NULL,
+               created_at TEXT NOT NULL,
+               updated_at TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO restaurant_services VALUES
+             ('svc-1', 't', 's', 'tbl-1', 'open', 2, 'u', '2026-12-30T10:00:00.000Z',
+              NULL, NULL, NULL, NULL, ?1, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z')",
+            params![pending_rounds],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn parse_service_row_accepts_whole_float_items_and_rejects_corrupt_json() {
+        let valid_float = r#"{"w1":{"items":2.0,"since":"2026-12-30T10:00:00.000Z","seenAt":"2026-12-30T10:01:00.000Z"}}"#;
+        let conn = minimal_service_conn(Some(valid_float));
+        let row = conn
+            .query_row(
+                "SELECT id, tenant_id, site_id, table_id, status, guest_count, opened_by,
+                        opened_at, closed_by, closed_at, bill_requested_at, bill_requested_by,
+                        pending_rounds, version, created_at, updated_at
+                 FROM restaurant_services WHERE id = 'svc-1'",
+                [],
+                parse_service_row,
+            )
+            .unwrap();
+        assert_eq!(row.pending_rounds.unwrap()["w1"].items, 2);
+
+        let corrupt = minimal_service_conn(Some("{not valid json"));
+        let err = corrupt.query_row(
+            "SELECT id, tenant_id, site_id, table_id, status, guest_count, opened_by,
+                    opened_at, closed_by, closed_at, bill_requested_at, bill_requested_by,
+                    pending_rounds, version, created_at, updated_at
+             FROM restaurant_services WHERE id = 'svc-1'",
+            [],
+            parse_service_row,
+        );
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn build_precheck_requires_caller_site_id() {
+        let conn = Connection::open_in_memory().unwrap();
+        let args = PrecheckBuildArgs {
+            tenant_id: "t",
+            caller_site_id: None,
+            actor_id: "u",
+            table_id: "tbl-1",
+            check_id: None,
+            tip_percent: 10.0,
+        };
+        match build_restaurant_precheck(&conn, &args) {
+            Err(RestaurantServiceError::NotFound {
+                error_code,
+                message,
+            }) => {
+                assert_eq!(error_code, "RESTAURANT_TABLE_NOT_FOUND");
+                assert_eq!(message, "Restaurant table was not found at the active site");
+            }
+            other => panic!("expected RESTAURANT_TABLE_NOT_FOUND, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn print_browser_precheck_tx_rolls_back_when_escpos_printer_appears_in_tx() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tenants (id TEXT PRIMARY KEY, name TEXT NOT NULL, settings TEXT, default_currency_code TEXT);
+             CREATE TABLE tenant_locale_settings (tenant_id TEXT PRIMARY KEY, country_code TEXT NOT NULL);
+             CREATE TABLE sites (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, is_active INTEGER NOT NULL);
+             CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL);
+             CREATE TABLE cash_sessions (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, site_id TEXT NOT NULL);
+             CREATE TABLE products (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL);
+             CREATE TABLE restaurant_tables (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, site_id TEXT NOT NULL,
+               name TEXT NOT NULL, seat_count INTEGER, is_active INTEGER NOT NULL,
+               created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE restaurant_services (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, site_id TEXT NOT NULL,
+               table_id TEXT NOT NULL, status TEXT NOT NULL, guest_count INTEGER,
+               opened_by TEXT, opened_at TEXT NOT NULL, closed_by TEXT, closed_at TEXT,
+               bill_requested_at TEXT, bill_requested_by TEXT, pending_rounds TEXT,
+               version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE sales (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, sale_number TEXT NOT NULL,
+               cash_session_id TEXT, created_by TEXT, subtotal REAL NOT NULL,
+               tax_amount REAL NOT NULL, discount_amount REAL NOT NULL,
+               service_charge_amount REAL NOT NULL, total REAL NOT NULL,
+               status TEXT NOT NULL, table_id TEXT, currency_code TEXT
+             );
+             CREATE TABLE restaurant_checks (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, service_id TEXT NOT NULL,
+               sale_id TEXT NOT NULL, label TEXT NOT NULL, status TEXT NOT NULL,
+               opened_by TEXT, opened_at TEXT NOT NULL, closed_by TEXT, closed_at TEXT,
+               version INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE restaurant_diners (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, service_id TEXT NOT NULL,
+               seat_number INTEGER
+             );
+             CREATE TABLE sale_items (
+               id TEXT PRIMARY KEY, sale_id TEXT NOT NULL, product_id TEXT NOT NULL,
+               unit_id TEXT, quantity REAL NOT NULL, unit_price REAL NOT NULL,
+               tax_amount REAL NOT NULL DEFAULT 0, discount_amount REAL NOT NULL DEFAULT 0,
+               total REAL NOT NULL, product_name_snapshot TEXT, notes TEXT
+             );
+             CREATE TABLE restaurant_check_lines (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, check_id TEXT NOT NULL,
+               sale_item_id TEXT NOT NULL, diner_id TEXT, created_at TEXT NOT NULL
+             );
+             CREATE TABLE restaurant_line_modifiers (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, check_line_id TEXT NOT NULL,
+               name TEXT NOT NULL, quantity REAL NOT NULL, unit_price_delta REAL NOT NULL,
+               group_kind TEXT, position INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE site_peripherals (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, site_id TEXT NOT NULL,
+               kind TEXT NOT NULL, driver TEXT NOT NULL, is_active INTEGER NOT NULL
+             );
+             CREATE TABLE audit_logs (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, action TEXT NOT NULL
+             );
+             INSERT INTO tenants VALUES ('t', 'Restaurante Test', '{\"modules\":{\"dine-in\":true}}', 'COP');
+             INSERT INTO tenant_locale_settings VALUES ('t', 'CO');
+             INSERT INTO sites VALUES ('s', 't', 'Sede Principal', 1);
+             INSERT INTO users VALUES ('u', 't', 'Mesero');
+             INSERT INTO products VALUES ('p-1', 't', 'Sopa');
+             INSERT INTO restaurant_tables VALUES ('tbl-1', 't', 's', 'Mesa 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+             INSERT INTO restaurant_services VALUES ('svc-1', 't', 's', 'tbl-1', 'open', 2, 'u', '2026-12-30T10:00:00.000Z', NULL, NULL, NULL, NULL, NULL, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+             INSERT INTO sales VALUES ('sale-1', 't', 'V-001', NULL, 'u', 10000, 0, 0, 0, 10000, 'draft', 'tbl-1', 'COP');
+             INSERT INTO restaurant_checks VALUES ('chk-1', 't', 'svc-1', 'sale-1', 'Mesa 1', 'open', 'u', '2026-12-30T10:00:00.000Z', NULL, NULL, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+             INSERT INTO sale_items VALUES ('si-1', 'sale-1', 'p-1', 'un', 1, 10000, 0, 0, 10000, 'Sopa', NULL);
+             INSERT INTO restaurant_check_lines VALUES ('cl-1', 't', 'chk-1', 'si-1', NULL, '2026-12-30T10:00:00.000Z');
+             INSERT INTO site_peripherals VALUES ('per-1', 't', 's', 'printer', 'escpos', 1);",
+        )
+        .unwrap();
+
+        let args = PrecheckBuildArgs {
+            tenant_id: "t",
+            caller_site_id: Some("s"),
+            actor_id: "u",
+            table_id: "tbl-1",
+            check_id: None,
+            tip_percent: 10.0,
+        };
+        let identity = CommandIdentity {
+            user_id: "u",
+            role: "cashier",
+            session_version: 1,
+            device_identity_version: 1,
+        };
+        let idem_guard = TxIdempotencyGuard {
+            device_id: "dev-1",
+            identity,
+            idempotency_key: "key-1",
+            operation_kind: "restaurantServices.printPrecheck",
+            reservation_id: "res-1",
+            request_hash: "hash-1",
+        };
+        let res = print_browser_precheck_tx(&mut conn, None, &args, true, "op-1", &idem_guard);
+        assert!(
+            matches!(res, Err(RestaurantServiceError::FallbackEscpos)),
+            "expected FallbackEscpos, got {res:?}"
+        );
+
+        let bill_req: Option<String> = conn
+            .query_row(
+                "SELECT bill_requested_at FROM restaurant_services WHERE id = 'svc-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let audit_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))
+            .unwrap();
+        assert!(bill_req.is_none());
+        assert_eq!(audit_count, 0);
+    }
 }

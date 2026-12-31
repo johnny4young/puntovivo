@@ -12,8 +12,8 @@ use pv_db::restaurant_ordering::{
 };
 use pv_db::restaurant_services::{
     DEFAULT_PRECHECK_TIP_PERCENT, PrecheckBuildArgs, RestaurantServiceError,
-    build_restaurant_precheck, get_table_state, print_browser_precheck_tx, set_bill_requested_tx,
-    set_pending_round_tx, site_has_active_escpos_printer,
+    build_restaurant_precheck_snapshot, get_table_state, print_browser_precheck_tx,
+    set_bill_requested_tx, set_pending_round_tx, site_has_active_escpos_printer,
 };
 use pv_db::restaurant_split::{
     CheckVersionView, RESTAURANT_REGROUP_MAX_ACCOUNTS, RegroupAccountTarget, RegroupChecksArgs,
@@ -29,7 +29,8 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
     CriticalCommandGate, abort_critical_command_for_fallback, begin_critical_command_async,
-    finish_critical_command_ok,
+    finish_critical_command_err_async, finish_critical_command_ok,
+    try_abort_critical_command_for_fallback,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
@@ -59,6 +60,10 @@ fn map_service_err(err: RestaurantServiceError) -> TrpcError {
             }
             e
         }
+        RestaurantServiceError::FallbackEscpos => TrpcError::new(
+            TrpcCode::InternalServerError,
+            "ESC/POS printer requires Fastify fallback",
+        ),
         RestaurantServiceError::Db(e) => TrpcError::from(e),
     }
 }
@@ -806,7 +811,7 @@ pub async fn get_precheck(
                     check_id: check_id.as_deref(),
                     tip_percent,
                 };
-                build_restaurant_precheck(conn, &args)
+                build_restaurant_precheck_snapshot(conn, &args)
             })
             .map_err(map_service_err)?;
         let val = serde_json::to_value(out)
@@ -836,37 +841,36 @@ pub async fn print_precheck(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    let parsed: PrintPrecheckInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid restaurantServices.printPrecheck input: {err}"),
-            )));
+    let site_id = ctx.site_id.clone();
+
+    // Check ESC/POS fallback before reserving idempotency state so fallback stays side-effect-free.
+    let table_id_hint = raw_for_hash
+        .get("tableId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let (Some(sid), Some(tid)) = (site_id.clone(), table_id_hint) {
+        let db = state.db.clone();
+        let tenant_check = tenant_id.clone();
+        let has_escpos = tokio::task::spawn_blocking(move || {
+            db.with_conn(|conn| {
+                site_has_active_escpos_printer(conn, &tenant_check, Some(&sid), &tid)
+            })
+        })
+        .await;
+        match has_escpos {
+            Ok(Ok(true)) => return ProcedureOutcome::FallbackToFastify,
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::from(e).for_command()));
+            }
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                )));
+            }
         }
-    };
-    if parsed.table_id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "tableId is required",
-        )
-        .with_zod_field_error("tableId", "tableId is required")));
-    }
-    if let Some(ref cid) = parsed.check_id
-        && cid.is_empty()
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "checkId must not be empty",
-        )
-        .with_zod_field_error("checkId", "checkId must not be empty")));
-    }
-    if !parsed.tip_percent.is_finite() || parsed.tip_percent < 0.0 || parsed.tip_percent > 100.0 {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid tipPercent",
-        )
-        .with_zod_field_error("tipPercent", "Must be between 0 and 100")));
     }
 
     let cmd = match begin_critical_command_async(
@@ -886,7 +890,47 @@ pub async fn print_precheck(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    let site_id = ctx.site_id.clone();
+    let parsed = (|| -> Result<PrintPrecheckInput, TrpcError> {
+        let parsed: PrintPrecheckInput = serde_json::from_value(raw_for_hash).map_err(|err| {
+            TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid restaurantServices.printPrecheck input: {err}"),
+            )
+        })?;
+        if parsed.table_id.is_empty() {
+            return Err(TrpcError::new(TrpcCode::BadRequest, "tableId is required")
+                .with_zod_field_error("tableId", "tableId is required"));
+        }
+        if let Some(ref cid) = parsed.check_id
+            && cid.is_empty()
+        {
+            return Err(
+                TrpcError::new(TrpcCode::BadRequest, "checkId must not be empty")
+                    .with_zod_field_error("checkId", "checkId must not be empty"),
+            );
+        }
+        if !parsed.tip_percent.is_finite() || parsed.tip_percent < 0.0 || parsed.tip_percent > 100.0
+        {
+            return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid tipPercent")
+                .with_zod_field_error("tipPercent", "Must be between 0 and 100"));
+        }
+        Ok(parsed)
+    })();
+    let parsed = match parsed {
+        Ok(p) => p,
+        Err(err) => {
+            finish_critical_command_err_async(
+                &state.db,
+                &tenant_id,
+                "restaurantServices.printPrecheck",
+                cmd,
+                &err,
+            )
+            .await;
+            return ProcedureOutcome::Handled(Err(err));
+        }
+    };
+
     let table_id = parsed.table_id;
     let check_id = parsed.check_id;
     let tip_percent = parsed.tip_percent;
@@ -894,34 +938,6 @@ pub async fn print_precheck(
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        // When an active ESC/POS printer is configured on this site, delegate cleanly to Fastify
-        // so the hardware outbox + thermal printer worker execute end-to-end.
-        let has_escpos = match db
-            .with_conn(|conn| site_has_active_escpos_printer(conn, &tenant_id, &table_id))
-        {
-            Ok(v) => v,
-            Err(e) => {
-                let err = TrpcError::from(e);
-                crate::envelope::finish_critical_command_err(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.printPrecheck",
-                    &cmd,
-                    &err,
-                );
-                return ProcedureOutcome::Handled(Err(err));
-            }
-        };
-        if has_escpos {
-            abort_critical_command_for_fallback(
-                &db,
-                &tenant_id,
-                "restaurantServices.printPrecheck",
-                &cmd,
-            );
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         let idem_guard = TxIdempotencyGuard {
             device_id: &cmd.device_id,
             identity: cmd.identity(),
@@ -960,6 +976,17 @@ pub async fn print_precheck(
                     &[],
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(RestaurantServiceError::FallbackEscpos) => {
+                match try_abort_critical_command_for_fallback(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.printPrecheck",
+                    &cmd,
+                ) {
+                    Ok(()) => ProcedureOutcome::FallbackToFastify,
+                    Err(err) => ProcedureOutcome::Handled(Err(err)),
+                }
             }
             Err(err) => {
                 let trpc_err = map_service_err(err);

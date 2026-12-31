@@ -52,7 +52,7 @@ where
     Ok(Some(Option::deserialize(deserializer)?))
 }
 
-fn map_kds_err(err: KdsError) -> TrpcError {
+pub(crate) fn map_kds_err(err: KdsError) -> TrpcError {
     match err {
         KdsError::BadRequest {
             error_code,
@@ -343,8 +343,10 @@ struct SaveRoutingRuleInput {
     site_id: String,
     target_kind: String,
     target_id: String,
+    #[serde(deserialize_with = "crate::procedures::required_nullable")]
     expected_rule_id: Option<String>,
     expected_version: i64,
+    #[serde(deserialize_with = "crate::procedures::required_nullable")]
     station_id: Option<String>,
     route: String,
 }
@@ -355,6 +357,7 @@ struct RemoveRoutingRuleInput {
     site_id: String,
     target_kind: String,
     target_id: String,
+    #[serde(deserialize_with = "crate::procedures::required_nullable")]
     expected_rule_id: Option<String>,
     expected_version: i64,
 }
@@ -427,7 +430,9 @@ pub async fn list(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out = list_kds_orders(conn, &tenant_id, &site_id, station.as_deref(), limit)?;
             let val = serde_json::to_value(out)
                 .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
@@ -731,7 +736,9 @@ pub async fn stations(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out = list_kds_stations(conn, &tenant_id, &site_id).map_err(map_kds_err)?;
             let val = serde_json::to_value(out)
                 .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
@@ -820,7 +827,9 @@ pub async fn routing_targets(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let args = ListKdsRoutingTargetsArgs {
                 site_id: &site_id,
                 target_kind: &target_kind,
@@ -930,6 +939,15 @@ pub async fn save_station(
                     return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid port")
                         .with_zod_field_error("port", "Port must be between 1 and 65535"));
                 }
+                if let Some(ref h) = raw_cfg.host
+                    && js_string_len(h.trim()) > 253
+                {
+                    return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid host")
+                        .with_zod_field_error(
+                            "printerConfig.host",
+                            "Host must be at most 253 characters",
+                        ));
+                }
                 if raw_cfg.mode == "tcp" {
                     validate_tcp_printer_target(raw_cfg.host.as_deref(), raw_cfg.port)?;
                 }
@@ -964,7 +982,9 @@ pub async fn save_station(
     let anchor = state.audit_anchor.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &args.site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &args.site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out = save_kds_station_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &args)
                 .map_err(map_kds_err)?;
             let val = serde_json::to_value(out)
@@ -1061,7 +1081,9 @@ pub async fn save_routing_rule(
     let anchor = state.audit_anchor.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &args.site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &args.site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let out = save_kds_routing_rule_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &args)
                 .map_err(map_kds_err)?;
             let val = serde_json::to_value(out)
@@ -1143,7 +1165,9 @@ pub async fn remove_routing_rule(
     let anchor = state.audit_anchor.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         db.with_conn(|conn| {
-            ensure_tenant_site(conn, &tenant_id, &args.site_id)?;
+            if !ensure_tenant_site(conn, &tenant_id, &args.site_id)? {
+                return Err(TrpcError::new(TrpcCode::NotFound, "Site not found"));
+            }
             let removed =
                 remove_kds_routing_rule_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &args)
                     .map_err(map_kds_err)?;

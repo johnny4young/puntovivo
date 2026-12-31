@@ -294,7 +294,7 @@ pub struct NegativeBalancesReport {
     pub rows: Vec<NegativeBalanceRow>,
 }
 
-fn fold_spanish_base(s: &str) -> String {
+pub(crate) fn fold_spanish_base(s: &str) -> String {
     use unicode_normalization::UnicodeNormalization;
     s.nfd()
         .filter(|c| !unicode_normalization::char::is_combining_mark(*c))

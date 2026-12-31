@@ -436,6 +436,7 @@ impl DbPool {
 }
 
 /// Whether `site_id` belongs to `tenant_id`. A closed site counts, so its history stays readable.
+#[must_use = "check the returned bool and return Site not found when false"]
 pub fn ensure_tenant_site(
     conn: &Connection,
     tenant_id: &str,
