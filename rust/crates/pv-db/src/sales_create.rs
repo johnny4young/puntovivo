@@ -128,7 +128,7 @@ pub(crate) fn resolve_tier_unit_price(
     })
 }
 
-fn round_quantity_12(val: f64) -> f64 {
+pub(crate) fn round_quantity_12(val: f64) -> f64 {
     let factor = 1e12_f64;
     (val * factor).round() / factor
 }
@@ -367,6 +367,39 @@ pub fn is_retail_fast_path_input(input: &CreateSaleInput) -> bool {
     true
 }
 
+/// Mexico and Chile cannot represent every tax mix; Fastify rejects those sales.
+/// `ids_json` is a JSON array of product ids.
+pub(crate) fn has_unrepresentable_tax_mix(
+    conn: &Connection,
+    tenant_id: &str,
+    ids_json: &str,
+) -> Result<bool, DbError> {
+    if !matches!(
+        resolve_tenant_locale(conn, tenant_id)?
+            .country_code
+            .as_str(),
+        "MX" | "CL"
+    ) {
+        return Ok(false);
+    }
+    let unrepresentable: Option<String> = conn
+        .query_row(
+            "SELECT p.id FROM products p
+             LEFT JOIN product_tax_components c
+               ON c.tenant_id = p.tenant_id AND c.product_id = p.id
+             WHERE p.tenant_id = ?1
+               AND p.id IN (SELECT value FROM json_each(?2))
+               AND COALESCE(c.tax_rate, p.tax_rate) > 0
+             GROUP BY p.id
+             HAVING COUNT(*) > 1 OR SUM(COALESCE(c.tax_kind, p.tax_kind) <> 'iva') > 0
+             LIMIT 1",
+            params![tenant_id, ids_json],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(unrepresentable.is_some())
+}
+
 /// Checks tenant settings & product metadata BEFORE reserving the idempotency
 /// key so vertical/complex checkouts fall back cleanly to Fastify with zero
 /// side effects.
@@ -454,31 +487,8 @@ pub fn is_retail_fast_path_eligible(
         return Ok(false);
     }
 
-    // Mexico and Chile cannot represent every tax mix; Fastify rejects those sales.
-    if matches!(
-        resolve_tenant_locale(conn, tenant_id)?
-            .country_code
-            .as_str(),
-        "MX" | "CL"
-    ) {
-        let unrepresentable: Option<String> = conn
-            .query_row(
-                "SELECT p.id FROM products p
-                 LEFT JOIN product_tax_components c
-                   ON c.tenant_id = p.tenant_id AND c.product_id = p.id
-                 WHERE p.tenant_id = ?1
-                   AND p.id IN (SELECT value FROM json_each(?2))
-                   AND COALESCE(c.tax_rate, p.tax_rate) > 0
-                 GROUP BY p.id
-                 HAVING COUNT(*) > 1 OR SUM(COALESCE(c.tax_kind, p.tax_kind) <> 'iva') > 0
-                 LIMIT 1",
-                params![tenant_id, ids_json],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if unrepresentable.is_some() {
-            return Ok(false);
-        }
+    if has_unrepresentable_tax_mix(conn, tenant_id, &ids_json)? {
+        return Ok(false);
     }
 
     let has_pharmacy: Option<String> = conn
@@ -578,9 +588,11 @@ pub enum CreateSaleError {
     },
     ProductInvalid {
         product_id: String,
+        product_name: String,
     },
     UnitInvalid {
         product_id: String,
+        product_name: String,
         unit_id: String,
     },
     QuantityInvalid {
@@ -719,7 +731,7 @@ pub(crate) struct HeaderSnapshots {
     pub(crate) receipt_locale: String,
 }
 
-fn validate_fraction_policy(
+pub(crate) fn validate_fraction_policy(
     quantity: f64,
     product_name: &str,
     sell_by_fraction: bool,
@@ -795,7 +807,7 @@ pub(crate) fn resolve_checkout_timing(
     )
 }
 
-fn apply_inventory_balance_and_valuation_in_tx(
+pub(crate) fn apply_inventory_balance_and_valuation_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,
@@ -1232,11 +1244,13 @@ pub fn create_retail_sale_tx(
         else {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: raw_item.product_id.clone(),
             });
         };
         if is_active == Some(0) {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: prod_name,
             });
         }
 
@@ -1274,6 +1288,7 @@ pub fn create_retail_sale_tx(
         else {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: prod_name,
                 unit_id: raw_item.unit_id.clone(),
             });
         };
@@ -1288,6 +1303,7 @@ pub fn create_retail_sale_tx(
         if unit_active == Some(0) {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: prod_name,
                 unit_id: raw_item.unit_id.clone(),
             });
         }

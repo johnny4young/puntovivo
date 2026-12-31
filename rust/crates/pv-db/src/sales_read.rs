@@ -367,6 +367,18 @@ pub fn create_sale_return_command_result_ref(sale_id: &str) -> Value {
     })
 }
 
+/// Mirrors `createSaleSplitCommandResultRef` in `services/idempotency/commandResultRef.ts`.
+pub fn create_sale_split_command_result_ref(source_sale_id: &str, created_sale_id: &str) -> Value {
+    json!({
+        COMMAND_RESULT_REF_KEY: {
+            "schemaVersion": 1,
+            "kind": "sale_split",
+            "sourceSaleId": source_sale_id,
+            "createdSaleId": created_sale_id,
+        }
+    })
+}
+
 /// Returns true when reading this sale requires Fastify-only enrichment
 /// (fiscal documents or transfer-confirmation lifecycle deposits).
 pub fn sale_record_needs_fastify_fallback(
@@ -418,11 +430,27 @@ pub fn resolve_sale_result_ref(
         return Ok(Some(result_ref));
     };
     let kind = payload["kind"].as_str();
-    let (Some(1), Some("sale_completion" | "sale_resource" | "sale_return"), Some(sale_id)) = (
-        payload["schemaVersion"].as_i64(),
-        kind,
-        payload["saleId"].as_str(),
-    ) else {
+    if payload["schemaVersion"].as_i64() != Some(1) {
+        return Ok(None);
+    }
+    if kind == Some("sale_split") {
+        let (Some(source_id), Some(created_id)) = (
+            payload["sourceSaleId"].as_str(),
+            payload["createdSaleId"].as_str(),
+        ) else {
+            return Ok(None);
+        };
+        let (GetSaleRecordOutcome::Found(source), GetSaleRecordOutcome::Found(created)) = (
+            get_sale_record(conn, tenant_id, source_id)?,
+            get_sale_record(conn, tenant_id, created_id)?,
+        ) else {
+            return Ok(None);
+        };
+        return Ok(Some(json!({ "source": source, "created": created })));
+    }
+    let (Some("sale_completion" | "sale_resource" | "sale_return"), Some(sale_id)) =
+        (kind, payload["saleId"].as_str())
+    else {
         return Ok(None);
     };
     let GetSaleRecordOutcome::Found(record) = get_sale_record(conn, tenant_id, sale_id)? else {

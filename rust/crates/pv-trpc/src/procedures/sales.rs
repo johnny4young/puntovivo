@@ -389,7 +389,7 @@ fn replay_sale_command(db: &DbPool, tenant_id: &str, cached: Value) -> Procedure
     }
 }
 
-fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
+pub(super) fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
     match err {
         CreateSaleError::PaymentStatusReturnManaged => TrpcError::new(
             TrpcCode::BadRequest,
@@ -417,21 +417,29 @@ fn map_create_sale_error(err: CreateSaleError) -> TrpcError {
         )
         .with_error_code("SALE_SEQUENTIAL_MISSING")
         .with_details(json!({ "siteId": site_id })),
-        CreateSaleError::ProductInvalid { product_id } => TrpcError::new(
-            TrpcCode::BadRequest,
+        CreateSaleError::ProductInvalid {
+            product_id,
+            product_name,
+        } => TrpcError::new(
+            TrpcCode::NotFound,
             "Product does not exist or is inactive",
         )
         .with_error_code("SALE_PRODUCT_INVALID")
-        .with_details(json!({ "productId": product_id })),
+        .with_details(json!({ "productId": product_id, "productName": product_name })),
         CreateSaleError::UnitInvalid {
             product_id,
+            product_name,
             unit_id,
         } => TrpcError::new(
             TrpcCode::BadRequest,
             "Selected unit is not assigned to this product or is inactive",
         )
         .with_error_code("SALE_UNIT_INVALID")
-        .with_details(json!({ "productId": product_id, "unitId": unit_id })),
+        .with_details(json!({
+            "productId": product_id,
+            "productName": product_name,
+            "unitId": unit_id,
+        })),
         CreateSaleError::QuantityInvalid { product, quantity } => TrpcError::new(
             TrpcCode::BadRequest,
             format!("Invalid quantity for product \"{product}\""),

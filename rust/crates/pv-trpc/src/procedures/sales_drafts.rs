@@ -12,6 +12,7 @@ use pv_db::auth::SiteSelectionError;
 use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::js_string_len;
 use pv_db::now_iso_utc;
+use pv_db::restaurant_split::{SplitDraftArgs, split_draft_tx};
 use pv_db::sales_draft_lifecycle::{
     CompleteDraftInput, CompleteDraftPaymentInput, DiscardDraftInput, DraftLifecycleError,
     complete_retail_draft_tx, discard_retail_draft_tx, is_complete_draft_fast_path_eligible,
@@ -37,7 +38,7 @@ use crate::envelope::{
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::kds::map_kds_err;
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn map_sales_draft_err(err: SalesDraftError) -> TrpcError {
     match err {
@@ -1866,6 +1867,142 @@ pub async fn change_table(
             }
             Err(err) => settle_failed_sale_command(&db, &tenant_id, "sales.changeTable", &cmd, err),
         }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// sales.splitDraft
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawSplitDraftInput {
+    source_sale_id: String,
+    sale_item_ids: Vec<String>,
+    table_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    label: Option<String>,
+}
+
+impl RawSplitDraftInput {
+    fn is_valid(&self) -> bool {
+        !self.source_sale_id.is_empty()
+            && (1..=200).contains(&self.sale_item_ids.len())
+            && self.sale_item_ids.iter().all(|id| !id.is_empty())
+            && self.table_id.as_deref().is_none_or(|id| !id.is_empty())
+            && self
+                .label
+                .as_deref()
+                .is_none_or(|label| js_string_len(label.trim()) <= 80)
+    }
+}
+
+pub async fn split_draft(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.splitDraft", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let has_table_id = raw_for_hash.get("tableId").is_some();
+    let Some(parsed) = serde_json::from_value::<RawSplitDraftInput>(raw_for_hash.clone())
+        .ok()
+        .filter(|input| has_table_id && input.is_valid())
+    else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+    let trimmed_label = parsed
+        .label
+        .as_deref()
+        .map(|label| label.trim().to_string());
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let ctx_clone = ctx.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let cmd = match begin_critical_command(
+            &db,
+            &ctx_clone,
+            &user,
+            &tenant_id,
+            "sales.splitDraft",
+            &raw_for_hash,
+        ) {
+            Ok(CriticalCommandGate::Cached(cached)) => {
+                return replay_sale_command(&db, &tenant_id, cached);
+            }
+            Ok(CriticalCommandGate::Proceed(c)) => c,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "sales.splitDraft",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let split_args = SplitDraftArgs {
+            tenant_id: &tenant_id,
+            actor_id: &user.id,
+            source_sale_id: &parsed.source_sale_id,
+            sale_item_ids: &parsed.sale_item_ids,
+            table_id: parsed.table_id.as_deref(),
+            label: trimmed_label.as_deref(),
+            operation_id: &cmd.envelope.operation_id,
+        };
+        let outcome = match db
+            .with_conn(|conn| split_draft_tx(conn, anchor.as_ref(), &split_args, &idem_guard))
+        {
+            Ok(o) => o,
+            Err(err) => {
+                let trpc_err = crate::procedures::restaurant_services::map_split_err(err);
+                return settle_failed_sale_command(
+                    &db,
+                    &tenant_id,
+                    "sales.splitDraft",
+                    &cmd,
+                    trpc_err,
+                );
+            }
+        };
+
+        let source_val = match hydrate_sale_response(&db, &tenant_id, &outcome.source_sale_id) {
+            Ok(v) => v,
+            Err(err) => {
+                return settle_failed_sale_command(&db, &tenant_id, "sales.splitDraft", &cmd, err);
+            }
+        };
+        let created_val = match hydrate_sale_response(&db, &tenant_id, &outcome.new_sale_id) {
+            Ok(v) => v,
+            Err(err) => {
+                return settle_failed_sale_command(&db, &tenant_id, "sales.splitDraft", &cmd, err);
+            }
+        };
+        let combined = json!({ "source": source_val, "created": created_val });
+        finish_critical_command_ok(&db, &tenant_id, "sales.splitDraft", &cmd, &combined, &[]);
+        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(combined)))
     })
     .await;
 

@@ -1,23 +1,42 @@
 //! Restaurant dining-room service procedures:
-//! `restaurantServices.{getTableState,setBillRequested,setPendingRound,getPrecheck,printPrecheck}`.
+//! `restaurantServices.{getTableState,setBillRequested,setPendingRound,getPrecheck,printPrecheck,openCheck,addRound,splitEqual,splitSharedLine,regroupChecks}`.
 
+use std::collections::HashSet;
+
+use pv_db::DbPool;
 use pv_db::idempotency::TxIdempotencyGuard;
+use pv_db::js_string_len;
 use pv_db::modules::is_module_active_for_tenant;
+use pv_db::restaurant_ordering::{
+    AddRoundArgs, DinerInput, OpenCheckArgs, OrderItemInput, ReservationRefInput,
+    RestaurantOrderError, add_restaurant_round_tx, is_restaurant_order_fast_path_eligible,
+    open_restaurant_check_tx,
+};
 use pv_db::restaurant_services::{
     DEFAULT_PRECHECK_TIP_PERCENT, PrecheckBuildArgs, RestaurantServiceError,
     build_restaurant_precheck_snapshot, get_table_state, print_browser_precheck_tx,
     set_bill_requested_tx, set_pending_round_tx, site_has_active_escpos_printer,
 };
+use pv_db::restaurant_split::{
+    CheckVersionView, RESTAURANT_REGROUP_MAX_ACCOUNTS, RegroupAccountTarget, RegroupChecksArgs,
+    RegroupPlan, RestaurantSplitError, SplitEqualArgs, SplitSharedLineArgs,
+    regroup_restaurant_checks_tx, split_restaurant_check_equal_tx, split_restaurant_shared_line_tx,
+};
+use pv_db::sales_read::{GetSaleRecordOutcome, get_sale_record, resolve_sale_result_ref};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, begin_critical_command_async, finish_critical_command_err_async,
-    finish_critical_command_ok, try_abort_critical_command_for_fallback,
+    ActiveCommand, CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
+    finish_critical_command_err_async, finish_critical_command_ok,
+    try_abort_critical_command_for_fallback,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::kds::map_kds_err;
+use crate::procedures::sales::map_create_sale_error;
+use crate::procedures::sales_drafts::settle_failed_sale_command;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn default_tip_percent() -> f64 {
@@ -51,6 +70,284 @@ fn map_service_err(err: RestaurantServiceError) -> TrpcError {
         ),
         RestaurantServiceError::Db(e) => TrpcError::from(e),
     }
+}
+
+pub(crate) fn map_split_err(err: RestaurantSplitError) -> TrpcError {
+    match err {
+        RestaurantSplitError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantSplitError::Forbidden {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantSplitError::NotFound {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantSplitError::Conflict {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantSplitError::Kds(e) => map_kds_err(e),
+        RestaurantSplitError::Db(e) => TrpcError::from(e),
+    }
+}
+
+fn map_order_err(err: RestaurantOrderError) -> TrpcError {
+    match err {
+        RestaurantOrderError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::Forbidden {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::NotFound {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::Conflict {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::Kds(e) => map_kds_err(e),
+        RestaurantOrderError::CreateSale(e) => map_create_sale_error(e),
+        RestaurantOrderError::FallbackToFastify => {
+            TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
+        }
+        RestaurantOrderError::Db(e) => TrpcError::from(e),
+    }
+}
+
+fn default_price_tier() -> i64 {
+    1
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenCheckInput {
+    #[serde(default)]
+    reservation: Option<ReservationRefInput>,
+    table_id: String,
+    guest_count: i64,
+    #[serde(default = "default_price_tier")]
+    price_tier: i64,
+    #[serde(default)]
+    check_label: Option<String>,
+    #[serde(default)]
+    round_label: Option<String>,
+    #[serde(default)]
+    diners: Vec<DinerInput>,
+    items: Vec<OrderItemInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddRoundInput {
+    table_id: String,
+    check_id: String,
+    expected_check_version: i64,
+    #[serde(default)]
+    round_label: Option<String>,
+    #[serde(default)]
+    diners: Vec<DinerInput>,
+    items: Vec<OrderItemInput>,
+}
+
+fn parse_valid<T: serde::de::DeserializeOwned>(
+    raw: &Value,
+    is_valid: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    serde_json::from_value(raw.clone()).ok().filter(is_valid)
+}
+
+/// Mirrors Zod's `.trim().min(1).max(max)`.
+fn is_trimmed_within(value: &str, max: usize) -> bool {
+    (1..=max).contains(&js_string_len(value.trim()))
+}
+
+impl OpenCheckInput {
+    fn is_valid(&self) -> bool {
+        !self.table_id.is_empty()
+            && (1..=200).contains(&self.guest_count)
+            && (1..=3).contains(&self.price_tier)
+            && [&self.check_label, &self.round_label]
+                .into_iter()
+                .flatten()
+                .all(|label| is_trimmed_within(label, 80))
+            && self
+                .reservation
+                .as_ref()
+                .is_none_or(|r| is_trimmed_within(&r.id, 128) && r.expected_version >= 1)
+            && are_diners_and_items_valid(&self.diners, &self.items, Some(self.guest_count))
+    }
+}
+
+impl AddRoundInput {
+    fn is_valid(&self) -> bool {
+        !self.table_id.is_empty()
+            && !self.check_id.is_empty()
+            && self.expected_check_version >= 1
+            && self
+                .round_label
+                .as_deref()
+                .is_none_or(|label| is_trimmed_within(label, 80))
+            && are_diners_and_items_valid(&self.diners, &self.items, None)
+    }
+}
+
+fn are_diners_and_items_valid(
+    diners: &[DinerInput],
+    items: &[OrderItemInput],
+    guest_count: Option<i64>,
+) -> bool {
+    if !(1..=200).contains(&items.len())
+        || diners.len() > 200
+        || guest_count.is_some_and(|count| diners.len() as i64 > count)
+    {
+        return false;
+    }
+    let mut seen_clients: HashSet<&str> = HashSet::new();
+    let mut seen_seats: HashSet<i64> = HashSet::new();
+    let diners_valid = diners.iter().all(|d| {
+        is_trimmed_within(&d.client_id, 80)
+            && seen_clients.insert(d.client_id.trim())
+            && d.label
+                .as_deref()
+                .is_none_or(|label| is_trimmed_within(label, 80))
+            && d.seat_number.is_none_or(|seat| {
+                (1..=guest_count.unwrap_or(200)).contains(&seat) && seen_seats.insert(seat)
+            })
+    });
+    diners_valid
+        && items.iter().all(|item| {
+            let mut seen_names: HashSet<String> = HashSet::new();
+            !item.product_id.is_empty()
+                && !item.unit_id.is_empty()
+                && item.quantity.is_finite()
+                && item.quantity > 0.0
+                && item.unit_price.is_finite()
+                && item.unit_price >= 0.0
+                && item
+                    .notes
+                    .as_deref()
+                    .is_none_or(|notes| js_string_len(notes.trim()) <= 280)
+                && matches!(
+                    item.course_key.as_str(),
+                    "starter" | "main" | "dessert" | "drink" | "other"
+                )
+                && item
+                    .diner_client_id
+                    .as_deref()
+                    .is_none_or(|id| seen_clients.contains(id.trim()))
+                && item.modifiers.len() <= 20
+                && item.modifiers.iter().all(|m| {
+                    is_trimmed_within(&m.name, 80)
+                        && (1..=20).contains(&m.quantity)
+                        && (0.0..=1_000_000_000.0).contains(&m.unit_price_delta)
+                        && m.catalog_id.is_some() == m.catalog_version.is_some()
+                        && (m.group_id.is_none() || m.catalog_id.is_some())
+                        && [&m.catalog_id, &m.group_id]
+                            .into_iter()
+                            .flatten()
+                            .all(|id| is_trimmed_within(id, 128))
+                        && m.catalog_version.is_none_or(|v| v >= 1)
+                        && seen_names.insert(m.name.trim().to_lowercase())
+                })
+        })
+}
+
+async fn require_dine_in_manager(
+    state: &AppState,
+    ctx: &RequestContext,
+    procedure: &str,
+) -> Result<(AuthUser, String), TrpcError> {
+    let (user, tenant_id) = require_tenant(&state.db, ctx, procedure, None)?;
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        ));
+    }
+
+    let user_owned = user.clone();
+    let tid = tenant_id.to_string();
+    let db = state.db.clone();
+    let tid_check = tid.clone();
+    let active = tokio::task::spawn_blocking(move || {
+        db.with_conn(|conn| is_module_active_for_tenant(conn, &tid_check, "dine-in"))
+    })
+    .await
+    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))??;
+
+    if !active {
+        return Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Module 'dine-in' is not activated for this tenant",
+        )
+        .with_error_code("MODULE_NOT_ACTIVATED")
+        .with_details(json!({ "moduleId": "dine-in" })));
+    }
+    Ok((user_owned, tid))
 }
 
 async fn require_dine_in_staff(
@@ -586,6 +883,700 @@ pub async fn print_precheck(
                 );
                 ProcedureOutcome::Handled(Err(trpc_err))
             }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SplitEqualInput {
+    table_id: String,
+    check_id: String,
+    expected_check_version: i64,
+    parts: i64,
+}
+
+impl SplitEqualInput {
+    fn is_valid(&self) -> bool {
+        !self.table_id.is_empty()
+            && !self.check_id.is_empty()
+            && self.expected_check_version >= 1
+            && (2..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&self.parts)
+    }
+}
+
+fn are_check_versions_valid(checks: &[CheckVersionView]) -> bool {
+    (1..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&(checks.len() as i64))
+        && checks
+            .iter()
+            .all(|c| !c.check_id.is_empty() && c.version >= 1)
+}
+
+/// Settles a failed command, answering with its stored result if it had committed.
+fn settle_failed_command(
+    db: &DbPool,
+    tenant_id: &str,
+    operation_kind: &str,
+    cmd: &ActiveCommand,
+    err: TrpcError,
+) -> ProcedureOutcome {
+    ProcedureOutcome::Handled(
+        match finish_critical_command_err(db, tenant_id, operation_kind, cmd, &err) {
+            Some(committed) => Ok(ProcedureOutput::ok(committed)),
+            None => Err(err),
+        },
+    )
+}
+
+pub async fn split_equal(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_staff(state, ctx, "restaurantServices.splitEqual").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) = parse_valid::<SplitEqualInput>(&raw_for_hash, SplitEqualInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.splitEqual",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.splitEqual",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = SplitEqualArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            check_id: &parsed.check_id,
+            expected_check_version: parsed.expected_check_version,
+            parts: parsed.parts as usize,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db.with_conn(|conn| {
+            split_restaurant_check_equal_tx(conn, anchor.as_ref(), &args, &idem_guard)
+        }) {
+            Ok(result) => {
+                let val =
+                    serde_json::to_value(&result).expect("SplitChecksSummaryResult serializes");
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.splitEqual",
+                    &cmd,
+                    &val,
+                    &[],
+                );
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.splitEqual",
+                &cmd,
+                map_split_err(err),
+            ),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SplitSharedLineInput {
+    table_id: String,
+    checks: Vec<CheckVersionView>,
+    sale_item_id: String,
+    target_check_ids: Vec<Option<String>>,
+}
+
+impl SplitSharedLineInput {
+    fn is_valid(&self) -> bool {
+        let mut seen_targets: HashSet<&str> = HashSet::new();
+        !self.table_id.is_empty()
+            && !self.sale_item_id.is_empty()
+            && are_check_versions_valid(&self.checks)
+            && (2..=10).contains(&self.target_check_ids.len())
+            && self
+                .target_check_ids
+                .iter()
+                .flatten()
+                .all(|id| !id.is_empty() && seen_targets.insert(id))
+    }
+}
+
+pub async fn split_shared_line(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_staff(state, ctx, "restaurantServices.splitSharedLine").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) =
+        parse_valid::<SplitSharedLineInput>(&raw_for_hash, SplitSharedLineInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.splitSharedLine",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.splitSharedLine",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = SplitSharedLineArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            checks: &parsed.checks,
+            sale_item_id: &parsed.sale_item_id,
+            target_check_ids: &parsed.target_check_ids,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db.with_conn(|conn| {
+            split_restaurant_shared_line_tx(conn, anchor.as_ref(), &args, &idem_guard)
+        }) {
+            Ok(result) => {
+                let val =
+                    serde_json::to_value(&result).expect("SplitChecksSummaryResult serializes");
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.splitSharedLine",
+                    &cmd,
+                    &val,
+                    &[],
+                );
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.splitSharedLine",
+                &cmd,
+                map_split_err(err),
+            ),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawRegroupAccount {
+    check_id: Option<String>,
+    sale_item_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum RawRegroupPlan {
+    ByDiner,
+    Accounts { accounts: Vec<RawRegroupAccount> },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RegroupChecksInput {
+    table_id: String,
+    checks: Vec<CheckVersionView>,
+    plan: RawRegroupPlan,
+}
+
+impl RegroupChecksInput {
+    fn is_valid(&self) -> bool {
+        if self.table_id.is_empty() || !are_check_versions_valid(&self.checks) {
+            return false;
+        }
+        let RawRegroupPlan::Accounts { accounts } = &self.plan else {
+            return true;
+        };
+        let mut seen_checks: HashSet<&str> = HashSet::new();
+        (1..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&(accounts.len() as i64))
+            && accounts.iter().all(|acc| {
+                let target_valid = match acc.check_id.as_deref() {
+                    Some(id) => !id.is_empty() && seen_checks.insert(id),
+                    None => !acc.sale_item_ids.is_empty(),
+                };
+                target_valid
+                    && acc.sale_item_ids.len() <= 1000
+                    && acc.sale_item_ids.iter().all(|id| !id.is_empty())
+            })
+    }
+}
+
+pub async fn regroup_checks(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_manager(state, ctx, "restaurantServices.regroupChecks").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) =
+        parse_valid::<RegroupChecksInput>(&raw_for_hash, RegroupChecksInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+
+    let plan = match parsed.plan {
+        RawRegroupPlan::ByDiner => RegroupPlan::ByDiner,
+        RawRegroupPlan::Accounts { accounts } => RegroupPlan::Accounts(
+            accounts
+                .into_iter()
+                .map(|acc| RegroupAccountTarget {
+                    check_id: acc.check_id,
+                    sale_item_ids: acc.sale_item_ids,
+                })
+                .collect(),
+        ),
+    };
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.regroupChecks",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.regroupChecks",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = RegroupChecksArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            checks: &parsed.checks,
+            plan: &plan,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db.with_conn(|conn| {
+            regroup_restaurant_checks_tx(conn, anchor.as_ref(), &args, &idem_guard)
+        }) {
+            Ok(result) => {
+                let val = serde_json::to_value(&result).expect("RegroupChecksResult serializes");
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.regroupChecks",
+                    &cmd,
+                    &val,
+                    &[],
+                );
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.regroupChecks",
+                &cmd,
+                map_split_err(err),
+            ),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+/// Hands `input` back only when Rust can execute the whole order natively.
+async fn keep_if_order_eligible<T: Send + 'static>(
+    state: &AppState,
+    tenant_id: &str,
+    input: T,
+    order: fn(&T) -> (&String, &Vec<OrderItemInput>),
+) -> Result<Option<T>, TrpcError> {
+    let db = state.db.clone();
+    let tenant_id = tenant_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let (table_id, items) = order(&input);
+        let eligible = db.with_conn(|conn| {
+            is_restaurant_order_fast_path_eligible(conn, &tenant_id, table_id, items)
+        })?;
+        Ok(eligible.then_some(input))
+    })
+    .await
+    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))?
+    .map_err(|err: pv_db::DbError| TrpcError::from(err).for_command())
+}
+
+pub async fn open_check(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_staff(state, ctx, "restaurantServices.openCheck").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) = parse_valid::<OpenCheckInput>(&raw_for_hash, OpenCheckInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+
+    // Decide the fallback before reserving, so forwarding never meets a live lease.
+    let parsed = match keep_if_order_eligible(state, &tenant_id, parsed, |input| {
+        (&input.table_id, &input.items)
+    })
+    .await
+    {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return ProcedureOutcome::FallbackToFastify,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.openCheck",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            let db = state.db.clone();
+            let tid = tenant_id.clone();
+            return match tokio::task::spawn_blocking(move || {
+                db.with_conn(|conn| resolve_sale_result_ref(conn, &tid, cached))
+            })
+            .await
+            {
+                Ok(Ok(Some(resolved))) => {
+                    ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(resolved)))
+                }
+                Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+                Ok(Err(err)) => ProcedureOutcome::Handled(Err(TrpcError::from(err))),
+                Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                ))),
+            };
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.openCheck",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = OpenCheckArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            guest_count: parsed.guest_count,
+            price_tier: parsed.price_tier,
+            check_label: parsed.check_label.as_deref(),
+            round_label: parsed.round_label.as_deref(),
+            reservation: parsed.reservation.as_ref(),
+            diners: &parsed.diners,
+            items: &parsed.items,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db
+            .with_conn(|conn| open_restaurant_check_tx(conn, anchor.as_ref(), &args, &idem_guard))
+        {
+            Ok(outcome) => {
+                let hydrated =
+                    db.with_conn(|conn| get_sale_record(conn, &tenant_id, &outcome.sale_id));
+                match hydrated {
+                    Ok(GetSaleRecordOutcome::Found(record)) => {
+                        let mut val = serde_json::to_value(record).expect("SaleRecord serializes");
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("change".to_string(), json!(0));
+                            obj.insert("loyaltyPointsEarned".to_string(), json!(0));
+                        }
+                        finish_critical_command_ok(
+                            &db,
+                            &tenant_id,
+                            "restaurantServices.openCheck",
+                            &cmd,
+                            &val,
+                            &[],
+                        );
+                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+                    }
+                    _ => {
+                        let err = TrpcError::new(
+                            TrpcCode::InternalServerError,
+                            "Failed to hydrate newly opened restaurant check",
+                        );
+                        settle_failed_sale_command(
+                            &db,
+                            &tenant_id,
+                            "restaurantServices.openCheck",
+                            &cmd,
+                            err,
+                        )
+                    }
+                }
+            }
+            Err(RestaurantOrderError::FallbackToFastify) => {
+                match try_abort_critical_command_for_fallback(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.openCheck",
+                    &cmd,
+                ) {
+                    Ok(()) => ProcedureOutcome::FallbackToFastify,
+                    Err(err) => ProcedureOutcome::Handled(Err(err)),
+                }
+            }
+            Err(err) => settle_failed_sale_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.openCheck",
+                &cmd,
+                map_order_err(err),
+            ),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn add_round(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_staff(state, ctx, "restaurantServices.addRound").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) = parse_valid::<AddRoundInput>(&raw_for_hash, AddRoundInput::is_valid) else {
+        return ProcedureOutcome::FallbackToFastify;
+    };
+
+    // Decide the fallback before reserving, so forwarding never meets a live lease.
+    let parsed = match keep_if_order_eligible(state, &tenant_id, parsed, |input| {
+        (&input.table_id, &input.items)
+    })
+    .await
+    {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return ProcedureOutcome::FallbackToFastify,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.addRound",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.addRound",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = AddRoundArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            check_id: &parsed.check_id,
+            expected_check_version: parsed.expected_check_version,
+            round_label: parsed.round_label.as_deref(),
+            diners: &parsed.diners,
+            items: &parsed.items,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db
+            .with_conn(|conn| add_restaurant_round_tx(conn, anchor.as_ref(), &args, &idem_guard))
+        {
+            Ok(result) => {
+                let val = serde_json::to_value(&result).expect("AddRoundResult serializes");
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.addRound",
+                    &cmd,
+                    &val,
+                    &[],
+                );
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(RestaurantOrderError::FallbackToFastify) => {
+                match try_abort_critical_command_for_fallback(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.addRound",
+                    &cmd,
+                ) {
+                    Ok(()) => ProcedureOutcome::FallbackToFastify,
+                    Err(err) => ProcedureOutcome::Handled(Err(err)),
+                }
+            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.addRound",
+                &cmd,
+                map_order_err(err),
+            ),
         }
     })
     .await;

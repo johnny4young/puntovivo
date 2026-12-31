@@ -148,6 +148,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.getForReprint", ProcedureKind::Mutation),
     ("sales.carryOver", ProcedureKind::Mutation),
     ("sales.changeTable", ProcedureKind::Mutation),
+    ("sales.splitDraft", ProcedureKind::Mutation),
     ("sales.previewDiscard", ProcedureKind::Query),
     ("sales.resume", ProcedureKind::Mutation),
     ("sales.suspend", ProcedureKind::Mutation),
@@ -194,6 +195,14 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ),
     ("restaurantServices.getPrecheck", ProcedureKind::Query),
     ("restaurantServices.printPrecheck", ProcedureKind::Mutation),
+    ("restaurantServices.openCheck", ProcedureKind::Mutation),
+    ("restaurantServices.addRound", ProcedureKind::Mutation),
+    ("restaurantServices.splitEqual", ProcedureKind::Mutation),
+    (
+        "restaurantServices.splitSharedLine",
+        ProcedureKind::Mutation,
+    ),
+    ("restaurantServices.regroupChecks", ProcedureKind::Mutation),
     ("restaurantSettings.get", ProcedureKind::Query),
     ("restaurantSettings.update", ProcedureKind::Mutation),
     ("restaurantTables.list", ProcedureKind::Query),
@@ -1070,6 +1079,7 @@ async fn dispatch_rust_procedure(
         "sales.getForReprint" => procedures::sales_drafts::get_for_reprint(state, ctx, input).await,
         "sales.carryOver" => procedures::sales_drafts::carry_over(state, ctx, input).await,
         "sales.changeTable" => procedures::sales_drafts::change_table(state, ctx, input).await,
+        "sales.splitDraft" => procedures::sales_drafts::split_draft(state, ctx, input).await,
         "sales.previewDiscard" => {
             procedures::sales_drafts::preview_discard(state, ctx, input).await
         }
@@ -1141,6 +1151,21 @@ async fn dispatch_rust_procedure(
         }
         "restaurantServices.printPrecheck" => {
             procedures::restaurant_services::print_precheck(state, ctx, input).await
+        }
+        "restaurantServices.openCheck" => {
+            procedures::restaurant_services::open_check(state, ctx, input).await
+        }
+        "restaurantServices.addRound" => {
+            procedures::restaurant_services::add_round(state, ctx, input).await
+        }
+        "restaurantServices.splitEqual" => {
+            procedures::restaurant_services::split_equal(state, ctx, input).await
+        }
+        "restaurantServices.splitSharedLine" => {
+            procedures::restaurant_services::split_shared_line(state, ctx, input).await
+        }
+        "restaurantServices.regroupChecks" => {
+            procedures::restaurant_services::regroup_checks(state, ctx, input).await
         }
         "restaurantSettings.get" => procedures::restaurant_settings::get(state, ctx).await,
         "restaurantSettings.update" => {
