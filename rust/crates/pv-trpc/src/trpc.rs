@@ -195,6 +195,8 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ),
     ("restaurantServices.getPrecheck", ProcedureKind::Query),
     ("restaurantServices.printPrecheck", ProcedureKind::Mutation),
+    ("restaurantServices.openCheck", ProcedureKind::Mutation),
+    ("restaurantServices.addRound", ProcedureKind::Mutation),
     ("restaurantServices.splitEqual", ProcedureKind::Mutation),
     (
         "restaurantServices.splitSharedLine",
@@ -1149,6 +1151,12 @@ async fn dispatch_rust_procedure(
         }
         "restaurantServices.printPrecheck" => {
             procedures::restaurant_services::print_precheck(state, ctx, input).await
+        }
+        "restaurantServices.openCheck" => {
+            procedures::restaurant_services::open_check(state, ctx, input).await
+        }
+        "restaurantServices.addRound" => {
+            procedures::restaurant_services::add_round(state, ctx, input).await
         }
         "restaurantServices.splitEqual" => {
             procedures::restaurant_services::split_equal(state, ctx, input).await

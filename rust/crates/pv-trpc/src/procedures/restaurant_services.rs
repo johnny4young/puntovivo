@@ -1,11 +1,15 @@
 //! Restaurant dining-room service procedures:
-//! `restaurantServices.{getTableState,setBillRequested,setPendingRound,getPrecheck,printPrecheck,splitEqual,splitSharedLine,regroupChecks}`.
+//! `restaurantServices.{getTableState,setBillRequested,setPendingRound,getPrecheck,printPrecheck,openCheck,addRound,splitEqual,splitSharedLine,regroupChecks}`.
 
 use std::collections::HashSet;
 
 use pv_db::idempotency::TxIdempotencyGuard;
 use pv_db::kds::KdsError;
 use pv_db::modules::is_module_active_for_tenant;
+use pv_db::restaurant_ordering::{
+    AddRoundArgs, DinerInput, OpenCheckArgs, OrderItemInput, ReservationRefInput,
+    RestaurantOrderError, add_restaurant_round_tx, open_restaurant_check_tx,
+};
 use pv_db::restaurant_services::{
     DEFAULT_PRECHECK_TIP_PERCENT, PrecheckBuildArgs, RestaurantServiceError,
     build_restaurant_precheck, get_table_state, print_browser_precheck_tx, set_bill_requested_tx,
@@ -16,6 +20,8 @@ use pv_db::restaurant_split::{
     RegroupPlan, RestaurantSplitError, SplitEqualArgs, SplitSharedLineArgs,
     regroup_restaurant_checks_tx, split_restaurant_check_equal_tx, split_restaurant_shared_line_tx,
 };
+use pv_db::sales_create::CreateSaleError;
+use pv_db::sales_read::{GetSaleRecordOutcome, get_sale_record, resolve_sale_result_ref};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -132,6 +138,293 @@ pub(crate) fn map_split_err(err: RestaurantSplitError) -> TrpcError {
         },
         RestaurantSplitError::Db(e) => TrpcError::from(e),
     }
+}
+
+fn map_order_err(err: RestaurantOrderError) -> TrpcError {
+    match err {
+        RestaurantOrderError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::Forbidden {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::NotFound {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::Conflict {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        RestaurantOrderError::Kds(kds_err) => match kds_err {
+            KdsError::BadRequest {
+                error_code,
+                message,
+            } => TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code),
+            KdsError::Forbidden {
+                error_code,
+                message,
+                details,
+            } => {
+                let mut e =
+                    TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
+                if let Some(d) = details {
+                    e = e.with_details(d);
+                }
+                e
+            }
+            KdsError::NotFound {
+                error_code,
+                message,
+            } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
+            KdsError::Conflict {
+                error_code,
+                message,
+            } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
+            KdsError::Db(e) => TrpcError::from(e),
+        },
+        RestaurantOrderError::CreateSale(ce) => match ce {
+            CreateSaleError::CashSessionRequired => TrpcError::new(
+                TrpcCode::BadRequest,
+                "An open cash session is required at this site",
+            )
+            .with_error_code("CASH_SESSION_REQUIRED"),
+            CreateSaleError::SequentialMissing { site_id } => TrpcError::new(
+                TrpcCode::BadRequest,
+                "No active sale sequential is configured for the active site",
+            )
+            .with_error_code("SALE_SEQUENTIAL_MISSING")
+            .with_details(json!({ "siteId": site_id })),
+            CreateSaleError::ProductInvalid { product_id } => {
+                TrpcError::new(TrpcCode::BadRequest, "Product not found or inactive")
+                    .with_error_code("SALE_PRODUCT_INVALID")
+                    .with_details(json!({ "productId": product_id }))
+            }
+            CreateSaleError::UnitInvalid {
+                product_id,
+                unit_id,
+            } => TrpcError::new(
+                TrpcCode::BadRequest,
+                "Unit not assigned to product or inactive",
+            )
+            .with_error_code("SALE_UNIT_INVALID")
+            .with_details(json!({ "productId": product_id, "unitId": unit_id })),
+            CreateSaleError::QuantityNonPositive => {
+                TrpcError::new(TrpcCode::BadRequest, "Quantity must be positive")
+                    .with_error_code("SALE_QUANTITY_INVALID")
+            }
+            CreateSaleError::QuantityNotWhole { product, .. } => TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Fractional quantity is not allowed for {product}"),
+            )
+            .with_error_code("SALE_QUANTITY_NOT_WHOLE"),
+            CreateSaleError::QuantityBelowMinimum {
+                product,
+                fraction_minimum,
+                ..
+            } => TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Quantity for {product} is below the minimum ({fraction_minimum})"),
+            )
+            .with_error_code("SALE_QUANTITY_BELOW_MINIMUM"),
+            CreateSaleError::QuantityNotAligned {
+                product,
+                fraction_step,
+                ..
+            } => TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Quantity for {product} must follow step {fraction_step}"),
+            )
+            .with_error_code("SALE_QUANTITY_NOT_ALIGNED"),
+            CreateSaleError::InventoryValueChanged => TrpcError::new(
+                TrpcCode::Conflict,
+                "Inventory valuation changed concurrently; please retry",
+            )
+            .with_error_code("INVENTORY_VALUE_CHANGED"),
+            other => TrpcError::new(TrpcCode::BadRequest, format!("{other:?}")),
+        },
+        RestaurantOrderError::FallbackToFastify => {
+            TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
+        }
+        RestaurantOrderError::Db(e) => TrpcError::from(e),
+    }
+}
+
+fn default_price_tier() -> i64 {
+    1
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenCheckInput {
+    #[serde(default)]
+    reservation: Option<ReservationRefInput>,
+    table_id: String,
+    guest_count: i64,
+    #[serde(default = "default_price_tier")]
+    price_tier: i64,
+    #[serde(default)]
+    check_label: Option<String>,
+    #[serde(default)]
+    round_label: Option<String>,
+    #[serde(default)]
+    diners: Vec<DinerInput>,
+    items: Vec<OrderItemInput>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddRoundInput {
+    table_id: String,
+    check_id: String,
+    expected_check_version: i64,
+    #[serde(default)]
+    round_label: Option<String>,
+    #[serde(default)]
+    diners: Vec<DinerInput>,
+    items: Vec<OrderItemInput>,
+}
+
+fn validate_diners_and_items(
+    diners: &[DinerInput],
+    items: &[OrderItemInput],
+    max_guest_count: Option<i64>,
+) -> Result<(), TrpcError> {
+    if items.is_empty() || items.len() > 200 {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "At least one item is required (max 200)",
+        ));
+    }
+    if diners.len() > 200 {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Too many diners (max 200)",
+        ));
+    }
+    if let Some(gc) = max_guest_count
+        && (diners.len() as i64) > gc
+    {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Diner count cannot exceed the guest count",
+        ));
+    }
+    let mut seen_clients: HashSet<&str> = HashSet::new();
+    let mut seen_seats: HashSet<i64> = HashSet::new();
+    for d in diners {
+        let cid = d.client_id.trim();
+        if cid.is_empty() || cid.len() > 80 || !seen_clients.insert(cid) {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Diner ids must be unique and non-empty",
+            ));
+        }
+        if let Some(ref lbl) = d.label {
+            let t = lbl.trim();
+            if t.is_empty() || t.len() > 80 {
+                return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid diner label"));
+            }
+        }
+        if let Some(sn) = d.seat_number {
+            if !(1..=200).contains(&sn) || !seen_seats.insert(sn) {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Diner seat numbers must be unique and within 1..=200",
+                ));
+            }
+            if let Some(gc) = max_guest_count
+                && sn > gc
+            {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Diner seats cannot exceed the guest count",
+                ));
+            }
+        }
+    }
+
+    for item in items {
+        if item.product_id.is_empty()
+            || item.unit_id.is_empty()
+            || !item.quantity.is_finite()
+            || item.quantity <= 0.0
+            || !item.unit_price.is_finite()
+            || item.unit_price < 0.0
+            || !matches!(
+                item.course_key.as_str(),
+                "starter" | "main" | "dessert" | "drink" | "other"
+            )
+            || item.modifiers.len() > 20
+        {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Invalid order item fields",
+            ));
+        }
+        if let Some(ref dcid) = item.diner_client_id
+            && !seen_clients.contains(dcid.trim())
+        {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Order line references an unknown diner",
+            ));
+        }
+        let mut seen_mod_names: HashSet<String> = HashSet::new();
+        for m in &item.modifiers {
+            let nm = m.name.trim();
+            if nm.is_empty()
+                || nm.len() > 80
+                || !(1..=20).contains(&m.quantity)
+                || !m.unit_price_delta.is_finite()
+                || m.unit_price_delta < 0.0
+                || m.unit_price_delta > 1_000_000_000.0
+                || m.catalog_id.is_some() != m.catalog_version.is_some()
+                || (m.group_id.is_some() && m.catalog_id.is_none())
+                || m.catalog_id
+                    .as_deref()
+                    .is_some_and(|s| s.trim().is_empty() || s.len() > 128)
+                || m.catalog_version.is_some_and(|v| v < 1)
+                || !seen_mod_names.insert(nm.to_lowercase())
+            {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "Invalid modifier fields or duplicate modifier names",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn require_dine_in_manager(
@@ -1150,6 +1443,322 @@ pub async fn regroup_checks(
                     &db,
                     &tenant_id,
                     "restaurantServices.regroupChecks",
+                    &cmd,
+                    &trpc_err,
+                );
+                ProcedureOutcome::Handled(Err(trpc_err))
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn open_check(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_staff(state, ctx, "restaurantServices.openCheck").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let Some(raw_for_hash) = raw_input else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Input is required",
+        )));
+    };
+    let parsed: OpenCheckInput = match serde_json::from_value(raw_for_hash.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid restaurantServices.openCheck input: {err}"),
+            )));
+        }
+    };
+    if parsed.table_id.is_empty()
+        || !(1..=200).contains(&parsed.guest_count)
+        || !matches!(parsed.price_tier, 1..=3)
+        || parsed
+            .check_label
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().len() > 80)
+        || parsed
+            .round_label
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().len() > 80)
+        || parsed
+            .reservation
+            .as_ref()
+            .is_some_and(|r| r.id.trim().is_empty() || r.expected_version < 1)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.openCheck input",
+        )));
+    }
+    if let Err(err) =
+        validate_diners_and_items(&parsed.diners, &parsed.items, Some(parsed.guest_count))
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.openCheck",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            let db = state.db.clone();
+            let tid = tenant_id.clone();
+            return match tokio::task::spawn_blocking(move || {
+                db.with_conn(|conn| resolve_sale_result_ref(conn, &tid, cached))
+            })
+            .await
+            {
+                Ok(Ok(Some(resolved))) => {
+                    ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(resolved)))
+                }
+                Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+                Ok(Err(err)) => ProcedureOutcome::Handled(Err(TrpcError::from(err))),
+                Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                ))),
+            };
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.openCheck",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = OpenCheckArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            guest_count: parsed.guest_count,
+            price_tier: parsed.price_tier,
+            check_label: parsed.check_label.as_deref(),
+            round_label: parsed.round_label.as_deref(),
+            reservation: parsed.reservation.as_ref(),
+            diners: &parsed.diners,
+            items: &parsed.items,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db
+            .with_conn(|conn| open_restaurant_check_tx(conn, anchor.as_ref(), &args, &idem_guard))
+        {
+            Ok(outcome) => {
+                let hydrated =
+                    db.with_conn(|conn| get_sale_record(conn, &tenant_id, &outcome.sale_id));
+                match hydrated {
+                    Ok(GetSaleRecordOutcome::Found(record)) => {
+                        let mut val = serde_json::to_value(record).expect("SaleRecord serializes");
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("change".to_string(), json!(0));
+                            obj.insert("loyaltyPointsEarned".to_string(), json!(0));
+                        }
+                        finish_critical_command_ok(
+                            &db,
+                            &tenant_id,
+                            "restaurantServices.openCheck",
+                            &cmd,
+                            &val,
+                            &[],
+                        );
+                        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+                    }
+                    _ => {
+                        let err = TrpcError::new(
+                            TrpcCode::InternalServerError,
+                            "Failed to hydrate newly opened restaurant check",
+                        );
+                        crate::envelope::finish_critical_command_err(
+                            &db,
+                            &tenant_id,
+                            "restaurantServices.openCheck",
+                            &cmd,
+                            &err,
+                        );
+                        ProcedureOutcome::Handled(Err(err))
+                    }
+                }
+            }
+            Err(RestaurantOrderError::FallbackToFastify) => {
+                abort_critical_command_for_fallback(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.openCheck",
+                    &cmd,
+                );
+                ProcedureOutcome::FallbackToFastify
+            }
+            Err(err) => {
+                let trpc_err = map_order_err(err);
+                crate::envelope::finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.openCheck",
+                    &cmd,
+                    &trpc_err,
+                );
+                ProcedureOutcome::Handled(Err(trpc_err))
+            }
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+pub async fn add_round(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) =
+        match require_dine_in_staff(state, ctx, "restaurantServices.addRound").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+    let Some(raw_for_hash) = raw_input else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Input is required",
+        )));
+    };
+    let parsed: AddRoundInput = match serde_json::from_value(raw_for_hash.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid restaurantServices.addRound input: {err}"),
+            )));
+        }
+    };
+    if parsed.table_id.is_empty()
+        || parsed.check_id.is_empty()
+        || parsed.expected_check_version < 1
+        || parsed
+            .round_label
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().len() > 80)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.addRound input",
+        )));
+    }
+    if let Err(err) = validate_diners_and_items(&parsed.diners, &parsed.items, None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let cmd = match begin_critical_command_async(
+        &state.db,
+        ctx,
+        &user,
+        &tenant_id,
+        "restaurantServices.addRound",
+        &raw_for_hash,
+    )
+    .await
+    {
+        Ok(CriticalCommandGate::Cached(cached)) => {
+            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(cached)));
+        }
+        Ok(CriticalCommandGate::Proceed(c)) => c,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
+    let site_id = ctx.site_id.clone();
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "restaurantServices.addRound",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let args = AddRoundArgs {
+            tenant_id: &tenant_id,
+            caller_site_id: site_id.as_deref(),
+            actor_id: &user.id,
+            table_id: &parsed.table_id,
+            check_id: &parsed.check_id,
+            expected_check_version: parsed.expected_check_version,
+            round_label: parsed.round_label.as_deref(),
+            diners: &parsed.diners,
+            items: &parsed.items,
+            operation_id: &cmd.envelope.operation_id,
+        };
+        match db
+            .with_conn(|conn| add_restaurant_round_tx(conn, anchor.as_ref(), &args, &idem_guard))
+        {
+            Ok(result) => {
+                let val = serde_json::to_value(&result).expect("AddRoundResult serializes");
+                finish_critical_command_ok(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.addRound",
+                    &cmd,
+                    &val,
+                    &[],
+                );
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(RestaurantOrderError::FallbackToFastify) => {
+                abort_critical_command_for_fallback(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.addRound",
+                    &cmd,
+                );
+                ProcedureOutcome::FallbackToFastify
+            }
+            Err(err) => {
+                let trpc_err = map_order_err(err);
+                crate::envelope::finish_critical_command_err(
+                    &db,
+                    &tenant_id,
+                    "restaurantServices.addRound",
                     &cmd,
                     &trpc_err,
                 );

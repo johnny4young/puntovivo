@@ -128,7 +128,7 @@ pub(crate) fn resolve_tier_unit_price(
     })
 }
 
-fn round_quantity_12(val: f64) -> f64 {
+pub(crate) fn round_quantity_12(val: f64) -> f64 {
     let factor = 1e12_f64;
     (val * factor).round() / factor
 }
@@ -719,7 +719,7 @@ pub(crate) struct HeaderSnapshots {
     pub(crate) receipt_locale: String,
 }
 
-fn validate_fraction_policy(
+pub(crate) fn validate_fraction_policy(
     quantity: f64,
     product_name: &str,
     sell_by_fraction: bool,
@@ -795,7 +795,7 @@ pub(crate) fn resolve_checkout_timing(
     )
 }
 
-fn apply_inventory_balance_and_valuation_in_tx(
+pub(crate) fn apply_inventory_balance_and_valuation_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,

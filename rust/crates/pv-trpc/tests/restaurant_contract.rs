@@ -1184,3 +1184,204 @@ async fn restaurant_split_draft_equal_shared_line_and_regroup_preserve_money_and
         );
     }
 }
+
+#[tokio::test]
+async fn restaurant_open_check_add_round_modifier_bom_kds_and_reservation_seating() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES ('tbl-op', 't', 's', 'Mesa Patio 7', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO restaurant_reservations (id, tenant_id, site_id, table_id, guest_name, party_size, starts_at, ends_at, status, arrived_at, version, created_at, updated_at)
+           VALUES ('res-arr-1', 't', 's', 'tbl-op', 'Familia Gomez', 2, '2026-12-30T11:00:00.000Z', '2026-12-30T14:00:00.000Z', 'arrived', '2026-12-30T11:05:00.000Z', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+           VALUES
+             ('p-burger', 't', 'Hamburguesa Clasica', 'BRG-1', 28000, 10000, 1, 1),
+             ('p-cheese', 't', 'Queso Cheddar Insumo', 'ING-CH', 4000, 1500, 1, 1),
+             ('p-soda', 't', 'Limonada Natural', 'LIM-1', 8000, 2000, 1, 1);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+           VALUES
+             ('uxp-brg', 'p-burger', 'un', 1, 28000, 1),
+             ('uxp-ch', 'p-cheese', 'un', 1, 4000, 1),
+             ('uxp-lim', 'p-soda', 'un', 1, 8000, 1);
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand, reserved, sync_status, sync_version, created_at, updated_at)
+           VALUES
+             ('ib-brg', 't', 's', 'p-burger', 10, 0, 'synced', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('ib-ch', 't', 's', 'p-cheese', 10, 0, 'synced', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('ib-lim', 't', 's', 'p-soda', 10, 0, 'synced', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    let (st, mod_saved) = call_mutation(
+        &app,
+        &admin,
+        "restaurantModifiers.save",
+        &json!({
+            "siteId": "s",
+            "name": "Extra Queso",
+            "unitPriceDelta": 3000,
+            "maxQuantity": 2,
+            "requiresManager": false,
+            "isActive": true,
+            "expectedVersion": 0,
+            "bomComponents": [
+                { "componentProductId": "p-cheese", "quantity": 0.5 },
+            ],
+        }),
+        "oc-save-mod",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "save modifier: {mod_saved}");
+    let mod_id = mod_saved["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, stale_mod) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.openCheck",
+        &json!({
+            "tableId": "tbl-op",
+            "guestCount": 2,
+            "reservation": { "id": "res-arr-1", "expectedVersion": 1 },
+            "diners": [
+                { "clientId": "seat-1", "seatNumber": 1 },
+                { "clientId": "seat-2", "seatNumber": 2 },
+            ],
+            "items": [{
+                "productId": "p-burger",
+                "unitId": "un",
+                "quantity": 1,
+                "unitPrice": 28000,
+                "dinerClientId": "seat-1",
+                "courseKey": "main",
+                "modifiers": [{
+                    "catalogId": mod_id,
+                    "catalogVersion": 99,
+                    "name": "Extra Queso",
+                    "quantity": 1,
+                    "unitPriceDelta": 3000,
+                }],
+            }],
+        }),
+        "oc-stale-mod",
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "stale mod rejected: {stale_mod}");
+    assert_eq!(
+        stale_mod["error"]["data"]["errorCode"],
+        "RESTAURANT_MODIFIER_CHANGED"
+    );
+
+    let (st, opened) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.openCheck",
+        &json!({
+            "tableId": "tbl-op",
+            "guestCount": 2,
+            "checkLabel": "Mesa Gomez",
+            "reservation": { "id": "res-arr-1", "expectedVersion": 1 },
+            "diners": [
+                { "clientId": "seat-1", "seatNumber": 1, "label": "Carlos" },
+                { "clientId": "seat-2", "seatNumber": 2, "label": "Maria" },
+            ],
+            "items": [{
+                "productId": "p-burger",
+                "unitId": "un",
+                "quantity": 1,
+                "unitPrice": 28000,
+                "dinerClientId": "seat-1",
+                "courseKey": "main",
+                "modifiers": [{
+                    "catalogId": mod_id,
+                    "catalogVersion": 1,
+                    "name": "Extra Queso",
+                    "quantity": 1,
+                    "unitPriceDelta": 3000,
+                }],
+            }],
+        }),
+        "oc-open-ok",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "openCheck ok: {opened}");
+    assert_eq!(opened["result"]["data"]["total"], 31000.0);
+    assert_eq!(opened["result"]["data"]["tableId"], "tbl-op");
+
+    let (st, ts) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-op" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(ts["result"]["data"]["reservation"].is_null());
+    let check_id = ts["result"]["data"]["checks"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        ts["result"]["data"]["checks"][0]["rounds"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let (st, kds1) = call_query(&app, &cashier, "kds.list", &json!({ "siteId": "s" })).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kds1["result"]["data"]["items"].as_array().unwrap().len(), 1);
+
+    let (st, r2) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.addRound",
+        &json!({
+            "tableId": "tbl-op",
+            "checkId": check_id,
+            "expectedCheckVersion": 1,
+            "roundLabel": "Bebidas",
+            "diners": [{ "clientId": "seat-2", "seatNumber": 2 }],
+            "items": [{
+                "productId": "p-soda",
+                "unitId": "un",
+                "quantity": 2,
+                "unitPrice": 8000,
+                "dinerClientId": "seat-2",
+                "courseKey": "drink",
+                "modifiers": [],
+            }],
+        }),
+        "oc-add-round-2",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "addRound ok: {r2}");
+    assert_eq!(r2["result"]["data"]["roundSequence"], 2);
+    assert_eq!(r2["result"]["data"]["checkVersion"], 2);
+    assert_eq!(r2["result"]["data"]["total"], 47000.0);
+
+    let (st, kds2) = call_query(&app, &cashier, "kds.list", &json!({ "siteId": "s" })).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(kds2["result"]["data"]["items"].as_array().unwrap().len(), 2);
+
+    let verify_conn = Connection::open(&shop.config.db_path).unwrap();
+    let cheese_on_hand: f64 = verify_conn
+        .query_row(
+            "SELECT on_hand FROM inventory_balances WHERE tenant_id = 't' AND site_id = 's' AND product_id = 'p-cheese'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let res_status: String = verify_conn
+        .query_row(
+            "SELECT status FROM restaurant_reservations WHERE id = 'res-arr-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cheese_on_hand, 9.5);
+    assert_eq!(res_status, "seated");
+}
