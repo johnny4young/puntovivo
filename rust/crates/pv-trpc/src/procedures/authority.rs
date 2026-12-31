@@ -116,7 +116,7 @@ fn read_trimmed_env(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn resolve_runtime_summary(state: &AppState) -> AuthorityRuntimeSummary {
+pub(crate) fn resolve_runtime_summary(state: &AppState) -> AuthorityRuntimeSummary {
     let bind_host = read_trimmed_env("PUNTOVIVO_BIND_HOST")
         .or_else(|| read_trimmed_env("HOST"))
         .unwrap_or_else(|| state.config.bind_addr.ip().to_string());

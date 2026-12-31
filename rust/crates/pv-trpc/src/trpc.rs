@@ -389,11 +389,24 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("transfers.void", ProcedureKind::Mutation),
     ("reports.cash.reconciliation", ProcedureKind::Query),
     ("reports.receivables.negativeBalances", ProcedureKind::Query),
+    ("reports.dayClose.preview", ProcedureKind::Query),
     ("reports.dayClose.checklist", ProcedureKind::Query),
     ("reports.dayClose.signoff", ProcedureKind::Query),
     ("reports.dayClose.signoffMetadata", ProcedureKind::Query),
+    ("reports.dayClose.signOff", ProcedureKind::Mutation),
     ("reports.fiscal.listIntents", ProcedureKind::Query),
     ("reports.fiscal.list", ProcedureKind::Query),
+    ("reports.fiscal.getXml", ProcedureKind::Query),
+    ("reports.fiscal.getByCufe", ProcedureKind::Query),
+    ("reports.fiscal.retryDocument", ProcedureKind::Mutation),
+    ("reports.fiscal.retryIntent", ProcedureKind::Mutation),
+    ("reports.diagnostics.preview", ProcedureKind::Query),
+    ("reports.diagnostics.export", ProcedureKind::Query),
+    ("reports.accounting.settings", ProcedureKind::Query),
+    ("reports.accounting.updateAccounts", ProcedureKind::Mutation),
+    ("reports.accounting.rememberSite", ProcedureKind::Mutation),
+    ("reports.accounting.vouchers", ProcedureKind::Query),
+    ("reports.profit.margin", ProcedureKind::Query),
     ("auditLogs.verifyChain", ProcedureKind::Query),
     ("auditLogs.list", ProcedureKind::Query),
     ("auditLogs.sensitiveSummary", ProcedureKind::Query),
@@ -1554,6 +1567,9 @@ async fn dispatch_rust_procedure(
         "reports.receivables.negativeBalances" => {
             procedures::reports::receivables_negative_balances(state, ctx, input).await
         }
+        "reports.dayClose.preview" => {
+            procedures::reports_day_close::preview(state, ctx, input).await
+        }
         "reports.dayClose.checklist" => {
             procedures::reports::day_close_checklist(state, ctx, input).await
         }
@@ -1563,10 +1579,40 @@ async fn dispatch_rust_procedure(
         "reports.dayClose.signoffMetadata" => {
             procedures::reports::day_close_signoff_metadata(state, ctx, input).await
         }
+        "reports.dayClose.signOff" => {
+            procedures::reports_day_close::sign_off(state, ctx, input).await
+        }
         "reports.fiscal.listIntents" => {
             procedures::reports::fiscal_list_intents(state, ctx, input).await
         }
         "reports.fiscal.list" => procedures::reports::fiscal_list(state, ctx, input).await,
+        "reports.fiscal.getXml" => procedures::reports_fiscal::get_xml(state, ctx, input).await,
+        "reports.fiscal.getByCufe" => {
+            procedures::reports_fiscal::get_by_cufe(state, ctx, input).await
+        }
+        "reports.fiscal.retryDocument" => {
+            procedures::reports_fiscal::retry_document(state, ctx, input).await
+        }
+        "reports.fiscal.retryIntent" => {
+            procedures::reports_fiscal::retry_intent(state, ctx, input).await
+        }
+        "reports.diagnostics.preview" => {
+            procedures::reports_diagnostics::preview(state, ctx, input).await
+        }
+        "reports.diagnostics.export" => {
+            procedures::reports_diagnostics::export(state, ctx, input).await
+        }
+        "reports.accounting.settings" => procedures::reports_accounting::settings(state, ctx).await,
+        "reports.accounting.updateAccounts" => {
+            procedures::reports_accounting::update_accounts(state, ctx, input).await
+        }
+        "reports.accounting.rememberSite" => {
+            procedures::reports_accounting::remember_site(state, ctx, input).await
+        }
+        "reports.accounting.vouchers" => {
+            procedures::reports_accounting::vouchers(state, ctx, input).await
+        }
+        "reports.profit.margin" => procedures::reports_profit::margin(state, ctx, input).await,
         "auditLogs.verifyChain" => procedures::audit_logs::verify_chain(state, ctx).await,
         "auditLogs.list" => procedures::audit_logs::list(state, ctx, input).await,
         "auditLogs.sensitiveSummary" => {

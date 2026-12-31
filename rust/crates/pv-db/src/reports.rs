@@ -1031,14 +1031,14 @@ pub struct ListFiscalDocumentsResponse {
     pub offset: i64,
 }
 
-fn maturity_for_provider(provider_id: Option<&str>) -> &'static str {
+pub(crate) fn maturity_for_provider(provider_id: Option<&str>) -> &'static str {
     match provider_id {
         Some("dian-co-direct" | "cfdi-mx" | "sii-cl") => "draft",
         _ => "mock",
     }
 }
 
-fn parse_contingency_summary(
+pub(crate) fn parse_contingency_summary(
     status: &str,
     emitted_at: &str,
     provider_response_raw: Option<&str>,
