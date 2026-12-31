@@ -2173,7 +2173,7 @@ pub fn enqueue_hardware_outbox(
     }
 }
 
-fn leaves_paper_in_doubt(last_error: Option<&Value>) -> bool {
+pub fn leaves_paper_in_doubt(last_error: Option<&Value>) -> bool {
     let Some(err_obj) = last_error else {
         return false;
     };
@@ -2263,7 +2263,7 @@ fn claim_manager_approval_grant(
         site_id: String,
         action: String,
         resource_type: String,
-        resource_id: String,
+        resource_id: Option<String>,
         status: String,
         decided_by: Option<String>,
         required_approvals: i64,
@@ -2302,7 +2302,7 @@ fn claim_manager_approval_grant(
     if req.site_id != site_id
         || req.action != "cash_drawer_open"
         || req.resource_type != "site"
-        || req.resource_id != site_id
+        || req.resource_id.as_deref() != Some(site_id)
     {
         return Err(PeripheralsError::Forbidden {
             error_code: "MANAGER_APPROVAL_MISMATCH",

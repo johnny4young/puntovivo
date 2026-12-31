@@ -27,6 +27,7 @@ use crate::envelope::{
     finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::sales::map_create_sale_error;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 use crate::{AppState, ServerConfig};
 
@@ -170,6 +171,7 @@ fn map_err(err: ExternalOrderError) -> TrpcError {
             }
             e
         }
+        ExternalOrderError::CreateSale(err) => map_create_sale_error(err),
         ExternalOrderError::Db(db_err) => wrap_external_order_error(TrpcError::from(db_err)),
     }
 }
@@ -995,7 +997,15 @@ pub async fn accept(
         .with_zod_field_error("confirmedLocalPricing", "Must be true")));
     }
 
-    let has_proxy = state.proxy.is_some();
+    // Fastify runs the fiscal worker and corrects these sales (returns, voids); without it an
+    // accepted order would take stock that nobody can give back.
+    if state.proxy.is_none() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::PreconditionFailed,
+            "External orders cannot be accepted in this version",
+        )
+        .with_error_code("EXTERNAL_ORDER_ACCEPT_UNAVAILABLE")));
+    }
     let db = state.db.clone();
     let ctx_clone = ctx.clone();
     let anchor = state.audit_anchor.clone();
@@ -1003,14 +1013,10 @@ pub async fn accept(
     let fingerprint = parsed.fingerprint;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        if has_proxy
-            && matches!(
-                db.with_conn(|conn| accept_requires_fastify_fallback(
-                    conn, &tenant_id, &site_id, &id
-                )),
-                Ok(true)
-            )
-        {
+        if matches!(
+            db.with_conn(|conn| accept_requires_fastify_fallback(conn, &tenant_id, &site_id, &id)),
+            Ok(true)
+        ) {
             return ProcedureOutcome::FallbackToFastify;
         }
 

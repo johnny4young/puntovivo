@@ -81,6 +81,7 @@ pub enum ExternalOrderError {
         message: String,
         details: Option<Value>,
     },
+    CreateSale(CreateSaleError),
     Db(DbError),
 }
 
@@ -158,112 +159,7 @@ impl From<CreateSaleError> for ExternalOrderError {
     fn from(err: CreateSaleError) -> Self {
         match err {
             CreateSaleError::Db(e) => Self::Db(e),
-            CreateSaleError::SiteRequired => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "CASH_SESSION_SITE_REQUIRED",
-                message: "Select an active site before creating a sale".to_string(),
-                details: None,
-            },
-            CreateSaleError::CashSessionRequired => Self::Sale {
-                kind: ExternalSaleFailure::Conflict,
-                error_code: "CASH_SESSION_REQUIRED",
-                message: "Open a cash session before creating sales".to_string(),
-                details: None,
-            },
-            CreateSaleError::SequentialMissing { site_id } => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_SEQUENTIAL_MISSING",
-                message: "No active sale sequential is configured for the selected site"
-                    .to_string(),
-                details: Some(json!({ "siteId": site_id })),
-            },
-            CreateSaleError::SequentialChanged { sequential_id } => Self::Sale {
-                kind: ExternalSaleFailure::Conflict,
-                error_code: "SALE_SEQUENTIAL_CONFLICT",
-                message: "Sale sequential changed while saving the sale".to_string(),
-                details: Some(json!({ "sequentialId": sequential_id })),
-            },
-            CreateSaleError::InsufficientStock {
-                product_name,
-                available,
-                requested,
-            } => Self::Sale {
-                kind: ExternalSaleFailure::Conflict,
-                error_code: "SALE_INSUFFICIENT_STOCK",
-                message: format!(
-                    "Insufficient stock for product \"{product_name}\" at the active site. Available: {available}, requested: {requested}"
-                ),
-                details: Some(json!({
-                    "productName": product_name,
-                    "available": available,
-                    "requested": requested,
-                })),
-            },
-            CreateSaleError::QuantityInvalid { product, quantity } => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_QUANTITY_INVALID",
-                message: format!("Quantity {quantity} is invalid for product \"{product}\""),
-                details: Some(json!({ "productName": product, "quantity": quantity })),
-            },
-            CreateSaleError::QuantityNotWhole { product, quantity } => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_QUANTITY_FRACTION_NOT_ALLOWED",
-                message: format!(
-                    "Product \"{product}\" does not allow fractional quantities ({quantity})"
-                ),
-                details: Some(json!({ "productName": product, "quantity": quantity })),
-            },
-            CreateSaleError::FractionPolicyMissing { product } => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_FRACTION_POLICY_INVALID",
-                message: format!("Product \"{product}\" is missing fraction step or minimum"),
-                details: Some(json!({ "productName": product })),
-            },
-            CreateSaleError::QuantityBelowMinimum {
-                product,
-                fraction_minimum,
-                quantity,
-            } => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_QUANTITY_BELOW_MINIMUM",
-                message: format!(
-                    "Quantity {quantity} is below minimum {fraction_minimum} for product \"{product}\""
-                ),
-                details: Some(json!({
-                    "productName": product,
-                    "fractionMinimum": fraction_minimum,
-                    "quantity": quantity,
-                })),
-            },
-            CreateSaleError::QuantityNotAligned {
-                product,
-                fraction_step,
-                quantity,
-            } => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_QUANTITY_STEP_INVALID",
-                message: format!(
-                    "Quantity {quantity} does not match step {fraction_step} for product \"{product}\""
-                ),
-                details: Some(json!({
-                    "productName": product,
-                    "fractionStep": fraction_step,
-                    "quantity": quantity,
-                })),
-            },
-            CreateSaleError::QuantityNonPositive => Self::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_QUANTITY_INVALID",
-                message: "Normalized quantity must be greater than zero".to_string(),
-                details: None,
-            },
-            CreateSaleError::InventoryValueChanged => Self::Sale {
-                kind: ExternalSaleFailure::Conflict,
-                error_code: "INVENTORY_VALUE_CHANGED",
-                message: "Inventory valuation changed concurrently; retry the sale".to_string(),
-                details: None,
-            },
-            _ => Self::Domain(ExternalOrderErrorKind::Conflict),
+            err => Self::CreateSale(err),
         }
     }
 }
@@ -2076,26 +1972,18 @@ fn resolve_external_lines(
             is_active,
         )) = prod
         else {
-            return Err(ExternalOrderError::Sale {
-                kind: ExternalSaleFailure::NotFound,
-                error_code: "SALE_PRODUCT_INVALID",
-                message: format!("Product {} was not found or is inactive", item.product_id),
-                details: Some(json!({
-                    "productId": item.product_id,
-                    "productName": item.product_id,
-                })),
-            });
+            return Err(CreateSaleError::ProductInvalid {
+                product_id: item.product_id.clone(),
+                product_name: item.product_id.clone(),
+            }
+            .into());
         };
         if !is_active {
-            return Err(ExternalOrderError::Sale {
-                kind: ExternalSaleFailure::NotFound,
-                error_code: "SALE_PRODUCT_INVALID",
-                message: format!("Product {} was not found or is inactive", item.product_id),
-                details: Some(json!({
-                    "productId": item.product_id,
-                    "productName": prod_name,
-                })),
-            });
+            return Err(CreateSaleError::ProductInvalid {
+                product_id: item.product_id.clone(),
+                product_name: prod_name,
+            }
+            .into());
         }
 
         type UnitRow = (f64, f64, f64, f64, i64, Option<String>, Option<i64>);
@@ -2124,20 +2012,20 @@ fn resolve_external_lines(
         let Some((equivalence, cat_p1, uxp_p2, uxp_p3, is_base_unit, unit_standard_code, u_active)) =
             uxp
         else {
-            return Err(ExternalOrderError::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_UNIT_INVALID",
-                message: format!("Unit selection is invalid for product \"{prod_name}\""),
-                details: Some(json!({ "productName": prod_name, "unitId": item.unit_id })),
-            });
+            return Err(CreateSaleError::UnitInvalid {
+                product_id: item.product_id.clone(),
+                product_name: prod_name,
+                unit_id: item.unit_id.clone(),
+            }
+            .into());
         };
         if u_active == Some(0) {
-            return Err(ExternalOrderError::Sale {
-                kind: ExternalSaleFailure::BadRequest,
-                error_code: "SALE_UNIT_INVALID",
-                message: format!("Unit selection is invalid for product \"{prod_name}\""),
-                details: Some(json!({ "productName": prod_name, "unitId": item.unit_id })),
-            });
+            return Err(CreateSaleError::UnitInvalid {
+                product_id: item.product_id.clone(),
+                product_name: prod_name,
+                unit_id: item.unit_id.clone(),
+            }
+            .into());
         }
 
         validate_fraction_policy(
@@ -2178,18 +2066,12 @@ fn resolve_external_lines(
             };
             let next_avail = round_quantity_12(current_avail - normalized_qty);
             if next_avail < 0.0 {
-                return Err(ExternalOrderError::Sale {
-                    kind: ExternalSaleFailure::Conflict,
-                    error_code: "SALE_INSUFFICIENT_STOCK",
-                    message: format!(
-                        "Insufficient stock for product \"{prod_name}\" at the active site. Available: {current_avail}, requested: {normalized_qty}"
-                    ),
-                    details: Some(json!({
-                        "productName": prod_name,
-                        "available": current_avail,
-                        "requested": normalized_qty,
-                    })),
-                });
+                return Err(CreateSaleError::InsufficientStock {
+                    product_name: prod_name,
+                    available: current_avail,
+                    requested: normalized_qty,
+                }
+                .into());
             }
             remaining_stock.insert(item.product_id.clone(), next_avail);
         }
@@ -2684,13 +2566,9 @@ pub fn accept_external_order_tx(
     }
     let catalog = read_external_catalog(&tx, tenant_id, &order_row)?;
     let product_ids: Vec<String> = catalog.items.iter().map(|i| i.product_id.clone()).collect();
+    // The product changed after the check that sends such orders to Fastify, so a retry goes there.
     if has_complex_inventory_in_conn(&tx, tenant_id, &product_ids)? {
-        return Err(ExternalOrderError::Sale {
-            kind: ExternalSaleFailure::BadRequest,
-            error_code: "EXTERNAL_ORDER_COMPLEX_INVENTORY_UNSUPPORTED",
-            message: "This order includes products (lots, bundles, returnables, or variant parents) not supported by standalone acceptance".to_string(),
-            details: None,
-        });
+        return Err(ExternalOrderError::Domain(ExternalOrderErrorKind::Conflict));
     }
     let (resolved_lines, subtotal, tax_amount) = resolve_external_lines(
         &tx,

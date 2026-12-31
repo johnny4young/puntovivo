@@ -7,10 +7,10 @@ use pv_db::peripherals::{
     ESCPOS_DRAWER_KICK, EscPosTransportConfig, PERIPHERAL_KINDS, PeripheralsError,
     active_peripherals_for_site, build_escpos_bytes, build_test_banner_document,
     claim_cash_drawer_approval, enqueue_hardware_outbox, find_active_peripheral,
-    is_allowed_escpos_tcp_ip, list_peripherals, load_peripheral, parse_escpos_drawer_config,
-    parse_escpos_printer_config, peek_hardware_outbox, record_cash_drawer_dispatch,
-    register_peripheral, release_cash_drawer_approval, remove_peripheral,
-    render_sale_receipt_escpos_bytes, render_sale_receipt_html_response,
+    is_allowed_escpos_tcp_ip, leaves_paper_in_doubt, list_peripherals, load_peripheral,
+    parse_escpos_drawer_config, parse_escpos_printer_config, peek_hardware_outbox,
+    record_cash_drawer_dispatch, register_peripheral, release_cash_drawer_approval,
+    remove_peripheral, render_sale_receipt_escpos_bytes, render_sale_receipt_html_response,
     render_sale_receipt_share_response, retry_hardware_outbox, set_peripheral_active,
     stamp_peripheral_test_result, update_peripheral, validate_escpos_tcp_target_config,
 };
@@ -107,7 +107,7 @@ fn map_err(err: PeripheralsError) -> TrpcError {
 }
 
 fn site_not_found() -> TrpcError {
-    TrpcError::new(TrpcCode::NotFound, "Site not found").with_error_code("SITE_NOT_FOUND")
+    TrpcError::new(TrpcCode::NotFound, "Site not found")
 }
 
 fn sale_not_found() -> TrpcError {
@@ -1588,6 +1588,20 @@ pub async fn print_receipt(
             Ok(()) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
                 "status": "printed"
             })))),
+            // The outbox worker runs in Fastify, so without it nothing would print a queued job.
+            Err(hw_err) if state.proxy.is_none() => {
+                let value = if leaves_paper_in_doubt(Some(&json!({ "errorCode": hw_err.kind }))) {
+                    json!({
+                        "status": "fallback",
+                        "error": hw_err.kind,
+                        "errorMessage": hw_err.message,
+                        "retryQueued": false,
+                    })
+                } else {
+                    json!({ "status": "system-fallback" })
+                };
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(value)))
+            }
             Err(hw_err) => {
                 let db2 = state.db.clone();
                 let err_kind = hw_err.kind;
@@ -1782,6 +1796,12 @@ pub async fn kick_cash_drawer(
         Ok(Ok(KickPrep::Dispatched { peripheral_id, cfg })) => {
             match write_escpos_transport(&cfg, &ESCPOS_DRAWER_KICK).await {
                 Ok(()) => json!({ "status": "ok" }),
+                // A queued kick would open the drawer long after the operator gave up on it.
+                Err(hw_err) if state.proxy.is_none() => json!({
+                    "status": "error",
+                    "error": hw_err.kind,
+                    "errorMessage": hw_err.message,
+                }),
                 Err(hw_err) => {
                     let db2 = state.db.clone();
                     let tid2 = tenant_id.clone();
@@ -1890,6 +1910,13 @@ pub async fn retry_hardware_outbox_proc(
             TrpcCode::BadRequest,
             "hardware_outbox row id is required",
         )));
+    }
+    if state.proxy.is_none() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::PreconditionFailed,
+            "Hardware jobs cannot be retried in this version",
+        )
+        .with_error_code("HARDWARE_RETRY_UNAVAILABLE")));
     }
     let db = state.db.clone();
     match tokio::task::spawn_blocking(move || {

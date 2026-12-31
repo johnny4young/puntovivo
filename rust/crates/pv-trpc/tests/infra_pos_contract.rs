@@ -19,7 +19,9 @@ use pv_db::owner_push::generate_vapid_keys;
 use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
-use support::{LOCAL, PASSWORD, call_mutation, call_query, login_with_device, server_config};
+use support::{
+    LOCAL, PASSWORD, call_mutation, call_query, login_with_device, mock_upstream, server_config,
+};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -103,6 +105,14 @@ impl Shop {
 
     fn router(&self) -> Router {
         build_router(self.state())
+    }
+
+    async fn router_with_upstream(&self) -> Router {
+        let config = ServerConfig {
+            upstream_fastify_url: Some(mock_upstream().await),
+            ..self.config.clone()
+        };
+        build_router(AppState::open(config).unwrap())
     }
 }
 
@@ -833,8 +843,32 @@ async fn peripherals_crud_receipts_print_drawer_and_hardware_outbox() {
     assert_eq!(st_hp, StatusCode::OK);
     assert_eq!(hp["result"]["data"][0]["id"], "hw-comanda-1");
 
-    let (st_hr, hr) = call_mutation(
+    // Without an upstream no worker would run the job, so the row stays as it was.
+    let (st_alone, alone) = call_mutation(
         &app,
+        &admin,
+        "peripherals.retryHardwareOutbox",
+        &json!({ "id": "hw-comanda-1" }),
+        None,
+    )
+    .await;
+    assert_eq!(st_alone, StatusCode::PRECONDITION_FAILED, "{alone}");
+    assert_eq!(
+        alone["error"]["data"]["errorCode"],
+        "HARDWARE_RETRY_UNAVAILABLE"
+    );
+    let untouched: String = shop
+        .open_db()
+        .query_row(
+            "SELECT status FROM hardware_outbox WHERE id = 'hw-comanda-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(untouched, "retrying");
+
+    let (st_hr, hr) = call_mutation(
+        &shop.router_with_upstream().await,
         &admin,
         "peripherals.retryHardwareOutbox",
         &json!({ "id": "hw-comanda-1" }),
@@ -951,7 +985,8 @@ async fn cash_drawer_approval_validates_distinct_approvers_legacy_and_public_syn
          INSERT INTO manager_approval_requests (id, tenant_id, site_id, requester_id, action, status, reason, resource_type, resource_id, summary, decision_context, required_approvals, approval_evidence, requested_at, expires_at, decided_at, decided_by, decision_reason, grant_expires_at, claim_token, claim_expires_at, created_at, updated_at)
          VALUES
            ('apr-dup', 't', 's', 'u', 'cash_drawer_open', 'approved', 'Need drawer', 'site', 's', '{\"a\":1}', '{}', 2, '[{\"approverId\":\"m\",\"approverRole\":\"admin\",\"approvedAt\":\"2026-12-30T10:00:00.000Z\"},{\"approverId\":\"m\",\"approverRole\":\"admin\",\"approvedAt\":\"2026-12-30T10:01:00.000Z\"}]', '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z', '2026-12-30T10:00:00.000Z', 'm', 'ok', '2099-01-01T00:00:00.000Z', NULL, NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
-           ('apr-legacy', 't', 's', 'u', 'cash_drawer_open', 'approved', 'Legacy', 'site', 's', '{\"k\":\"v\"}', '{}', 1, '[]', '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z', '2026-12-30T10:00:00.000Z', 'm', 'ok', '2099-01-01T00:00:00.000Z', NULL, NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+           ('apr-legacy', 't', 's', 'u', 'cash_drawer_open', 'approved', 'Legacy', 'site', 's', '{\"k\":\"v\"}', '{}', 1, '[]', '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z', '2026-12-30T10:00:00.000Z', 'm', 'ok', '2099-01-01T00:00:00.000Z', NULL, NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+           ('apr-no-resource', 't', 's', 'u', 'cash_drawer_open', 'approved', 'Old', 'site', NULL, '{}', '{}', 1, '[]', '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z', '2026-12-30T10:00:00.000Z', 'm', 'ok', '2099-01-01T00:00:00.000Z', NULL, NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
     );
     let app = shop.router();
     let cashier = login_with_device(&app, "u@t.co").await;
@@ -968,6 +1003,20 @@ async fn cash_drawer_approval_validates_distinct_approvers_legacy_and_public_syn
     assert_eq!(
         body_dup["error"]["data"]["errorCode"],
         "MANAGER_APPROVAL_REQUIRED"
+    );
+
+    let (st_null, body_null) = call_mutation(
+        &app,
+        &cashier,
+        "peripherals.buildDrawerKickBytes",
+        &json!({ "siteId": "s", "approvalRequestId": "apr-no-resource" }),
+        Some("idem-null-1"),
+    )
+    .await;
+    assert_eq!(st_null, StatusCode::FORBIDDEN, "{body_null}");
+    assert_eq!(
+        body_null["error"]["data"]["errorCode"],
+        "MANAGER_APPROVAL_MISMATCH"
     );
 
     let (st_leg, body_leg) = call_mutation(
@@ -1042,4 +1091,88 @@ async fn declarative_escpos_receipt_emits_cp858_charset_and_spanish_bytes() {
         "missing ESC t 19"
     );
     assert!(bytes.contains(&0x82), "missing CP858 byte for é");
+}
+
+#[tokio::test]
+async fn changes_that_wake_fastify_workers_are_forwarded_to_it() {
+    let app = Shop::new("").router_with_upstream().await;
+    let admin = login_with_device(&app, "m@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+    for (path, input) in [
+        (
+            "fiscalSettings.updateCo",
+            json!({ "clockSkewThresholdSeconds": 60 }),
+        ),
+        ("fiscalSettings.checkDianClock", json!({})),
+        (
+            "ownerPush.subscribe",
+            json!({ "endpoint": "https://1.1.1.1/x", "keys": { "p256dh": "a", "auth": "b" }, "language": "es" }),
+        ),
+    ] {
+        let (st, _) = call_mutation(&app, &cashier, path, &input, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path}");
+        let (st, body) = call_mutation(&app, &admin, path, &input, None).await;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+        assert_eq!(
+            body["result"]["data"],
+            json!({ "forwarded": true }),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failed_print_or_kick_is_queued_only_when_an_upstream_can_retry_it() {
+    // The USB channel always fails before it writes.
+    let shop = Shop::new(
+        "INSERT INTO site_peripherals (id, tenant_id, site_id, kind, driver, config_json, is_active, created_at, updated_at)
+         VALUES ('usb-prn', 't', 's', 'printer', 'escpos', '{\"channel\":\"usb\"}', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+                ('usb-drw', 't', 's', 'cash_drawer', 'escpos', '{\"channel\":\"usb\"}', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO sales (id, tenant_id, sale_number, subtotal, total, payment_method, payment_status, status, cash_session_id, created_by)
+         VALUES ('sale-usb', 't', 'V-9', 1000, 1000, 'cash', 'paid', 'completed', 'cs', 'u');
+         INSERT INTO sale_items (id, sale_id, product_id, quantity, unit_price, total)
+         VALUES ('item-usb', 'sale-usb', 'p', 1, 1000, 1000);",
+    );
+    let queued = || -> i64 {
+        shop.open_db()
+            .query_row("SELECT count(*) FROM hardware_outbox", [], |r| r.get(0))
+            .unwrap()
+    };
+    let print = json!({ "saleId": "sale-usb", "siteId": "s" });
+    let kick = json!({ "siteId": "s" });
+
+    // The web prints from the browser only when it reads `system-fallback`.
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let (_, body) = call_mutation(&app, &admin, "peripherals.printReceipt", &print, None).await;
+    assert_eq!(
+        body["result"]["data"],
+        json!({ "status": "system-fallback" })
+    );
+    let (_, body) = call_mutation(
+        &app,
+        &admin,
+        "peripherals.kickCashDrawer",
+        &kick,
+        Some("kick-alone"),
+    )
+    .await;
+    assert_eq!(body["result"]["data"]["status"], "error", "{body}");
+    assert_eq!(body["result"]["data"]["error"], "DRIVER_NOT_IMPLEMENTED");
+    assert_eq!(queued(), 0);
+
+    let app = shop.router_with_upstream().await;
+    let (_, body) = call_mutation(&app, &admin, "peripherals.printReceipt", &print, None).await;
+    assert_eq!(body["result"]["data"]["status"], "fallback", "{body}");
+    assert_eq!(body["result"]["data"]["retryQueued"], true);
+    let (_, body) = call_mutation(
+        &app,
+        &admin,
+        "peripherals.kickCashDrawer",
+        &kick,
+        Some("kick-hybrid"),
+    )
+    .await;
+    assert_eq!(body["result"]["data"]["status"], "error", "{body}");
+    assert_eq!(queued(), 2);
 }

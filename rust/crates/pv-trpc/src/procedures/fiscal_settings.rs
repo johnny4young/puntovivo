@@ -463,6 +463,10 @@ pub fn update_co(
         Ok(v) => v,
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
+    // Fastify owns the live `fiscalWorker`; forward so it runs right after the change.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
     let input: RawUpdateCoInput = match serde_json::from_value(raw_input.unwrap_or(Value::Null)) {
         Ok(v) => v,
         Err(e) => {
@@ -672,6 +676,10 @@ pub async fn check_dian_clock(state: &AppState, ctx: &RequestContext) -> Procedu
         Ok(v) => v,
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
+    // Fastify owns the live `fiscalWorker`; forward so it runs right after the change.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
 
     let (current_co, env) = match state
         .db

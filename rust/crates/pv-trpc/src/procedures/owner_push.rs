@@ -187,6 +187,10 @@ pub async fn subscribe(
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
+    // Fastify sends push notifications; forward so the confirmation reaches the new device.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
     let parsed: SubscribeInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,

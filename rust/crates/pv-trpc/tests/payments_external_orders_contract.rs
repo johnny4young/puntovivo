@@ -22,7 +22,8 @@ use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
 use support::{
-    LOCAL, PASSWORD, body_json, call_mutation, call_query, login_with_device, server_config,
+    LOCAL, PASSWORD, body_json, call_mutation, call_query, login_with_device, mock_upstream,
+    server_config,
 };
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -108,6 +109,14 @@ impl Shop {
     fn router(&self) -> Router {
         build_router(self.state())
     }
+
+    async fn router_with_upstream(&self) -> Router {
+        let config = ServerConfig {
+            upstream_fastify_url: Some(mock_upstream().await),
+            ..self.config.clone()
+        };
+        build_router(AppState::open(config).unwrap())
+    }
 }
 
 async fn call_public_mutation(
@@ -147,7 +156,7 @@ async fn external_orders_full_lifecycle_connectors_ingress_quote_accept_cancel_r
          INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
          VALUES ('ib_ext', 't', 's', 'p_ext', 10);",
     );
-    let app = shop.router();
+    let app = shop.router_with_upstream().await;
     let admin = login_with_device(&app, "m@t.co").await;
     let manager = login_with_device(&app, "mgr@t.co").await;
     let cashier = login_with_device(&app, "u@t.co").await;
@@ -388,6 +397,28 @@ async fn external_orders_full_lifecycle_connectors_ingress_quote_accept_cancel_r
     assert_eq!(
         body["error"]["data"]["errorCode"],
         "EXTERNAL_ORDER_STATE_INVALID"
+    );
+
+    // Without an upstream nobody can return or void the sale: the order stays as it was, so the
+    // accept below still finds version 1 and the full stock.
+    let (st, body) = call_mutation(
+        &shop.router(),
+        &manager,
+        "externalOrders.accept",
+        &json!({
+            "siteId": "s",
+            "id": order_row_id,
+            "expectedVersion": 1,
+            "fingerprint": fingerprint,
+            "confirmedLocalPricing": true
+        }),
+        Some("ext-accept-standalone"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "EXTERNAL_ORDER_ACCEPT_UNAVAILABLE"
     );
 
     let (st, body) = call_mutation(
@@ -1252,7 +1283,7 @@ async fn payments_paired_terminal_site_confinement_blocks_cross_site_outbox_and_
 }
 
 #[tokio::test]
-async fn payments_mark_settled_idempotency_and_external_order_standalone_lot_guard() {
+async fn payments_mark_settled_idempotency_and_external_order_with_lots_goes_upstream() {
     let extra = "
         INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name, opening_float, opening_count_denominations, expected_balance, status, opened_at)
         VALUES ('cs-lot', 't', 's', 'm', 'Caja 1', 50000, '{}', 50000, 'open', '2026-06-01T08:00:00.000Z');
@@ -1270,7 +1301,7 @@ async fn payments_mark_settled_idempotency_and_external_order_standalone_lot_gua
         VALUES ('po-idem', 't', 'nequi', 'charge', 'approved', 12000, 'COP', 'ref-idem', '{\"source\":\"manual\",\"siteId\":\"s\"}', '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
     ";
     let shop = Shop::encrypted_shop(extra);
-    let app = shop.router();
+    let app = shop.router_with_upstream().await;
     let admin = login_with_device(&app, "m@t.co").await;
 
     // 1. markSettled idempotency: repeated call writes no second audit row and preserves txn id
@@ -1320,7 +1351,7 @@ async fn payments_mark_settled_idempotency_and_external_order_standalone_lot_gua
         .unwrap();
     assert_eq!(audit_count, 1, "expected exactly 1 audit log row");
 
-    // 2. Standalone externalOrders.accept rejects lot-tracked product without mutating stock
+    // 2. externalOrders.accept forwards a lot-tracked product without mutating stock
     let secret = sample_secret(0x77);
     let (st, conn_res) = call_mutation(
         &app,
@@ -1416,11 +1447,8 @@ async fn payments_mark_settled_idempotency_and_external_order_standalone_lot_gua
         Some("lot-accept-1"),
     )
     .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "expected fail-closed: {acc}");
-    assert_eq!(
-        acc["error"]["data"]["errorCode"],
-        "EXTERNAL_ORDER_COMPLEX_INVENTORY_UNSUPPORTED"
-    );
+    assert_eq!(st, StatusCode::OK, "{acc}");
+    assert_eq!(acc["result"]["data"], json!({ "forwarded": true }));
     let on_hand: f64 = shop
         .state()
         .db
@@ -1433,8 +1461,49 @@ async fn payments_mark_settled_idempotency_and_external_order_standalone_lot_gua
             .map_err(pv_db::DbError::from)
         })
         .unwrap();
-    assert_eq!(
-        on_hand, 10.0,
-        "inventory_balances must not change on rejection"
+    assert_eq!(on_hand, 10.0, "inventory_balances must not change here");
+}
+
+#[tokio::test]
+async fn external_order_quantity_errors_use_the_sale_codes() {
+    let shop = Shop::new(
+        "INSERT INTO products (id, tenant_id, name, sku, price, currency_code, sell_by_fraction, fraction_step, fraction_minimum)
+         VALUES ('p-whole', 't', 'Caja', 'WHOLE', 1000, 'COP', 0, NULL, NULL),
+                ('p-frac', 't', 'Queso', 'FRAC', 1000, 'COP', 1, 0.5, 1);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+         VALUES ('ux-w', 'p-whole', 'un', 1, 1000, 1), ('ux-f', 'p-frac', 'un', 1, 1000, 1);
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+         VALUES ('b-w', 't', 's', 'p-whole', 10), ('b-f', 't', 's', 'p-frac', 10);
+         INSERT INTO external_order_connectors (id, tenant_id, site_id, name, adapter, sealed_secret)
+         VALUES ('con', 't', 's', 'Sandbox', 'sandbox_v1', 'sealed');",
     );
+    let app = shop.router();
+    let manager = login_with_device(&app, "mgr@t.co").await;
+    let conn = Connection::open(&shop.config.db_path).unwrap();
+    for (sku, quantity, code, product) in [
+        ("WHOLE", 1.5, "SALE_QUANTITY_NOT_WHOLE", "Caja"),
+        ("FRAC", 0.5, "SALE_QUANTITY_BELOW_MINIMUM", "Queso"),
+        ("FRAC", 1.3, "SALE_QUANTITY_NOT_ALIGNED", "Queso"),
+    ] {
+        let snapshot = json!({
+            "customerName": "Ana", "phone": "3001234567", "address": "Calle 10",
+            "currencyCode": "COP", "quotedTotal": 1000,
+            "items": [{ "productCode": sku, "quantity": quantity }],
+        });
+        conn.execute(
+            "INSERT INTO external_orders (id, tenant_id, site_id, connector_id, external_id, status, snapshot, create_hash)
+             VALUES (?1, 't', 's', 'con', ?1, 'received', ?2, 'h')",
+            [code, &snapshot.to_string()],
+        )
+        .unwrap();
+        let (_, body) = call_query(
+            &app,
+            &manager,
+            "externalOrders.quote",
+            Some(&json!({ "siteId": "s", "id": code })),
+        )
+        .await;
+        assert_eq!(body["error"]["data"]["errorCode"], code, "{body}");
+        assert_eq!(body["error"]["data"]["errorDetails"]["product"], product);
+    }
 }
