@@ -166,6 +166,12 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("whatsNew.listUnseen", ProcedureKind::Query),
     ("whatsNew.markSeen", ProcedureKind::Mutation),
     ("whatsNew.publish", ProcedureKind::Mutation),
+    ("restaurantModifiers.list", ProcedureKind::Query),
+    ("restaurantModifiers.save", ProcedureKind::Mutation),
+    ("restaurantModifiers.groups", ProcedureKind::Query),
+    ("restaurantModifiers.productGroups", ProcedureKind::Query),
+    ("restaurantModifiers.saveGroup", ProcedureKind::Mutation),
+    ("restaurantModifiers.getBomComponents", ProcedureKind::Query),
     ("restaurantSettings.get", ProcedureKind::Query),
     ("restaurantSettings.update", ProcedureKind::Mutation),
     ("restaurantTables.list", ProcedureKind::Query),
@@ -1070,6 +1076,24 @@ async fn dispatch_rust_procedure(
         "whatsNew.listUnseen" => procedures::whats_new::list_unseen(state, ctx).await,
         "whatsNew.markSeen" => procedures::whats_new::mark_seen(state, ctx, input).await,
         "whatsNew.publish" => procedures::whats_new::publish(state, ctx, input).await,
+        "restaurantModifiers.list" => {
+            procedures::restaurant_modifiers::list(state, ctx, input).await
+        }
+        "restaurantModifiers.save" => {
+            procedures::restaurant_modifiers::save(state, ctx, input).await
+        }
+        "restaurantModifiers.groups" => {
+            procedures::restaurant_modifiers::groups(state, ctx, input).await
+        }
+        "restaurantModifiers.productGroups" => {
+            procedures::restaurant_modifiers::product_groups(state, ctx, input).await
+        }
+        "restaurantModifiers.saveGroup" => {
+            procedures::restaurant_modifiers::save_group(state, ctx, input).await
+        }
+        "restaurantModifiers.getBomComponents" => {
+            procedures::restaurant_modifiers::get_bom_components(state, ctx, input).await
+        }
         "restaurantSettings.get" => procedures::restaurant_settings::get(state, ctx).await,
         "restaurantSettings.update" => {
             procedures::restaurant_settings::update(state, ctx, input).await

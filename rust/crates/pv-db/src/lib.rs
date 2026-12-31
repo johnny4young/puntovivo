@@ -68,6 +68,7 @@ pub mod register_incidents;
 pub mod register_zones;
 pub mod reports;
 pub mod reservations;
+pub mod restaurant_modifiers;
 pub mod restaurant_settings;
 pub mod restaurant_tables;
 pub mod sales;
