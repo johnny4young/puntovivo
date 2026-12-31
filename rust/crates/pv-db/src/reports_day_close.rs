@@ -19,10 +19,11 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::currency_format::{CurrencyStyle, currency_style};
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
 use crate::idempotency::hash_canonical_input;
 use crate::locale::{ResolvedLocale, resolve_tenant_locale};
-use crate::money::{currency_style, round_money};
+use crate::money::round_money;
 use crate::reports::{DayClosePdfArtifactOutput, DayCloseSignerDto, DayCloseSignoffMetadataOutput};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
@@ -1965,11 +1966,22 @@ fn format_money_pdf(currency: &str, amount: f64, locale: &ResolvedLocale) -> Str
     if !amount.is_finite() {
         return format!("{currency} 0");
     }
-    let mut style = currency_style(currency, &locale.country_code);
-    if style.positive.chars().any(|ch| winansi_code(ch).is_none()) {
-        style.spell_code(currency);
+    let decimals = locale.display_decimals.clamp(0, 6) as usize;
+    // The built-in font has no narrow space or minus sign, nor every symbol and digit.
+    let print = |style: CurrencyStyle| {
+        let text = style.format(amount, decimals);
+        text.replace('\u{202f}', "\u{a0}").replace('\u{2212}', "-")
+    };
+    let encodable = |text: &String| text.chars().all(|ch| winansi_code(ch).is_some());
+    let own = print(currency_style(&locale.locale, currency));
+    if encodable(&own) {
+        return own;
     }
-    style.format(amount, locale.display_decimals.clamp(0, 6) as usize)
+    let spelled = print(currency_style(&locale.locale, currency).spell_code(currency));
+    if encodable(&spelled) {
+        return spelled;
+    }
+    print(currency_style("en-US", currency).spell_code(currency))
 }
 
 fn format_datetime_pdf(iso: &str, time_zone: &str, is_es: bool) -> String {
@@ -3261,30 +3273,35 @@ mod tests {
 
     #[test]
     fn pdf_money_matches_intl_and_stays_encodable() {
-        for (country, currency, decimals, amount, expected) in [
-            ("CO", "COP", 0, 1234.5, "$\u{a0}1.235"),
-            ("CL", "CLP", 0, -1234.5, "$-1.235"),
-            ("PY", "PYG", 0, -1234.5, "Gs.\u{a0}-1.235"),
-            ("GT", "GTQ", 2, 1234.5, "Q\u{a0}1,234.50"),
-            ("HN", "HNL", 2, -1234.5, "-L\u{a0}1,234.50"),
-            ("NI", "NIO", 2, 1234.5, "C$1,234.50"),
-            ("DO", "DOP", 2, 1234.5, "RD$1,234.50"),
-            ("VE", "VES", 2, -1234.5, "Bs.S-1.234,50"),
-            ("BO", "BOB", 2, 1234.5, "Bs\u{a0}1.234,50"),
-            ("PA", "PAB", 2, 1234.5, "B/.\u{a0}1,234.50"),
-            ("EC", "USD", 2, 1234.5, "$1.234,50"),
-            ("US", "USD", 2, 1234.5, "$1,234.50"),
-            // The built-in PDF font has no colon sign.
-            ("CR", "CRC", 2, -1234.5, "-CRC\u{a0}1\u{a0}234,50"),
+        for (tag, currency, decimals, amount, expected) in [
+            ("es-CO", "COP", 0, 1234.5, "$\u{a0}1.235"),
+            ("es-CL", "CLP", 0, -1234.5, "$-1.235"),
+            ("es-PY", "PYG", 0, -1234.5, "Gs.\u{a0}-1.235"),
+            ("es-GT", "GTQ", 2, 1234.5, "Q\u{a0}1,234.50"),
+            ("es-HN", "HNL", 2, -1234.5, "-L\u{a0}1,234.50"),
+            ("es-NI", "NIO", 2, 1234.5, "C$1,234.50"),
+            ("es-DO", "DOP", 2, 1234.5, "RD$1,234.50"),
+            ("es-VE", "VES", 2, -1234.5, "Bs.S-1.234,50"),
+            ("es-BO", "BOB", 2, 1234.5, "Bs\u{a0}1.234,50"),
+            ("es-PA", "PAB", 2, 1234.5, "B/.\u{a0}1,234.50"),
+            ("es-EC", "USD", 2, 1234.5, "$1.234,50"),
+            ("en-US", "USD", 2, 1234.5, "$1,234.50"),
+            ("es-CO", "USD", 2, 1234.5, "US$\u{a0}1.234,50"),
+            ("en-US", "COP", 0, 1234.5, "COP\u{a0}1,235"),
+            ("es", "COP", 0, 1234.5, "1235\u{a0}COP"),
+            // The built-in PDF font has no colon sign, narrow space or Arabic digits.
+            ("es-CR", "CRC", 2, -1234.5, "-CRC\u{a0}1\u{a0}234,50"),
+            ("fr-FR", "USD", 2, 1234.5, "1\u{a0}234,50\u{a0}$US"),
+            ("ar-EG", "USD", 2, -1234.5, "-USD\u{a0}1,234.50"),
         ] {
             let locale = ResolvedLocale {
-                country_code: country.to_string(),
+                locale: tag.to_string(),
                 currency: currency.to_string(),
                 display_decimals: decimals,
                 ..sample_locale_es()
             };
             let text = format_money_pdf(currency, amount, &locale);
-            assert_eq!(text, expected, "{country} {currency}");
+            assert_eq!(text, expected, "{tag} {currency}");
             assert!(text.chars().all(|c| winansi_code(c).is_some()));
         }
     }

@@ -168,7 +168,7 @@ pub struct CurrencyCatalogRow {
     pub display_decimals: i64,
 }
 
-fn fallback_locale() -> ResolvedLocale {
+pub(crate) fn fallback_locale() -> ResolvedLocale {
     ResolvedLocale {
         locale: "en-US".to_string(),
         language: "en".to_string(),

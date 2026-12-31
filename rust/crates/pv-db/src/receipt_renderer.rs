@@ -12,8 +12,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::audit::js_number;
+use crate::currency_format::currency_style;
 use crate::locale::ResolvedLocale;
-use crate::money::currency_style;
+use crate::money::to_fixed;
 
 const PRINT_MONO_FACE: &str =
     "'IBM Plex Mono','JetBrains Mono','Menlo','Consolas',ui-monospace,monospace";
@@ -319,7 +320,7 @@ fn format_number(v: f64) -> String {
     if !v.is_finite() {
         return "0".to_string();
     }
-    format!("{v:.2}")
+    to_fixed(v, 2)
 }
 
 fn format_receipt_amount(
@@ -331,11 +332,10 @@ fn format_receipt_amount(
         return "0".to_string();
     }
     let Some(loc) = locale else {
-        let dec = decimals_override.unwrap_or(2);
-        return format!("{value:.prec$}", prec = dec);
+        return to_fixed(value, decimals_override.unwrap_or(2));
     };
     let dec = decimals_override.unwrap_or(loc.display_decimals.clamp(0, 6) as usize);
-    currency_style(&loc.currency, &loc.country_code).format(value, dec)
+    currency_style(&loc.locale, &loc.currency).format(value, dec)
 }
 
 /// Parses like JS `new Date(value)`: a bare date is UTC, a time without an offset is local.
@@ -351,6 +351,17 @@ fn parse_js_date(value: &Value) -> Option<DateTime<Local>> {
         return Some(day.and_time(NaiveTime::MIN).and_utc().with_timezone(&Local));
     }
     let text = text.replacen('T', " ", 1);
+    // RFC 3339 needs seconds and a colon in the offset; JS needs neither.
+    let numeric = match text.strip_suffix(['Z', 'z']) {
+        Some(utc) => format!("{utc}+0000"),
+        None => text.clone(),
+    };
+    if let Some(instant) = ["%Y-%m-%d %H:%M:%S%.f%z", "%Y-%m-%d %H:%M%z"]
+        .iter()
+        .find_map(|format| DateTime::parse_from_str(&numeric, format).ok())
+    {
+        return Some(instant.with_timezone(&Local));
+    }
     ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"]
         .iter()
         .find_map(|format| NaiveDateTime::parse_from_str(&text, format).ok())?
@@ -1885,7 +1896,7 @@ pub fn render_receipt_preview(
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+    use chrono::{Duration, Utc};
 
     use super::*;
 
@@ -1908,6 +1919,83 @@ mod tests {
     }
 
     #[test]
+    fn plain_amounts_round_like_js_to_fixed() {
+        for (value, expected) in [
+            (0.125, "0.13"),
+            (-0.125, "-0.13"),
+            (0.375, "0.38"),
+            (0.625, "0.63"),
+            // Not exact halves in binary: these sit just below or above one.
+            (1.005, "1.00"),
+            (1.255, "1.25"),
+            (8.345, "8.35"),
+            (1234.565, "1234.57"),
+            (-0.001, "-0.00"),
+            (-0.0, "0.00"),
+            (2.5, "2.50"),
+        ] {
+            assert_eq!(format_number(value), expected, "{value}");
+            assert_eq!(format_receipt_amount(value, None, None), expected);
+        }
+        for (value, decimals, expected) in [(2.5, 0, "3"), (0.5, 0, "1"), (0.0625, 3, "0.063")] {
+            assert_eq!(format_receipt_amount(value, None, Some(decimals)), expected);
+        }
+    }
+
+    // Expected values come from Node 26 Intl.NumberFormat.
+    #[test]
+    fn money_follows_the_resolved_locale_and_currency() {
+        for (country, tag, currency, decimals, amount, expected) in [
+            ("CO", "es-CO", "COP", 0, 1234.5, "$\u{a0}1.235"),
+            ("CO", "es-CO", "USD", 2, 1234.5, "US$\u{a0}1.234,50"),
+            ("CO", "es-CO", "USD", 2, -1234.5, "-US$\u{a0}1.234,50"),
+            ("CL", "es-CL", "USD", 2, 1234.5, "US$1.234,50"),
+            ("CR", "es-CR", "USD", 2, 1234.5, "USD\u{a0}1\u{a0}234,50"),
+            ("CR", "es-CR", "CRC", 2, -1234.5, "-₡1\u{a0}234,50"),
+            ("EC", "es-EC", "USD", 2, -1234.5, "$-1.234,50"),
+            ("EC", "en-US", "USD", 2, 1234.5, "$1,234.50"),
+            ("CO", "en-US", "COP", 0, 1234.5, "COP\u{a0}1,235"),
+            // No settings row: the US fallback with the tenant's currency.
+            ("US", "en-US", "COP", 0, -1234.5, "-COP\u{a0}1,235"),
+            ("CO", "es", "COP", 0, 1234.5, "1235\u{a0}COP"),
+            ("CO", "es", "COP", 0, 12345.5, "12.346\u{a0}COP"),
+            ("BR", "pt-BR", "BRL", 2, 1234567.5, "R$\u{a0}1.234.567,50"),
+            ("BR", "pt-PT", "USD", 2, 1234.5, "1234,50\u{a0}US$"),
+            ("US", "fr-FR", "USD", 2, 1234.5, "1\u{202f}234,50\u{a0}$US"),
+            ("US", "en-IN", "USD", 2, 1234567.5, "$12,34,567.50"),
+            (
+                "US",
+                "ar-EG",
+                "USD",
+                2,
+                -1234.5,
+                "\u{61c}-\u{200f}١٬٢٣٤٫٥٠\u{a0}US$",
+            ),
+            // Tags the settings accept that name another locale.
+            ("CO", "es-co", "COP", 0, 1234.5, "$\u{a0}1.235"),
+            ("CO", "es-170", "COP", 0, 1234.5, "$\u{a0}1.235"),
+            ("CO", "es-Latn", "COP", 0, 1234.5, "1235\u{a0}COP"),
+            ("CO", "xx", "COP", 0, 1234.5, "COP\u{a0}1,235"),
+            // Outside the currency catalog: the ISO code in the locale's own layout.
+            ("CO", "es-CO", "EUR", 2, 1234.5, "EUR\u{a0}1.234,50"),
+            ("CO", "es-ES", "XAF", 2, 1234.5, "1234,50\u{a0}XAF"),
+        ] {
+            let locale = ResolvedLocale {
+                locale: tag.to_string(),
+                country_code: country.to_string(),
+                currency: currency.to_string(),
+                display_decimals: decimals,
+                ..crate::locale::fallback_locale()
+            };
+            assert_eq!(
+                format_receipt_amount(amount, Some(&locale), None),
+                expected,
+                "{tag} {currency}"
+            );
+        }
+    }
+
+    #[test]
     fn dates_parse_and_print_like_js_local_time() {
         let instant = "2026-04-22T20:30:15Z".parse::<DateTime<Utc>>().unwrap();
         let midnight = "2026-04-22T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
@@ -1920,6 +2008,19 @@ mod tests {
         for (value, expected) in [
             ("\"2026-04-22T15:30:15-05:00\"", local(instant)),
             ("sale.ms", local(instant)),
+            (
+                "\"2026-04-22T20:30Z\"",
+                local(instant - Duration::seconds(15)),
+            ),
+            (
+                "\"2026-04-22T15:30-05:00\"",
+                local(instant - Duration::seconds(15)),
+            ),
+            (
+                "\"2026-04-22 15:30-0500\"",
+                local(instant - Duration::seconds(15)),
+            ),
+            ("\"2026-04-22T15:30:15-0500\"", local(instant)),
             ("\"2026-04-22\"", local(midnight)),
             // Without an offset JS reads local time.
             ("\"2026-04-22 08:05:09\"", "2026-04-22 08:05:09".to_string()),

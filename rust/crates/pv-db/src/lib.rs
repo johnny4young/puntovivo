@@ -15,6 +15,7 @@ pub mod cash_sessions;
 pub mod catalog;
 pub mod companies;
 pub mod companion;
+mod currency_format;
 pub mod customer_catalogs;
 pub mod customer_ledger;
 pub mod customer_privacy;

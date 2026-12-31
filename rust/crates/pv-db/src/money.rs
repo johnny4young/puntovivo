@@ -18,86 +18,17 @@ pub fn round_money(value: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
-/// How `Intl.NumberFormat` writes a currency for the country's default locale.
-pub(crate) struct CurrencyStyle {
-    thousands: char,
-    decimal: char,
-    pub(crate) positive: String,
-    pub(crate) negative: String,
-}
-
-pub(crate) fn currency_style(currency: &str, country_code: &str) -> CurrencyStyle {
-    let (thousands, decimal, positive, negative) = match (currency, country_code) {
-        ("USD", "EC") => ('.', ',', "$", "$-"),
-        ("USD", "VE") => ('.', ',', "USD\u{a0}", "USD-"),
-        ("USD", "PA") => (',', '.', "USD\u{a0}", "-USD\u{a0}"),
-        ("MXN" | "USD" | "CAD" | "CUP", _) => (',', '.', "$", "-$"),
-        ("COP" | "ARS" | "UYU", _) => ('.', ',', "$\u{a0}", "-$\u{a0}"),
-        ("CLP", _) => ('.', ',', "$", "$-"),
-        ("PYG", _) => ('.', ',', "Gs.\u{a0}", "Gs.\u{a0}-"),
-        ("VES", _) => ('.', ',', "Bs.S\u{a0}", "Bs.S-"),
-        ("BOB", _) => ('.', ',', "Bs\u{a0}", "-Bs\u{a0}"),
-        ("EUR", _) => ('.', ',', "€\u{a0}", "-€\u{a0}"),
-        ("BRL", _) => ('.', ',', "R$\u{a0}", "-R$\u{a0}"),
-        ("CRC", _) => ('\u{a0}', ',', "₡", "-₡"),
-        ("PEN", _) => (',', '.', "S/\u{a0}", "-S/\u{a0}"),
-        ("PAB", _) => (',', '.', "B/.\u{a0}", "-B/.\u{a0}"),
-        ("GTQ", _) => (',', '.', "Q\u{a0}", "-Q\u{a0}"),
-        ("HNL", _) => (',', '.', "L\u{a0}", "-L\u{a0}"),
-        ("NIO", _) => (',', '.', "C$", "-C$"),
-        ("DOP", _) => (',', '.', "RD$", "-RD$"),
-        _ => {
-            let mut style = CurrencyStyle {
-                thousands: ',',
-                decimal: '.',
-                positive: String::new(),
-                negative: String::new(),
-            };
-            style.spell_code(currency);
-            return style;
-        }
-    };
-    CurrencyStyle {
-        thousands,
-        decimal,
-        positive: positive.to_string(),
-        negative: negative.to_string(),
+/// JS `value.toFixed(decimals)`: only an exact binary half rounds up, where `format!` rounds it to even.
+pub(crate) fn to_fixed(value: f64, decimals: usize) -> String {
+    let mut abs = value.abs();
+    let places = decimals.min(64) as i32;
+    let is_half =
+        (abs * 10_f64.powi(places)).fract() == 0.5 && (abs * 2_f64.powi(places + 1)).fract() == 0.0;
+    if is_half {
+        abs = abs.next_up();
     }
-}
-
-impl CurrencyStyle {
-    /// Uses the ISO code where the symbol is unknown or cannot be printed.
-    pub(crate) fn spell_code(&mut self, currency: &str) {
-        self.positive = format!("{currency}\u{a0}");
-        self.negative = format!("-{currency}\u{a0}");
-    }
-
-    pub(crate) fn format(&self, amount: f64, decimals: usize) -> String {
-        let mut abs = amount.abs();
-        if decimals <= 6 {
-            // `Intl` rounds halves away from zero; `format!` rounds an exact half to even.
-            let factor = 10_f64.powi(decimals as i32);
-            abs = (abs * factor * (1.0 + f64::EPSILON)).round() / factor;
-        }
-        let fixed = format!("{abs:.decimals$}");
-        let (int_part, frac_part) = fixed.split_once('.').unwrap_or((&fixed, ""));
-        let mut out = if amount < 0.0 {
-            self.negative.clone()
-        } else {
-            self.positive.clone()
-        };
-        for (idx, ch) in int_part.chars().enumerate() {
-            if idx > 0 && (int_part.len() - idx).is_multiple_of(3) {
-                out.push(self.thousands);
-            }
-            out.push(ch);
-        }
-        if !frac_part.is_empty() {
-            out.push(self.decimal);
-            out.push_str(frac_part);
-        }
-        out
-    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    format!("{sign}{abs:.decimals$}")
 }
 
 const PRICE_OVERRIDE_EPSILON: f64 = 0.005;
