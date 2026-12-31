@@ -15,7 +15,6 @@ use pv_db::users::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
     CriticalCommandGate, begin_critical_command, finish_critical_command_err,
@@ -26,6 +25,7 @@ use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 use crate::security::{
     format_clear_refresh_cookie, hash_password_blocking, is_valid_staff_pin, staff_pin_credential,
 };
+use crate::{AppState, ServerConfig};
 
 const USER_ROLES: &[&str] = &["admin", "manager", "cashier", "viewer"];
 
@@ -40,7 +40,11 @@ fn rate_buckets() -> &'static Mutex<HashMap<String, RateBucket>> {
     BUCKETS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn is_rate_limit_bypassed() -> bool {
+/// Only a development runtime may ask for it, as for sign-in.
+fn is_rate_limit_bypassed(config: &ServerConfig) -> bool {
+    if !config.is_development {
+        return false;
+    }
     let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV")
         .or_else(|_| std::env::var("NODE_ENV"))
         .unwrap_or_default();
@@ -53,12 +57,13 @@ fn is_rate_limit_bypassed() -> bool {
 }
 
 fn check_user_rate_limit(
+    config: &ServerConfig,
     name: &str,
     user_id: &str,
     max: usize,
     window_ms: i64,
 ) -> Result<(), TrpcError> {
-    if is_rate_limit_bypassed() {
+    if is_rate_limit_bypassed(config) {
         return Ok(());
     }
     let key = format!("{name}|user={user_id}");
@@ -361,7 +366,9 @@ pub async fn create(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    if let Err(err) = check_user_rate_limit("users.create", &user.id, 20, 60 * 60_000) {
+    if let Err(err) =
+        check_user_rate_limit(&state.config, "users.create", &user.id, 20, 60 * 60_000)
+    {
         finish_critical_command_err(&state.db, &tenant_id, "users.create", &cmd, &err);
         return ProcedureOutcome::Handled(Err(err));
     }
@@ -594,7 +601,13 @@ pub async fn reset_password(
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    if let Err(err) = check_user_rate_limit("users.resetPassword", &user.id, 10, 60 * 60_000) {
+    if let Err(err) = check_user_rate_limit(
+        &state.config,
+        "users.resetPassword",
+        &user.id,
+        10,
+        60 * 60_000,
+    ) {
         return ProcedureOutcome::Handled(Err(err));
     }
 
@@ -707,7 +720,13 @@ pub async fn set_staff_pin(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    if let Err(err) = check_user_rate_limit("users.setStaffPin", &user.id, 20, 60 * 60_000) {
+    if let Err(err) = check_user_rate_limit(
+        &state.config,
+        "users.setStaffPin",
+        &user.id,
+        20,
+        60 * 60_000,
+    ) {
         finish_critical_command_err(&state.db, &tenant_id, "users.setStaffPin", &cmd, &err);
         return ProcedureOutcome::Handled(Err(err));
     }

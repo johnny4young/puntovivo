@@ -38,6 +38,7 @@ impl Shop {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             db_path: path.to_string_lossy().into_owned(),
             encryption_key: None,
+            is_development: true,
             busy_timeout_ms: 5_000,
             db_pool_size: 1,
             db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
@@ -51,6 +52,8 @@ impl Shop {
             disabled_procedures: HashSet::new(),
             internal_publish_token: None,
             audit_anchor_key: None,
+            audit_state: None,
+            exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };
@@ -277,7 +280,10 @@ async fn installation_setup_status_and_complete_setup_flow() {
     .unwrap();
     let shop = Shop::from_conn(&conn);
     let state = shop.state();
-    let setup_token = state.setup_token().expect("fresh DB has setup token");
+    let setup_token = state
+        .setup_token()
+        .unwrap()
+        .expect("fresh DB has setup token");
     let app = build_router(state);
 
     let status_req = Request::get("/api/trpc/auth.setupStatus")
@@ -294,7 +300,7 @@ async fn installation_setup_status_and_complete_setup_flow() {
             .as_array()
             .unwrap()
             .len(),
-        1
+        21
     );
 
     let complete_req = Request::post("/api/trpc/auth.completeSetup")
@@ -1278,7 +1284,10 @@ async fn setup_rejects_bad_csrf_email_short_password_and_sets_no_store_on_errors
     .unwrap();
     let shop = Shop::from_conn(&conn);
     let state = shop.state();
-    let setup_token = state.setup_token().expect("fresh DB has setup token");
+    let setup_token = state
+        .setup_token()
+        .unwrap()
+        .expect("fresh DB has setup token");
     let app = build_router(state.clone());
 
     // Arbitrary non-base64url CSRF pair must be rejected with Cache-Control: no-store

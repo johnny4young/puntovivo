@@ -56,6 +56,7 @@ impl Shop {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             db_path: path.to_string_lossy().into_owned(),
             encryption_key: None,
+            is_development: true,
             busy_timeout_ms: 5_000,
             db_pool_size: 1,
             db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
@@ -69,6 +70,8 @@ impl Shop {
             disabled_procedures: HashSet::new(),
             internal_publish_token: None,
             audit_anchor_key: None,
+            audit_state: None,
+            exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };
@@ -592,4 +595,57 @@ async fn parked_sales_are_found_despite_stray_spaces() {
     }
     let res = search("x".repeat(121)).await;
     assert_eq!(res["error"]["data"]["code"], "BAD_REQUEST");
+}
+
+/// Runs only in a process whose environment looks like the one of an e2e run.
+#[tokio::test]
+#[ignore = "started by the test below"]
+async fn limits_with_an_e2e_environment() {
+    let shop = Shop::new("");
+    for is_development in [true, false] {
+        let mut state = AppState::open(shop.config.clone()).unwrap();
+        state.config.is_development = is_development;
+        let app = build_router(state);
+        let token = login(&app, "m@t.co").await;
+        let reset = json!({ "id": "nobody", "newPassword": "StrongPassword99!" });
+        for (path, method, input, max) in [
+            ("auth.refresh", "POST", json!({}), 30),
+            ("users.resetPassword", "POST", reset, 10),
+            ("auditLogs.verifyChain", "GET", json!({}), 3),
+        ] {
+            let mut limited = Vec::new();
+            for call in 1..=max + 1 {
+                let mut req = signed(&token, request(path, LOCAL, &input));
+                *req.method_mut() = method.parse().unwrap();
+                let res = app.clone().oneshot(req).await.unwrap();
+                if res.status() == StatusCode::TOO_MANY_REQUESTS {
+                    limited.push(call);
+                }
+            }
+            let expected = if is_development {
+                vec![]
+            } else {
+                vec![max + 1]
+            };
+            assert_eq!(limited, expected, "{path} {is_development}");
+        }
+    }
+}
+
+#[test]
+fn inherited_test_variables_do_not_lift_the_limits_of_a_release() {
+    for vars in [
+        vec![("PUNTOVIVO_E2E", "1"), ("NODE_ENV", "test"), ("CI", "true")],
+        vec![("PUNTOVIVO_E2E", "1"), ("NODE_ENV", "development")],
+    ] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "limits_with_an_e2e_environment", "--ignored"])
+            .env_remove("PUNTOVIVO_RUNTIME_ENV")
+            .envs(vars.clone())
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{vars:?}: {output}");
+        assert!(output.contains("1 passed"), "{output}");
+    }
 }

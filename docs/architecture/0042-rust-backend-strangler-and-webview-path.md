@@ -55,9 +55,18 @@ future cloud deployments share one UI codebase:
    covers the full HTTP/SSE surface, background workers, and the embedded host
    operations currently exposed by the server worker thread, the desktop shell
    transitions to Tauri v2 (system WebView2 on Windows, WKWebView on macOS,
-   WebKitGTK on Linux) preceded by a bridge release that re-seals Electron
-   `safeStorage` secrets to native OS credential storage (Windows DPAPI, macOS
-   Keychain, Linux Secret Service).
+   WebKitGTK on Linux). `pv-desktop` keeps its secrets in the native credential
+   store (macOS Keychain, Windows Credential Manager, Linux Secret Service). On
+   macOS and Windows it copies those that Electron sealed with `safeStorage` the
+   first time it opens an existing installation, and leaves the originals in
+   place. Linux still needs a bridge release that re-seals them; until then
+   `pv-desktop` refuses to start there on an Electron installation. Going back to
+   Electron works only while three things hold: Electron created the business,
+   it was version 1.11 or later that left its audit secret in `.anchorkey.enc`,
+   and the Electron version knows the migrations already applied. `pv-desktop`
+   writes no `safeStorage` envelopes, so Electron reports a business created by
+   `pv-desktop` as damaged and refuses the audit history of one that never had
+   that file. The data stay intact and `pv-desktop` still opens them.
 
 ## Consequences
 
@@ -67,7 +76,11 @@ future cloud deployments share one UI codebase:
   Fastify-owned procedures are split and reassembled transparently by `pv-trpc`.
 - **Single source of truth for schema and invariants:** Drizzle migrations in
   `packages/server/src/db/migrations/` remain the canonical schema definition
-  during coexistence. Rust handlers enforce the same multi-tenant scoping
+  during coexistence. With no Fastify upstream, `pv-db` applies those same files
+  to create or upgrade the database, with the file to itself, in one transaction
+  and after a checked copy in `pre-migration/`. It refuses a database that a
+  newer version migrated, and outside development one with no migration history,
+  which only Fastify can adopt. Rust handlers enforce the same multi-tenant scoping
   (`tenant_id`), paired-device site confinement, Argon2id (64 MiB) password
   verification, refresh-token family rotation, and `BEGIN IMMEDIATE` write
   atomicity.

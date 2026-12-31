@@ -6,6 +6,7 @@
 //! future cloud deployment can introduce an alternative storage backend cleanly.
 
 pub mod audit;
+pub mod audit_anchor;
 pub mod auth;
 pub mod auth_recovery;
 pub mod authority;
@@ -52,6 +53,7 @@ pub mod logos;
 pub mod loss_prevention;
 pub mod loyalty;
 pub mod manager_approvals;
+mod migration_finish;
 pub mod modules;
 pub mod money;
 pub mod observability;
@@ -65,6 +67,7 @@ pub mod peripherals;
 pub mod pharmacy;
 pub mod pharmacy_compliance;
 pub mod pharmacy_custody;
+mod pre_migration_backup;
 pub mod product_semantic;
 pub mod product_serials;
 pub mod product_variants;
@@ -103,6 +106,7 @@ pub mod sales_drafts;
 pub mod sales_read;
 pub mod sales_returns;
 pub mod sales_void;
+pub mod schema;
 pub mod sequentials;
 pub mod setup_readiness;
 pub mod sites;
@@ -128,6 +132,8 @@ use thiserror::Error;
 
 pub const DEFAULT_SQLITE_BUSY_TIMEOUT_MS: u32 = 5_000;
 pub const MAX_SQLITE_BUSY_TIMEOUT_MS: u32 = 60_000;
+/// Enough for another copy of the app that is closing.
+const EXCLUSIVE_BUSY_TIMEOUT_MS: u32 = 2_000;
 pub const DEFAULT_POOL_SIZE: usize = 2;
 pub const DEFAULT_SQLITE_CACHE_KB: i32 = -4_000;
 pub const DEFAULT_SQLITE_MMAP_BYTES: u64 = 16 * 1024 * 1024;
@@ -143,6 +149,42 @@ pub enum DbError {
     Io(#[from] std::io::Error),
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("database migration {tag} failed: {source}")]
+    Migration {
+        tag: &'static str,
+        source: rusqlite::Error,
+    },
+    #[error(
+        "PUNTOVIVO_DB_KEY is required outside development and test: set a 64-character hexadecimal key; refusing to create or open a database in clear text"
+    )]
+    MissingEncryptionKey,
+    #[error(
+        "no database file was chosen: set PUNTOVIVO_DB_PATH to its full path; the default {0} depends on the folder the program starts from"
+    )]
+    MissingDatabasePath(&'static str),
+    #[error(
+        "the database is newer than this version of Puntovivo: {applied} migrations applied and only {bundled} known, so startup was refused; update the app{}",
+        backup.as_ref().map_or_else(String::new, |path| format!(" or restore the copy made before that update: {}", path.display()))
+    )]
+    SchemaNewer {
+        applied: usize,
+        bundled: usize,
+        backup: Option<std::path::PathBuf>,
+    },
+    #[error("the database has tables but no record of its migrations, so it cannot be upgraded")]
+    SchemaUntracked,
+    #[error("the copy made before the upgrade failed, so nothing was changed: {0}")]
+    PreMigrationBackup(String),
+    #[error(
+        "the upgrade needs {needed_mb} MiB free and only {free_mb} MiB are, so nothing was changed"
+    )]
+    InsufficientDiskSpace { needed_mb: u64, free_mb: u64 },
+    #[error("the upgrade would leave records without the one they belong to, so it was undone")]
+    MigrationOrphans,
+    #[error("another program has the database open")]
+    InUse,
+    #[error("the audit history cannot be trusted: {0}")]
+    AuditAnchor(&'static str),
     #[error("tenant settings are not valid JSON: {0}")]
     InvalidTenantSettings(#[source] serde_json::Error),
     #[error("database pool poisoned")]
@@ -154,6 +196,12 @@ pub enum DbError {
 }
 
 impl DbError {
+    /// The key is wrong, or the file is not a database.
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, Self::Sqlite(err)
+            if err.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase))
+    }
+
     /// Another writer held the lock past the busy timeout, so a retry is safe.
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Sqlite(err) if matches!(
@@ -229,6 +277,22 @@ pub fn normalize_busy_timeout_ms(value: u32) -> Result<u32, DbError> {
 
 /// Opens a single SQLite/SQLCipher connection configured with Puntovivo's PRAGMA cluster.
 pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
+    open_with(config, false)
+}
+
+/// Opens the file only if no other connection has it, and keeps the others out while it lives.
+pub fn open_exclusive(config: &DatabaseConfig) -> Result<Connection, DbError> {
+    let config = config
+        .clone()
+        .with_busy_timeout_ms(EXCLUSIVE_BUSY_TIMEOUT_MS);
+    let in_use = |err: DbError| if err.is_busy() { DbError::InUse } else { err };
+    let conn = open_with(&config, true).map_err(in_use)?;
+    conn.execute_batch("BEGIN EXCLUSIVE; COMMIT;")
+        .map_err(|err| in_use(err.into()))?;
+    Ok(conn)
+}
+
+fn open_with(config: &DatabaseConfig, is_exclusive: bool) -> Result<Connection, DbError> {
     let busy_timeout_ms = normalize_busy_timeout_ms(config.busy_timeout_ms)?;
     let is_memory = config.db_path == ":memory:";
 
@@ -262,6 +326,10 @@ pub fn open_connection(config: &DatabaseConfig) -> Result<Connection, DbError> {
     }
 
     conn.execute_batch(&format!("PRAGMA busy_timeout = {busy_timeout_ms};"))?;
+    // Every connection to a WAL file holds a shared lock, which this mode does not accept.
+    if is_exclusive {
+        let _: String = conn.query_row("PRAGMA locking_mode = EXCLUSIVE", [], |row| row.get(0))?;
+    }
 
     if !is_memory && config.encryption_key.is_some() {
         let _: i64 = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;

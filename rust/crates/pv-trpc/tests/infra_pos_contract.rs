@@ -3,8 +3,8 @@
 
 #[path = "../../pv-db/tests/common/mod.rs"]
 mod common;
+mod support;
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
@@ -17,9 +17,10 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::seeded_shop;
 use http_body_util::BodyExt;
 use pv_db::owner_push::generate_vapid_keys;
-use pv_trpc::{AppState, ServerConfig, build_router, edge, security};
+use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
+use support::server_config;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -39,24 +40,8 @@ impl Shop {
         let mut file = Connection::open(&path).unwrap();
         Backup::new(conn, &mut file).unwrap().step(-1).unwrap();
         let config = ServerConfig {
-            bind_addr: "127.0.0.1:0".parse().unwrap(),
-            db_path: path.to_string_lossy().into_owned(),
             encryption_key,
-            busy_timeout_ms: 5_000,
-            db_pool_size: 1,
-            db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
-            db_mmap_size_bytes: pv_db::DEFAULT_SQLITE_MMAP_BYTES,
-            jwt_secret: "test-jwt-secret-32-bytes-minimum!".to_string(),
-            authority_mode: "device_local".to_string(),
-            app_version: "test".to_string(),
-            upstream_fastify_url: None,
-            cors_origins: vec![],
-            force_secure_cookies: false,
-            disabled_procedures: HashSet::new(),
-            internal_publish_token: None,
-            audit_anchor_key: None,
-            static_web_dir: None,
-            global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
+            ..server_config(&path)
         };
         Self { _dir: dir, config }
     }
