@@ -572,6 +572,43 @@ async fn external_orders_full_lifecycle_connectors_ingress_quote_accept_cancel_r
     assert_eq!(body["result"]["data"]["change"], 0);
     assert_eq!(body["result"]["data"]["loyaltyPointsEarned"], 0);
 
+    // Draft sale must not carry completed-only snapshots or checkout_completed_at
+    type DraftSnapshotCols = (
+        Option<i64>,
+        Option<i64>,
+        Option<f64>,
+        Option<f64>,
+        Option<String>,
+    );
+    let (id_ver, pres_ver, cash_recv, cash_chg, completed_at): DraftSnapshotCols = shop
+        .state()
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT receipt_identity_snapshot_version, receipt_presentation_snapshot_version,
+                        cash_received_snapshot, cash_change_snapshot, checkout_completed_at
+                 FROM sales WHERE id = ?1",
+                [&sale_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .map_err(pv_db::DbError::from)
+        })
+        .unwrap();
+    assert_eq!(
+        id_ver, None,
+        "draft sale stamped receipt_identity_snapshot_version"
+    );
+    assert_eq!(
+        pres_ver, None,
+        "draft sale stamped receipt_presentation_snapshot_version"
+    );
+    assert_eq!(cash_recv, None, "draft sale stamped cash_received_snapshot");
+    assert_eq!(cash_chg, None, "draft sale stamped cash_change_snapshot");
+    assert_eq!(
+        completed_at, None,
+        "draft sale stamped checkout_completed_at"
+    );
+
     // Replay same accept command envelope -> returns same sale
     let (st, replay_body) = call_mutation(
         &app,
@@ -1373,5 +1410,193 @@ async fn payments_paired_terminal_site_confinement_blocks_cross_site_outbox_and_
     assert_eq!(
         body["error"]["data"]["errorCode"],
         "DEVICE_PAIRED_SITE_MISMATCH"
+    );
+}
+
+#[tokio::test]
+async fn payments_mark_settled_idempotency_and_external_order_standalone_lot_guard() {
+    let extra = "
+        INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name, opening_float, opening_count_denominations, expected_balance, status, opened_at)
+        VALUES ('cs-lot', 't', 's', 'm', 'Caja 1', 50000, '{}', 50000, 'open', '2026-06-01T08:00:00.000Z');
+        INSERT INTO products (id, tenant_id, name, sku, price, cost, tax_rate, tax_kind, tracks_stock, tracks_lots, tracks_serials, currency_code, is_active)
+        VALUES ('p-lot', 't', 'Lot Product', 'SKU-LOT', 10000, 5000, 0, 'iva', 1, 1, 0, 'COP', 1);
+        INSERT INTO units (id, tenant_id, name, abbreviation, is_active)
+        VALUES ('u-lot', 't', 'Unidad', 'und', 1);
+        INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+        VALUES ('uxp-lot', 'p-lot', 'u-lot', 1, 10000, 1);
+        INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+        VALUES ('ib-lot', 't', 's', 'p-lot', 10);
+        INSERT INTO inventory_lots (id, tenant_id, site_id, product_id, lot_number, expires_at, on_hand, unit_cost, carrying_value_cents, valuation_quantity, status, received_at)
+        VALUES ('lot-1', 't', 's', 'p-lot', 'L-1', '2028-06-30', 10, 5000, 5000000, 10, 'active', '2026-12-30T10:00:00.000Z');
+        INSERT INTO payment_outbox (id, tenant_id, rail_id, kind, status, amount, currency_code, reference, payload, created_at, updated_at)
+        VALUES ('po-idem', 't', 'nequi', 'charge', 'approved', 12000, 'COP', 'ref-idem', '{\"source\":\"manual\",\"siteId\":\"s\"}', '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+    ";
+    let shop = Shop::encrypted_shop(extra);
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // 1. markSettled idempotency: repeated call writes no second audit row and preserves txn id
+    let (st, _) = call_mutation(
+        &app,
+        &admin,
+        "payments.markSettled",
+        &json!({ "outboxId": "po-idem", "providerTransactionId": "TXN-1" }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "payments.markSettled",
+        &json!({ "outboxId": "po-idem", "providerTransactionId": "TXN-1" }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, body_none) = call_mutation(
+        &app,
+        &admin,
+        "payments.markSettled",
+        &json!({ "outboxId": "po-idem" }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body_none}");
+    assert_eq!(
+        body_none["result"]["data"]["providerTransactionId"],
+        "TXN-1"
+    );
+
+    let audit_count: i64 = shop
+        .state()
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM audit_logs WHERE resource_id = 'po-idem' AND action = 'payment.mark_settled'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(pv_db::DbError::from)
+        })
+        .unwrap();
+    assert_eq!(audit_count, 1, "expected exactly 1 audit log row");
+
+    // 2. Standalone externalOrders.accept rejects lot-tracked product without mutating stock
+    let secret = sample_secret(0x77);
+    let (st, conn_res) = call_mutation(
+        &app,
+        &admin,
+        "externalOrders.createConnector",
+        &json!({
+            "siteId": "s",
+            "name": "Lot Sandbox",
+            "adapter": "sandbox_v1",
+            "secret": secret
+        }),
+        Some("lot-conn-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "createConnector: {conn_res}");
+    let conn_id = conn_res["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let now_ms = now_epoch_ms();
+    let order_body = json!({
+        "schemaVersion": 1,
+        "eventId": "evt-lot-1",
+        "orderId": "ext-lot-1",
+        "kind": "order.created",
+        "order": {
+            "customerName": "Ana",
+            "phone": "3001234567",
+            "address": "Calle 10 # 20-30",
+            "currencyCode": "COP",
+            "quotedTotal": 10000,
+            "items": [{ "productCode": "SKU-LOT", "quantity": 1 }]
+        }
+    })
+    .to_string();
+    let sig = sign_external_order_envelope(
+        &secret,
+        &conn_id,
+        now_ms,
+        "nonce_lot_123456789",
+        &order_body,
+    )
+    .unwrap();
+    let (st, recv) = call_public_mutation(
+        &app,
+        "externalOrders.receive",
+        &json!({
+            "connectorId": conn_id,
+            "timestamp": now_ms,
+            "nonce": "nonce_lot_123456789",
+            "body": order_body,
+            "signature": sig
+        }),
+        LOCAL,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "receive lot: {recv}");
+    let (st, list_res) = call_query(
+        &app,
+        &admin,
+        "externalOrders.list",
+        Some(&json!({ "siteId": "s", "status": "received", "limit": 10 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "list lot: {list_res}");
+    let order_id = list_res["result"]["data"]["rows"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, q) = call_query(
+        &app,
+        &admin,
+        "externalOrders.quote",
+        Some(&json!({ "siteId": "s", "id": order_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "quote lot: {q}");
+    let fp = q["result"]["data"]["fingerprint"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, acc) = call_mutation(
+        &app,
+        &admin,
+        "externalOrders.accept",
+        &json!({
+            "siteId": "s",
+            "id": order_id,
+            "expectedVersion": 1,
+            "fingerprint": fp,
+            "confirmedLocalPricing": true
+        }),
+        Some("lot-accept-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "expected fail-closed: {acc}");
+    assert_eq!(
+        acc["error"]["data"]["errorCode"],
+        "EXTERNAL_ORDER_COMPLEX_INVENTORY_UNSUPPORTED"
+    );
+    let on_hand: f64 = shop
+        .state()
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT on_hand FROM inventory_balances WHERE id = 'ib-lot'",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(pv_db::DbError::from)
+        })
+        .unwrap();
+    assert_eq!(
+        on_hand, 10.0,
+        "inventory_balances must not change on rejection"
     );
 }

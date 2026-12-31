@@ -873,34 +873,91 @@ fn encode_qr_escpos(source: &str, narrow_58mm: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn escpos_bytes_from_str(value: &str) -> Vec<u8> {
-    value
+pub(crate) fn charset_code(charset: &str) -> u8 {
+    match charset {
+        "cp437" => 0,
+        "cp850" => 2,
+        "cp858" | "pc858_euro" => 19,
+        _ => 19,
+    }
+}
+
+fn cp858_override(ch: char) -> Option<u8> {
+    Some(match ch {
+        'ñ' => 0xa4,
+        'Ñ' => 0xa5,
+        'á' => 0xa0,
+        'é' => 0x82,
+        'í' => 0xa1,
+        'ó' => 0xa2,
+        'ú' => 0xa3,
+        'Á' => 0xb5,
+        'É' => 0x90,
+        'Í' => 0xd6,
+        'Ó' => 0xe0,
+        'Ú' => 0xe9,
+        'ü' => 0x81,
+        'Ü' => 0x9a,
+        '¿' => 0xa8,
+        '¡' => 0xad,
+        '€' => 0xd5,
+        '°' => 0xf8,
+        '·' => 0xfa,
+        _ => return None,
+    })
+}
+
+pub(crate) fn encode_for_charset(text: &str, charset: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        let code = ch as u32;
+        if code < 0x80 {
+            out.push(code as u8);
+        } else if charset == "cp437" {
+            out.push(b'?');
+        } else {
+            out.push(cp858_override(ch).unwrap_or(b'?'));
+        }
+    }
+    out
+}
+
+fn escpos_bytes_from_str(value: &str, character_set: Option<&str>) -> Vec<u8> {
+    let sanitized: String = value
         .chars()
         .map(|ch| {
             let code = ch as u32;
             if (code < 32 && code != LF as u32) || code == 127 || ch == '\u{00a0}' {
-                b' '
-            } else if code < 128 {
-                code as u8
+                ' '
             } else {
-                0x3f
+                ch
             }
+        })
+        .collect();
+    if let Some(cs) = character_set {
+        return encode_for_charset(&sanitized, cs);
+    }
+    sanitized
+        .chars()
+        .map(|ch| {
+            let code = ch as u32;
+            if code < 128 { code as u8 } else { 0x3f }
         })
         .collect()
 }
 
-fn escpos_text_lines(value: &str, cols: usize) -> Vec<u8> {
+fn escpos_text_lines(value: &str, cols: usize, character_set: Option<&str>) -> Vec<u8> {
     let mut out = Vec::new();
     let max_cols = cols.max(1);
     for raw_line in value.split('\n') {
         let chars: Vec<char> = raw_line.chars().collect();
         if chars.len() <= max_cols {
-            out.extend(escpos_bytes_from_str(raw_line));
+            out.extend(escpos_bytes_from_str(raw_line, character_set));
             out.push(LF);
         } else {
             for chunk in chars.chunks(max_cols) {
                 let s: String = chunk.iter().collect();
-                out.extend(escpos_bytes_from_str(&s));
+                out.extend(escpos_bytes_from_str(&s, character_set));
                 out.push(LF);
             }
         }
@@ -1458,15 +1515,64 @@ fn render_block_html(
     }
 }
 
-fn render_fiscal_evidence_html(data: &Value) -> String {
-    let docs = data
-        .get("fiscalDocuments")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+fn fiscal_documents_from_data(data: &Value) -> Vec<&Value> {
+    if let Some(arr) = data.get("fiscalDocuments").and_then(Value::as_array) {
+        return arr.iter().collect();
+    }
+    if let Some(doc) = data.get("fiscal").filter(|v| v.is_object()) {
+        return vec![doc];
+    }
+    Vec::new()
+}
+
+fn collect_rendered_qr_payloads(
+    blocks: &[Value],
+    data: &Value,
+    locale: Option<&ResolvedLocale>,
+) -> std::collections::HashSet<String> {
+    let mut rendered = std::collections::HashSet::new();
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) != Some("qr") {
+            continue;
+        }
+        let resolved = safe_resolved_scanner(
+            block.get("source").and_then(Value::as_str).unwrap_or(""),
+            data,
+            locale,
+        );
+        let trimmed = resolved.trim();
+        if !trimmed.is_empty() {
+            rendered.insert(trimmed.to_string());
+        }
+    }
+    rendered
+}
+
+fn claim_fiscal_appendix_qr(
+    doc: &Value,
+    emitted: &mut std::collections::HashSet<String>,
+) -> Option<String> {
+    if doc.get("maturity").and_then(Value::as_str) != Some("certified") {
+        return None;
+    }
+    let raw = doc.get("qrUrl").and_then(Value::as_str)?;
+    let safe = safe_scanner_url(raw);
+    let trimmed = safe.trim();
+    if trimmed.is_empty() || !emitted.insert(trimmed.to_string()) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn render_fiscal_evidence_html(
+    data: &Value,
+    rendered_qr_payloads: &std::collections::HashSet<String>,
+) -> String {
+    let docs = fiscal_documents_from_data(data);
     if docs.is_empty() {
         return String::new();
     }
+    let mut emitted_qr = rendered_qr_payloads.clone();
     let mut out = String::new();
     for doc in docs {
         let lbls = &doc["evidenceLabels"];
@@ -1495,6 +1601,7 @@ fn render_fiscal_evidence_html(data: &Value) -> String {
             let lbl = lbls
                 .get("identifier")
                 .and_then(Value::as_str)
+                .or_else(|| doc.get("identifierLabel").and_then(Value::as_str))
                 .unwrap_or("Fiscal identifier");
             rows.push_str(&format!(
                 "<div class=\"fiscal-evidence-identifier\"><span>{}</span><code>{}</code></div>",
@@ -1510,6 +1617,30 @@ fn render_fiscal_evidence_html(data: &Value) -> String {
                 escape_html(notice)
             ));
         }
+        if let Some(qr) = claim_fiscal_appendix_qr(doc, &mut emitted_qr) {
+            let safe_qr = escape_html(&qr);
+            let pixel_size = (FISCAL_QR_SIZE_MM * QR_MM_TO_PX).round().max(1.0) as u32;
+            let size_style =
+                format!(" style=\"width: {FISCAL_QR_SIZE_MM}mm; height: {FISCAL_QR_SIZE_MM}mm;\"");
+            let inner = match encode_qr_svg(&qr, pixel_size) {
+                Some(svg) => format!(
+                    "<div class=\"qr-svg\" data-qr-source=\"{safe_qr}\"{size_style}>{svg}</div>"
+                ),
+                None => format!(
+                    "<div class=\"qr-placeholder\" data-qr-source=\"{safe_qr}\"{size_style}>{}<span class=\"qr-finder qr-finder-tl\"></span><span class=\"qr-finder qr-finder-tr\"></span><span class=\"qr-finder qr-finder-bl\"></span></div>",
+                    qr_placeholder_spans()
+                ),
+            };
+            rows.push_str(&format!("<div class=\"fiscal-evidence-qr\">{inner}</div>"));
+        }
+        if let Some(legend) = doc.get("verificationLegend").and_then(Value::as_str)
+            && !legend.is_empty()
+        {
+            rows.push_str(&format!(
+                "<p class=\"fiscal-evidence-legend\">{}</p>",
+                escape_html(legend)
+            ));
+        }
         out.push_str(&format!(
             "<section class=\"block block-fiscal-evidence\" data-fiscal-proof=\"true\">{rows}</section>"
         ));
@@ -1523,6 +1654,7 @@ fn render_block_escpos(
     cols: usize,
     labels: &ReceiptRenderLabels,
     locale: Option<&ResolvedLocale>,
+    character_set: Option<&str>,
 ) -> Vec<u8> {
     let mut out = Vec::new();
     let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
@@ -1544,7 +1676,7 @@ fn render_block_escpos(
             if bold {
                 out.extend_from_slice(&[ESC, 0x45, 0x01]);
             }
-            out.extend(escpos_text_lines(&text, cols));
+            out.extend(escpos_text_lines(&text, cols, character_set));
             if bold {
                 out.extend_from_slice(&[ESC, 0x45, 0x00]);
             }
@@ -1569,7 +1701,7 @@ fn render_block_escpos(
                     } else {
                         format!("{}: {val}", item_col_label(col, labels))
                     };
-                    out.extend(escpos_text_lines(&line, cols));
+                    out.extend(escpos_text_lines(&line, cols, character_set));
                 }
             }
         }
@@ -1587,7 +1719,7 @@ fn render_block_escpos(
                 .unwrap_or_default();
             for (lbl, val, _) in totals_rows_for(&show, data, labels) {
                 let line = format!("{lbl}: {}", format_receipt_amount(val, locale, None));
-                out.extend(escpos_text_lines(&line, cols));
+                out.extend(escpos_text_lines(&line, cols, character_set));
             }
         }
         "tendersTable" => {
@@ -1604,13 +1736,18 @@ fn render_block_escpos(
                     locale,
                     None,
                 );
-                out.extend(escpos_text_lines(&format!("{lbl:<14} {amt:>10}"), cols));
+                out.extend(escpos_text_lines(
+                    &format!("{lbl:<14} {amt:>10}"),
+                    cols,
+                    character_set,
+                ));
                 if let Some(r) = t.get("reference").and_then(Value::as_str)
                     && !r.is_empty()
                 {
                     out.extend(escpos_text_lines(
                         &format!("{}: {r}", labels.tenders_table.reference),
                         cols,
+                        character_set,
                     ));
                 }
             }
@@ -1625,6 +1762,7 @@ fn render_block_escpos(
                 out.extend(escpos_text_lines(
                     &format!("{:<8} {amt:>10}", labels.tenders_table.change),
                     cols,
+                    character_set,
                 ));
             }
         }
@@ -1638,7 +1776,10 @@ fn render_block_escpos(
             if let Some(qr) = encode_qr_escpos(&resolved, cols <= 32) {
                 out.extend(qr);
             } else if !resolved.is_empty() {
-                out.extend(escpos_bytes_from_str(&format!("[QR: {resolved}]")));
+                out.extend(escpos_bytes_from_str(
+                    &format!("[QR: {resolved}]"),
+                    character_set,
+                ));
             }
             out.push(LF);
             out.extend_from_slice(&escpos_align(Some("left")));
@@ -1646,7 +1787,7 @@ fn render_block_escpos(
         "separator" => {
             let ch = block.get("char").and_then(Value::as_str).unwrap_or("-");
             out.extend_from_slice(&escpos_align(Some("left")));
-            out.extend(escpos_bytes_from_str(&ch.repeat(cols)));
+            out.extend(escpos_bytes_from_str(&ch.repeat(cols), character_set));
             out.push(LF);
         }
         "barcode128" => {
@@ -1667,7 +1808,10 @@ fn render_block_escpos(
             if let Some(bc) = encode_code128_escpos(&resolved, h_dots, max_dots) {
                 out.extend(bc);
             } else if !resolved.is_empty() {
-                out.extend(escpos_bytes_from_str(&format!("[BC: {resolved}]")));
+                out.extend(escpos_bytes_from_str(
+                    &format!("[BC: {resolved}]"),
+                    character_set,
+                ));
             }
             out.push(LF);
             out.extend_from_slice(&escpos_align(Some("left")));
@@ -1681,7 +1825,7 @@ fn render_block_escpos(
                         .or(Some("center")),
                 ));
                 for line in [APP_NAME, APP_URL, APP_SUPPORT] {
-                    out.extend(escpos_bytes_from_str(line));
+                    out.extend(escpos_bytes_from_str(line, character_set));
                     out.push(LF);
                 }
             }
@@ -1695,9 +1839,12 @@ fn render_block_escpos(
                         .or(Some("center")),
                 ));
                 out.extend_from_slice(&[ESC, 0x45, 0x01]);
-                out.extend(escpos_bytes_from_str(&APP_NAME.to_lowercase()));
+                out.extend(escpos_bytes_from_str(
+                    &APP_NAME.to_lowercase(),
+                    character_set,
+                ));
                 out.extend_from_slice(&[ESC, 0x45, 0x00, LF]);
-                out.extend(escpos_bytes_from_str(WORDMARK_TAGLINE));
+                out.extend(escpos_bytes_from_str(WORDMARK_TAGLINE, character_set));
                 out.push(LF);
             }
         }
@@ -1727,10 +1874,14 @@ fn render_block_escpos(
                     .max(1);
                 let line = format!("{rk}{}{rv}", " ".repeat(gap));
                 if line.chars().count() <= cols {
-                    out.extend(escpos_bytes_from_str(&line));
+                    out.extend(escpos_bytes_from_str(&line, character_set));
                     out.push(LF);
                 } else {
-                    out.extend(escpos_text_lines(&format!("{rk}: {rv}"), cols));
+                    out.extend(escpos_text_lines(
+                        &format!("{rk}: {rv}"),
+                        cols,
+                        character_set,
+                    ));
                 }
             }
         }
@@ -1739,19 +1890,21 @@ fn render_block_escpos(
     out
 }
 
-fn render_fiscal_evidence_escpos(data: &Value, cols: usize) -> Vec<u8> {
-    let docs = data
-        .get("fiscalDocuments")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+fn render_fiscal_evidence_escpos(
+    data: &Value,
+    cols: usize,
+    character_set: Option<&str>,
+    rendered_qr_payloads: &std::collections::HashSet<String>,
+) -> Vec<u8> {
+    let docs = fiscal_documents_from_data(data);
     if docs.is_empty() {
         return Vec::new();
     }
+    let mut emitted_qr = rendered_qr_payloads.clone();
     let mut out = escpos_align(Some("left")).to_vec();
     for doc in docs {
         let lbls = &doc["evidenceLabels"];
-        out.extend(escpos_bytes_from_str(&"-".repeat(24)));
+        out.extend(escpos_bytes_from_str(&"-".repeat(24), character_set));
         out.push(LF);
         for (lkey, dkey, fallback) in [
             ("document", "documentNumber", "Document"),
@@ -1764,16 +1917,47 @@ fn render_fiscal_evidence_escpos(data: &Value, cols: usize) -> Vec<u8> {
             if let Some(val) = doc.get(dkey).and_then(Value::as_str)
                 && !val.is_empty()
             {
-                let lbl = lbls.get(lkey).and_then(Value::as_str).unwrap_or(fallback);
-                out.extend(escpos_text_lines(&format!("{lbl}: {val}"), cols));
+                let lbl = lbls
+                    .get(lkey)
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        if lkey == "identifier" {
+                            doc.get("identifierLabel").and_then(Value::as_str)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(fallback);
+                out.extend(escpos_text_lines(
+                    &format!("{lbl}: {val}"),
+                    cols,
+                    character_set,
+                ));
             }
         }
         if let Some(notice) = doc.get("nonCertifiedNotice").and_then(Value::as_str)
             && !notice.is_empty()
         {
             out.extend_from_slice(&[ESC, 0x45, 0x01]);
-            out.extend(escpos_text_lines(notice, cols));
+            out.extend(escpos_text_lines(notice, cols, character_set));
             out.extend_from_slice(&[ESC, 0x45, 0x00]);
+        } else {
+            let qr = claim_fiscal_appendix_qr(doc, &mut emitted_qr);
+            out.extend_from_slice(&escpos_align(Some("center")));
+            if let Some(qr) = qr {
+                if let Some(qr_bytes) = encode_qr_escpos(&qr, cols <= 32) {
+                    out.extend(qr_bytes);
+                } else {
+                    out.extend(escpos_bytes_from_str(&format!("[QR: {qr}]"), character_set));
+                }
+                out.push(LF);
+            }
+            if let Some(legend) = doc.get("verificationLegend").and_then(Value::as_str)
+                && !legend.is_empty()
+            {
+                out.extend(escpos_text_lines(legend, cols, character_set));
+            }
+            out.extend_from_slice(&escpos_align(Some("left")));
         }
     }
     out
@@ -1892,6 +2076,17 @@ pub fn render_receipt(
     labels: &ReceiptRenderLabels,
     kick_drawer: bool,
 ) -> ReceiptRenderResult {
+    render_receipt_with_charset(layout, data, locale, labels, kick_drawer, None)
+}
+
+pub fn render_receipt_with_charset(
+    layout: &Value,
+    data: &Value,
+    locale: &ResolvedLocale,
+    labels: &ReceiptRenderLabels,
+    kick_drawer: bool,
+    character_set: Option<&str>,
+) -> ReceiptRenderResult {
     let paper_width = layout
         .get("paperWidth")
         .and_then(Value::as_str)
@@ -1917,15 +2112,31 @@ pub fn render_receipt(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
+    let rendered_qr = collect_rendered_qr_payloads(blocks, data, Some(locale));
 
     let mut html_parts = Vec::with_capacity(blocks.len() + 1);
     let mut escpos = vec![ESC, 0x40];
+    if let Some(cs) = character_set {
+        escpos.extend_from_slice(&[ESC, 0x74, charset_code(cs)]);
+    }
     for b in blocks {
         html_parts.push(render_block_html(b, data, labels, Some(locale)));
-        escpos.extend(render_block_escpos(b, data, cols, labels, Some(locale)));
+        escpos.extend(render_block_escpos(
+            b,
+            data,
+            cols,
+            labels,
+            Some(locale),
+            character_set,
+        ));
     }
-    html_parts.push(render_fiscal_evidence_html(data));
-    escpos.extend(render_fiscal_evidence_escpos(data, cols));
+    html_parts.push(render_fiscal_evidence_html(data, &rendered_qr));
+    escpos.extend(render_fiscal_evidence_escpos(
+        data,
+        cols,
+        character_set,
+        &rendered_qr,
+    ));
     escpos.extend_from_slice(&[LF, LF, LF]);
     if kick_drawer {
         escpos.extend_from_slice(&[ESC, 0x70, 0x00, 0x19, 0xfa]);
@@ -2015,19 +2226,7 @@ pub fn render_receipt_plain_text(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let mut rendered_qr = std::collections::HashSet::<String>::new();
-    for block in blocks {
-        if block.get("type").and_then(Value::as_str) == Some("qr") {
-            let src = safe_resolved_scanner(
-                block.get("source").and_then(Value::as_str).unwrap_or(""),
-                data,
-                Some(locale),
-            );
-            if !src.is_empty() {
-                rendered_qr.insert(src);
-            }
-        }
-    }
+    let mut rendered_qr = collect_rendered_qr_payloads(blocks, data, Some(locale));
 
     let mut lines: Vec<String> = Vec::new();
     for block in blocks {
@@ -2198,41 +2397,47 @@ pub fn render_receipt_plain_text(
         }
     }
 
-    if let Some(docs) = data.get("fiscalDocuments").and_then(Value::as_array) {
-        for doc in docs {
-            let lbls = &doc["evidenceLabels"];
-            lines.push("------------------------".to_string());
-            for (lkey, dkey, fallback) in [
-                ("document", "documentNumber", "Document"),
-                ("status", "statusLabel", "Status"),
-                ("maturity", "maturityLabel", "Maturity"),
-                ("resolution", "resolution", "Resolution"),
-                ("dueDate", "creditDueDate", "Due date"),
-                ("identifier", "cufe", "Fiscal identifier"),
-            ] {
-                if let Some(val) = doc.get(dkey).and_then(Value::as_str)
-                    && !val.is_empty()
-                {
-                    let lbl = lbls.get(lkey).and_then(Value::as_str).unwrap_or(fallback);
-                    lines.push(format!("{lbl}: {val}"));
-                }
-            }
-            if let Some(notice) = doc.get("nonCertifiedNotice").and_then(Value::as_str)
-                && !notice.is_empty()
+    let fiscal_docs = fiscal_documents_from_data(data);
+    for doc in fiscal_docs {
+        let lbls = &doc["evidenceLabels"];
+        lines.push("------------------------".to_string());
+        for (lkey, dkey, fallback) in [
+            ("document", "documentNumber", "Document"),
+            ("status", "statusLabel", "Status"),
+            ("maturity", "maturityLabel", "Maturity"),
+            ("resolution", "resolution", "Resolution"),
+            ("dueDate", "creditDueDate", "Due date"),
+            ("identifier", "cufe", "Fiscal identifier"),
+        ] {
+            if let Some(val) = doc.get(dkey).and_then(Value::as_str)
+                && !val.is_empty()
             {
-                lines.push(notice.to_string());
+                let lbl = lbls
+                    .get(lkey)
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        if lkey == "identifier" {
+                            doc.get("identifierLabel").and_then(Value::as_str)
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(fallback);
+                lines.push(format!("{lbl}: {val}"));
             }
-            if let Some(qr) = doc.get("qrUrl").and_then(Value::as_str)
-                && !qr.is_empty()
-                && rendered_qr.insert(qr.to_string())
-            {
-                lines.push(qr.to_string());
-            }
-            if let Some(legend) = doc.get("verificationLegend").and_then(Value::as_str)
-                && !legend.is_empty()
-            {
-                lines.push(legend.to_string());
-            }
+        }
+        if let Some(notice) = doc.get("nonCertifiedNotice").and_then(Value::as_str)
+            && !notice.is_empty()
+        {
+            lines.push(notice.to_string());
+        }
+        if let Some(qr) = claim_fiscal_appendix_qr(doc, &mut rendered_qr) {
+            lines.push(qr);
+        }
+        if let Some(legend) = doc.get("verificationLegend").and_then(Value::as_str)
+            && !legend.is_empty()
+        {
+            lines.push(legend.to_string());
         }
     }
 
@@ -2406,6 +2611,113 @@ mod tests {
         assert!(
             mod_80 <= 6,
             "expected fitted 80mm module size, got {mod_80}"
+        );
+    }
+
+    #[test]
+    fn fiscal_appendix_emits_qr_and_legend_and_deduplicates_trimmed_qr() {
+        let layout = json!({
+            "paperWidth": "80mm",
+            "blocks": [
+                { "type": "text", "value": "{{sale.number}}" }
+            ]
+        });
+        let qr_url = "https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=abc123";
+        let data = json!({
+            "sale": { "number": "FE-1" },
+            "fiscal": {
+                "maturity": "certified",
+                "documentNumber": "FE-1",
+                "qrUrl": qr_url,
+                "identifierLabel": "CUFE",
+                "cufe": "deadbeef",
+                "verificationLegend": "Verified with DIAN"
+            }
+        });
+        let locale = ResolvedLocale {
+            locale: "es-CO".to_string(),
+            language: "es".to_string(),
+            country_code: "CO".to_string(),
+            currency: "COP".to_string(),
+            currency_symbol: "$".to_string(),
+            legal_decimals: 2,
+            display_decimals: 0,
+            timezone: "America/Bogota".to_string(),
+            first_day_of_week: 1,
+            date_format_short: "dd/MM/yyyy".to_string(),
+            locale_override: None,
+            currency_override: None,
+            timezone_override: None,
+            first_day_of_week_override: None,
+            version: 1,
+            ui_locale_ready: true,
+            is_fallback: false,
+        };
+        let rendered = render_receipt(
+            &layout,
+            &data,
+            &locale,
+            &ReceiptRenderLabels::default(),
+            false,
+        );
+        assert!(
+            rendered.html.contains("fiscal-evidence-qr"),
+            "html missing qr: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains("fiscal-evidence-legend"),
+            "html missing legend: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains("CUFE"),
+            "html missing identifierLabel fallback"
+        );
+        let esc_str = String::from_utf8_lossy(&rendered.escpos);
+        assert!(
+            esc_str.contains("Verified with DIAN"),
+            "escpos missing verificationLegend"
+        );
+        assert!(
+            rendered
+                .escpos
+                .windows(4)
+                .any(|w| w == [GS, 0x28, 0x6b, 0x04]),
+            "escpos missing QR command"
+        );
+
+        // Plain-text share rejects unsafe schemes and non-certified qrUrl, and trims duplicate QR
+        let unsafe_data = json!({
+            "sale": { "number": "FE-2" },
+            "fiscal": {
+                "maturity": "draft",
+                "qrUrl": "javascript:alert(1)"
+            }
+        });
+        let plain_unsafe = render_receipt_plain_text(
+            &layout,
+            &unsafe_data,
+            &locale,
+            &ReceiptRenderLabels::default(),
+        );
+        assert!(
+            !plain_unsafe.contains("javascript:"),
+            "plain text leaked unsafe scheme: {plain_unsafe}"
+        );
+
+        let dup_layout = json!({
+            "paperWidth": "80mm",
+            "blocks": [
+                { "type": "qr", "source": format!("  {qr_url}  ") }
+            ]
+        });
+        let plain_dup =
+            render_receipt_plain_text(&dup_layout, &data, &locale, &ReceiptRenderLabels::default());
+        assert_eq!(
+            plain_dup.matches(qr_url).count(),
+            1,
+            "expected trimmed dedup in plain text: {plain_dup}"
         );
     }
 }

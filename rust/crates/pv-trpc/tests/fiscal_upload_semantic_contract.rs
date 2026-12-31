@@ -585,3 +585,21 @@ async fn probe_dian_server_clock_parses_rfc2822_date_header() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn fiscal_settings_update_co_rejects_multiple_at_email() {
+    let shop = Shop::new("");
+    let app = shop.app();
+    let (admin_tok, admin_ck, admin_csrf) = login(&app, "m@t.co").await;
+    let (status, body) = mutate(
+        &app,
+        &admin_tok,
+        &admin_ck,
+        &admin_csrf,
+        "fiscalSettings.updateCo",
+        json!({ "fiscalEmail": "a@b@c.com" }),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+}

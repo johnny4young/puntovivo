@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, NaiveDate};
+use chrono::NaiveDate;
 use pv_db::employee_shifts::EmployeeShiftCommandMeta;
 use pv_db::labor_policy::parse_workforce_date;
 use pv_db::locale::BusinessClockError;
@@ -240,7 +240,7 @@ fn validate_date(raw: &str, field: &str) -> Result<String, TrpcError> {
 }
 
 fn validate_iso_datetime(raw: &str, field: &str) -> Result<String, TrpcError> {
-    if DateTime::parse_from_rfc3339(raw).is_err() {
+    if !pv_db::labor_policy::is_utc_iso_datetime(raw) {
         return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid datetime")
             .with_zod_field_error(field, "Invalid ISO datetime"));
     }

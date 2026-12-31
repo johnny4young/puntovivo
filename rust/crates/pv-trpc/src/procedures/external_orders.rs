@@ -142,6 +142,21 @@ fn wrap_external_order_error(err: TrpcError) -> TrpcError {
     err
 }
 
+/// Non-command procedures do not carry command busy semantics, so SQLITE_BUSY
+/// maps to `EXTERNAL_ORDER_TEMPORARILY_UNAVAILABLE` as in TS middleware.
+fn wrap_non_command_external_order_error(err: TrpcError) -> TrpcError {
+    if err.code == TrpcCode::InternalServerError
+        && (err.error_code.is_none() || err.error_code.as_deref() == Some("COMMAND_DATABASE_BUSY"))
+    {
+        return TrpcError::new(
+            TrpcCode::InternalServerError,
+            "External orders are temporarily unavailable; retry the same request",
+        )
+        .with_error_code("EXTERNAL_ORDER_TEMPORARILY_UNAVAILABLE");
+    }
+    err
+}
+
 fn map_err(err: ExternalOrderError) -> TrpcError {
     match err {
         ExternalOrderError::Domain(kind) => map_domain_error(kind),
@@ -383,11 +398,12 @@ pub async fn connectors(
     })
     .await;
     match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner.map_err(wrap_external_order_error)),
-        Err(_) => ProcedureOutcome::Handled(Err(wrap_external_order_error(TrpcError::new(
-            TrpcCode::InternalServerError,
-            "task join failed",
-        )))),
+        Ok(inner) => {
+            ProcedureOutcome::Handled(inner.map_err(wrap_non_command_external_order_error))
+        }
+        Err(_) => ProcedureOutcome::Handled(Err(wrap_non_command_external_order_error(
+            TrpcError::new(TrpcCode::InternalServerError, "task join failed"),
+        ))),
     }
 }
 
@@ -762,11 +778,12 @@ pub async fn list(
     .await;
 
     match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner.map_err(wrap_external_order_error)),
-        Err(_) => ProcedureOutcome::Handled(Err(wrap_external_order_error(TrpcError::new(
-            TrpcCode::InternalServerError,
-            "task join failed",
-        )))),
+        Ok(inner) => {
+            ProcedureOutcome::Handled(inner.map_err(wrap_non_command_external_order_error))
+        }
+        Err(_) => ProcedureOutcome::Handled(Err(wrap_non_command_external_order_error(
+            TrpcError::new(TrpcCode::InternalServerError, "task join failed"),
+        ))),
     }
 }
 
@@ -812,11 +829,12 @@ pub async fn get(
     .await;
 
     match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner.map_err(wrap_external_order_error)),
-        Err(_) => ProcedureOutcome::Handled(Err(wrap_external_order_error(TrpcError::new(
-            TrpcCode::InternalServerError,
-            "task join failed",
-        )))),
+        Ok(inner) => {
+            ProcedureOutcome::Handled(inner.map_err(wrap_non_command_external_order_error))
+        }
+        Err(_) => ProcedureOutcome::Handled(Err(wrap_non_command_external_order_error(
+            TrpcError::new(TrpcCode::InternalServerError, "task join failed"),
+        ))),
     }
 }
 
@@ -862,11 +880,12 @@ pub async fn quote(
     .await;
 
     match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner.map_err(wrap_external_order_error)),
-        Err(_) => ProcedureOutcome::Handled(Err(wrap_external_order_error(TrpcError::new(
-            TrpcCode::InternalServerError,
-            "task join failed",
-        )))),
+        Ok(inner) => {
+            ProcedureOutcome::Handled(inner.map_err(wrap_non_command_external_order_error))
+        }
+        Err(_) => ProcedureOutcome::Handled(Err(wrap_non_command_external_order_error(
+            TrpcError::new(TrpcCode::InternalServerError, "task join failed"),
+        ))),
     }
 }
 
@@ -924,11 +943,12 @@ pub async fn receive(
     .await;
 
     match res {
-        Ok(inner) => ProcedureOutcome::Handled(inner.map_err(wrap_external_order_error)),
-        Err(_) => ProcedureOutcome::Handled(Err(wrap_external_order_error(TrpcError::new(
-            TrpcCode::InternalServerError,
-            "task join failed",
-        )))),
+        Ok(inner) => {
+            ProcedureOutcome::Handled(inner.map_err(wrap_non_command_external_order_error))
+        }
+        Err(_) => ProcedureOutcome::Handled(Err(wrap_non_command_external_order_error(
+            TrpcError::new(TrpcCode::InternalServerError, "task join failed"),
+        ))),
     }
 }
 

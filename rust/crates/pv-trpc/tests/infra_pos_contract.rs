@@ -1056,3 +1056,168 @@ async fn peripherals_crud_receipts_print_drawer_and_hardware_outbox() {
     assert_eq!(st_rem, StatusCode::OK);
     assert_eq!(rem["result"]["data"]["ok"], true);
 }
+
+#[tokio::test]
+async fn paired_site_blocks_business_wide_events_and_sync_but_allows_terminal_ops() {
+    let extra = "
+        INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+        VALUES ('s2', 't', 'co', 'Sede 2', 1);
+    ";
+    let shop = Shop::new(extra);
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    shop.open_db()
+        .execute(
+            "UPDATE devices SET authority_role = 'hub_client', paired_site_id = 's' WHERE id = ?1",
+            [&admin.device_id],
+        )
+        .unwrap();
+
+    for path in ["events.listSubscriptions", "sync.pull"] {
+        let (st, body) = call_query(&app, &admin, path, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{path}: {body}");
+        assert_eq!(
+            body["error"]["data"]["errorCode"], "DEVICE_PAIRED_SITE_MISMATCH",
+            "{path}"
+        );
+    }
+    for path in ["events.getContract", "sync.getContract", "sync.status"] {
+        let (st, body) = call_query(&app, &admin, path, None).await;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn peripherals_auth_precedes_input_validation_and_sync_remove_fails_closed() {
+    let shop = Shop::new(
+        "INSERT INTO sync_outbox (id, tenant_id, entity_type, entity_id, operation, payload, status, priority, attempts, created_at, updated_at)
+         VALUES ('so-corrupt', 't', 'products', 'p1', 'update', '{corrupt', 'pending', 5, 0, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+    );
+    let app = shop.router();
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/trpc/peripherals.register")
+        .header(header::CONTENT_TYPE, "application/json")
+        .extension(ConnectInfo::<SocketAddr>(LOCAL.parse().unwrap()))
+        .body(Body::from("{}"))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let admin = login_with_device(&app, "m@t.co").await;
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "sync.removeFromQueue",
+        &json!({ "id": "so-corrupt" }),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "SYNC_REMOTE_APPLY_BLOCKED"
+    );
+}
+
+#[tokio::test]
+async fn cash_drawer_approval_validates_distinct_approvers_legacy_and_public_sync_enqueue() {
+    let shop = Shop::new(
+        "INSERT INTO site_peripherals (id, tenant_id, site_id, kind, driver, config_json, is_active, created_at, updated_at)
+         VALUES ('drw-1', 't', 's', 'cash_drawer', 'escpos', '{\"channel\":\"mock\"}', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO manager_approval_requests (id, tenant_id, site_id, requester_id, action, status, reason, resource_type, resource_id, summary, decision_context, required_approvals, approval_evidence, requested_at, expires_at, decided_at, decided_by, decision_reason, grant_expires_at, claim_token, claim_expires_at, created_at, updated_at)
+         VALUES
+           ('apr-dup', 't', 's', 'u', 'cash_drawer_open', 'approved', 'Need drawer', 'site', 's', '{\"a\":1}', '{}', 2, '[{\"approverId\":\"m\",\"approverRole\":\"admin\",\"approvedAt\":\"2026-12-30T10:00:00.000Z\"},{\"approverId\":\"m\",\"approverRole\":\"admin\",\"approvedAt\":\"2026-12-30T10:01:00.000Z\"}]', '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z', '2026-12-30T10:00:00.000Z', 'm', 'ok', '2099-01-01T00:00:00.000Z', NULL, NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+           ('apr-legacy', 't', 's', 'u', 'cash_drawer_open', 'approved', 'Legacy', 'site', 's', '{\"k\":\"v\"}', '{}', 1, '[]', '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z', '2026-12-30T10:00:00.000Z', 'm', 'ok', '2099-01-01T00:00:00.000Z', NULL, NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    let (st_dup, body_dup) = call_mutation(
+        &app,
+        &cashier,
+        "peripherals.buildDrawerKickBytes",
+        &json!({ "siteId": "s", "approvalRequestId": "apr-dup" }),
+        Some("idem-dup-1"),
+    )
+    .await;
+    assert_eq!(st_dup, StatusCode::FORBIDDEN, "{body_dup}");
+    assert_eq!(
+        body_dup["error"]["data"]["errorCode"],
+        "MANAGER_APPROVAL_REQUIRED"
+    );
+
+    let (st_leg, body_leg) = call_mutation(
+        &app,
+        &cashier,
+        "peripherals.buildDrawerKickBytes",
+        &json!({ "siteId": "s", "approvalRequestId": "apr-legacy" }),
+        Some("idem-leg-1"),
+    )
+    .await;
+    assert_eq!(st_leg, StatusCode::OK, "{body_leg}");
+
+    let (priority, payload_raw): (f64, String) = shop
+        .open_db()
+        .query_row(
+            "SELECT priority, payload FROM sync_outbox WHERE entity_type = 'manager_approval_requests' AND entity_id = 'apr-legacy' ORDER BY created_at DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(priority, 10.0);
+    let payload: Value = serde_json::from_str(&payload_raw).unwrap();
+    assert!(
+        payload.get("claimToken").is_none(),
+        "claimToken leaked: {payload}"
+    );
+    assert!(
+        payload.get("claimExpiresAt").is_none(),
+        "claimExpiresAt leaked: {payload}"
+    );
+    assert!(
+        payload["summary"].is_object(),
+        "summary double-encoded: {payload}"
+    );
+}
+
+#[tokio::test]
+async fn declarative_escpos_receipt_emits_cp858_charset_and_spanish_bytes() {
+    let layout = json!({
+        "paperWidth": "80mm",
+        "blocks": [
+            { "type": "text", "value": "Café 500g" }
+        ]
+    });
+    let shop = Shop::new(&format!(
+        "INSERT INTO receipt_templates (id, tenant_id, kind, name, paper_width, layout, is_default, is_active, created_by, created_at, updated_at)
+         VALUES ('tpl-1', 't', 'sale', 'Default', '80mm', '{}', 1, 1, 'm', '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO site_peripherals (id, tenant_id, site_id, kind, driver, config_json, is_active, created_at, updated_at)
+         VALUES ('prt-1', 't', 's', 'printer', 'escpos', '{{\"channel\":\"tcp\",\"host\":\"192.168.1.51\",\"port\":9100,\"paperWidth\":\"80mm\",\"characterSet\":\"cp858\",\"kickDrawerAfterReceipt\":false}}', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO sales (id, tenant_id, sale_number, subtotal, tax_amount, discount_amount, total, payment_method, payment_status, status, currency_code, exchange_rate_at_sale, created_by, cash_session_id, created_at, updated_at)
+         VALUES ('sale-es', 't', 'VTA-1', 1000, 0, 0, 1000, 'cash', 'pending', 'draft', 'COP', 1, 'm', NULL, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+        layout.to_string().replace('\'', "''")
+    ));
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let (st, body) = call_query(
+        &app,
+        &admin,
+        "peripherals.buildReceiptBytes",
+        Some(&json!({ "saleId": "sale-es", "siteId": "s" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let bytes: Vec<u8> = body["result"]["data"]["bytes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap() as u8)
+        .collect();
+    assert!(
+        bytes.windows(3).any(|w| w == [0x1b, 0x74, 19]),
+        "missing ESC t 19"
+    );
+    assert!(bytes.contains(&0x82), "missing CP858 byte for é");
+}

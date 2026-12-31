@@ -18,17 +18,20 @@ use thiserror::Error;
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::locale::{ResolvedLocale, resolve_tenant_locale};
 use crate::loss_prevention::evaluate_shift_loss_prevention;
-use crate::manager_approvals::can_role_approve_action;
+use crate::manager_approvals::{
+    can_role_approve_action, find_approval_by_id, manager_approval_count, to_public_row,
+};
 use crate::money::{round_money, to_fixed};
 use crate::receipt_renderer::{
-    ReceiptRenderLabels, encode_qr_escpos_bytes, format_receipt_amount_for_locale,
-    receipt_labels_for_language, render_receipt, render_receipt_plain_text, safe_scanner_url,
+    ReceiptRenderLabels, charset_code, encode_for_charset, encode_qr_escpos_bytes,
+    format_receipt_amount_for_locale, receipt_labels_for_language, render_receipt,
+    render_receipt_plain_text, render_receipt_with_charset, safe_scanner_url,
 };
 use crate::receipt_templates::{
     ReceiptTemplateRecord, list_receipt_templates, validate_receipt_layout,
 };
 use crate::sales_read::{SaleRecord, check_can_view_sale_draft};
-use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx, row_payload_in_tx};
+use crate::sync::{EnqueueSyncArgs, enqueue_sync_with_priority_in_tx};
 use crate::{DbError, epoch_ms_to_iso_utc, js_string_len, nanoid_21, now_epoch_ms, now_iso_utc};
 
 pub const PERIPHERAL_KINDS: &[&str] = &[
@@ -583,55 +586,6 @@ pub struct ReceiptDocument {
     pub cut: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kick_drawer: Option<bool>,
-}
-
-fn charset_code(charset: &str) -> u8 {
-    match charset {
-        "cp437" => 0,
-        "cp850" => 2,
-        "cp858" | "pc858_euro" => 19,
-        _ => 19,
-    }
-}
-
-fn cp858_override(ch: char) -> Option<u8> {
-    Some(match ch {
-        'ñ' => 0xa4,
-        'Ñ' => 0xa5,
-        'á' => 0xa0,
-        'é' => 0x82,
-        'í' => 0xa1,
-        'ó' => 0xa2,
-        'ú' => 0xa3,
-        'Á' => 0xb5,
-        'É' => 0x90,
-        'Í' => 0xd6,
-        'Ó' => 0xe0,
-        'Ú' => 0xe9,
-        'ü' => 0x81,
-        'Ü' => 0x9a,
-        '¿' => 0xa8,
-        '¡' => 0xad,
-        '€' => 0xd5,
-        '°' => 0xf8,
-        '·' => 0xfa,
-        _ => return None,
-    })
-}
-
-fn encode_for_charset(text: &str, charset: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    for ch in text.chars() {
-        let code = ch as u32;
-        if code < 0x80 {
-            out.push(code as u8);
-        } else if charset == "cp437" {
-            out.push(b'?');
-        } else {
-            out.push(cp858_override(ch).unwrap_or(b'?'));
-        }
-    }
-    out
 }
 
 fn wrap_to_columns(text: &str, cols: usize) -> Vec<String> {
@@ -1840,12 +1794,13 @@ pub fn render_sale_receipt_escpos_bytes(
         if let Some(obj) = layout.as_object_mut() {
             obj.insert("paperWidth".into(), json!(cfg.paper_width));
         }
-        let rendered = render_receipt(
+        let rendered = render_receipt_with_charset(
             &layout,
             &ctx.data,
             &ctx.locale,
             &ctx.labels,
             cfg.kick_drawer_after_receipt,
+            Some(cfg.character_set.as_str()),
         );
         return Ok((rendered.escpos, legacy_doc));
     }
@@ -2311,7 +2266,6 @@ fn claim_manager_approval_grant(
         resource_id: String,
         status: String,
         decided_by: Option<String>,
-        approvals_json: Option<String>,
         required_approvals: i64,
         grant_expires_at: Option<String>,
     }
@@ -2319,7 +2273,7 @@ fn claim_manager_approval_grant(
     let req: Option<ReqRow> = conn
         .query_row(
             "SELECT id, site_id, action, resource_type, resource_id, status,
-                    decided_by, approval_evidence, required_approvals, grant_expires_at
+                    decided_by, required_approvals, grant_expires_at
              FROM manager_approval_requests
              WHERE id = ?1 AND tenant_id = ?2 AND requester_id = ?3
              LIMIT 1",
@@ -2333,9 +2287,8 @@ fn claim_manager_approval_grant(
                     resource_id: r.get(4)?,
                     status: r.get(5)?,
                     decided_by: r.get(6)?,
-                    approvals_json: r.get(7)?,
-                    required_approvals: r.get(8)?,
-                    grant_expires_at: r.get(9)?,
+                    required_approvals: r.get(7)?,
+                    grant_expires_at: r.get(8)?,
                 })
             },
         )
@@ -2368,12 +2321,9 @@ fn claim_manager_approval_grant(
             message: "An approved manager request is required for this action",
         });
     };
-    let approval_count = req
-        .approvals_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok())
-        .map(|v| v.len() as i64)
-        .unwrap_or(1);
+    let approval_count = find_approval_by_id(conn, tenant_id, &req.id)?
+        .map(|row| manager_approval_count(&row) as i64)
+        .unwrap_or(0);
     if approval_count < req.required_approvals {
         return Err(PeripheralsError::Forbidden {
             error_code: "MANAGER_APPROVAL_REQUIRED",
@@ -2618,10 +2568,11 @@ pub fn record_cash_drawer_dispatch(
     // Best-effort sync enqueue of the consumed manager approval row.
     if let Some(c) = claim
         && let Ok(tx2) = conn.transaction_with_behavior(TransactionBehavior::Immediate)
-        && let Ok(payload) =
-            row_payload_in_tx(&tx2, "manager_approval_requests", tenant_id, &c.request_id)
+        && let Ok(Some(row)) = find_approval_by_id(&tx2, tenant_id, &c.request_id)
+        && row.status == "consumed"
+        && let Ok(payload) = serde_json::to_value(to_public_row(&row))
     {
-        let _ = enqueue_sync_in_tx(
+        let _ = enqueue_sync_with_priority_in_tx(
             &tx2,
             &EnqueueSyncArgs {
                 tenant_id,
@@ -2633,6 +2584,7 @@ pub fn record_cash_drawer_dispatch(
                 idempotency_key: None,
                 operation_id: None,
             },
+            Some(10.0),
         );
         let _ = tx2.commit();
     }

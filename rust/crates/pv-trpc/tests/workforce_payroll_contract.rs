@@ -1543,3 +1543,112 @@ async fn payroll_2027_provisional_override_and_review_authority_guards() {
         "PAYROLL_STATE_INVALID"
     );
 }
+
+#[tokio::test]
+async fn payroll_runs_list_rejects_non_utc_offset_cursor() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let admin = login_with_device(&app, "admin@t.co").await;
+
+    for bad_ts in ["2026-08-01T12:00:00+05:00", "2026-08-01 12:00:00Z"] {
+        let (st, body) = call_query(
+            &app,
+            &admin,
+            "workforce.payroll.runs.list",
+            Some(&json!({ "cursor": { "createdAt": bad_ts, "id": "run-1" } })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad_ts}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn payroll_preparation_fails_closed_on_malformed_correction_breaks_json() {
+    let shop = Shop::new(
+        "INSERT INTO employment_contracts (
+            id, tenant_id, user_id, site_id, position, effective_from, effective_until,
+            time_zone, currency_code, pay_basis, pay_amount, version,
+            created_by_user_id, updated_by_user_id, created_at, updated_at
+         ) VALUES (
+            'contract-b', 't', 'worker-b', 's', 'Cashier', '2026-01-01', NULL,
+            'America/Bogota', 'COP', 'hourly', 10000, 1, 'admin', 'admin',
+            '2026-08-01T12:00:00.000Z', '2026-08-01T12:00:00.000Z'
+         );
+         INSERT INTO employee_shifts (
+            id, tenant_id, user_id, site_id, clocked_in_at, clocked_out_at,
+            created_at, updated_at
+         ) VALUES (
+            'shift-b-1', 't', 'worker-b', 's',
+            '2026-08-10T13:00:00.000Z', '2026-08-10T22:00:00.000Z',
+            '2026-08-10T13:00:00.000Z', '2026-08-10T22:00:00.000Z'
+         );
+         DROP TRIGGER employee_shift_corrections_breaks_insert;
+         INSERT INTO employee_shift_corrections (
+            id, tenant_id, employee_shift_id, version, clocked_in_at, clocked_out_at,
+            breaks_json, reason, created_by_user_id, created_at
+         ) VALUES (
+            'corr-bad', 't', 'shift-b-1', 1,
+            '2026-08-10T13:00:00.000Z', '2026-08-10T22:00:00.000Z',
+            '[{\"startedAt\":\"2026-08-10T17:00:00.000Z\",\"endedAt\":123}]',
+            'bad json shape', 'admin', '2026-08-10T23:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "admin@t.co").await;
+    let (st, prof) = call_mutation(
+        &app,
+        &admin,
+        "workforce.payroll.profiles.create",
+        &json!({
+            "profile": sample_profile("worker-b", "s", "2026-01-01"),
+            "reason": "Seed profile for malformed breaks test"
+        }),
+        "corr-bad-prof",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prof}");
+    let (st, period) = call_mutation(
+        &app,
+        &admin,
+        "workforce.payroll.periods.create",
+        &json!({
+            "countryCode": "CO",
+            "frequency": "biweekly",
+            "fromDate": "2026-08-01",
+            "untilDate": "2026-08-16",
+            "payDate": "2026-08-16",
+            "currencyCode": "COP",
+            "reason": "test period"
+        }),
+        "corr-bad-period",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{period}");
+    let period_id = period["result"]["data"]["id"].as_str().unwrap().to_string();
+    let (st, run) = call_mutation(
+        &app,
+        &admin,
+        "workforce.payroll.runs.create",
+        &json!({
+            "periodId": period_id,
+            "kind": "regular",
+            "reason": "test payroll run"
+        }),
+        "corr-bad-run",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{run}");
+    let run_id = run["result"]["data"]["id"].as_str().unwrap().to_string();
+    let (st, prep) = call_query(
+        &app,
+        &admin,
+        "workforce.payroll.runs.preparation",
+        Some(&json!({ "runId": run_id })),
+    )
+    .await;
+    assert_ne!(
+        st,
+        StatusCode::OK,
+        "malformed breaks_json must fail closed: {prep}"
+    );
+}

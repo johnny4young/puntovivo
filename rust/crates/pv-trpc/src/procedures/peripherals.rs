@@ -369,6 +369,9 @@ pub async fn list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_manager_or_admin(state, ctx, "peripherals.list", None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: SiteIdInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -424,6 +427,9 @@ pub async fn active_for_site(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_tenant(&state.db, ctx, "peripherals.activeForSite", None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: SiteIdInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -484,6 +490,9 @@ pub async fn render_receipt_html(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_tenant(&state.db, ctx, "peripherals.renderReceiptHtml", None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: SaleSiteInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -559,6 +568,9 @@ pub async fn render_receipt_share(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_tenant(&state.db, ctx, "peripherals.renderReceiptShare", None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: SaleSiteInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -634,6 +646,9 @@ pub async fn build_receipt_bytes(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_tenant(&state.db, ctx, "peripherals.buildReceiptBytes", None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: SaleSiteInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -751,6 +766,11 @@ pub async fn build_drawer_kick_bytes(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) =
+        require_cashier_manager_or_admin(state, ctx, "peripherals.buildDrawerKickBytes", None)
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let parsed: BuildDrawerKickBytesInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
@@ -971,6 +991,9 @@ pub async fn register(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_admin(state, ctx, "peripherals.register", None) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: RegisterInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -1412,6 +1435,10 @@ pub async fn print_receipt(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) = require_cashier_manager_or_admin(state, ctx, "peripherals.printReceipt", None)
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let parsed: PrintReceiptInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -1608,6 +1635,11 @@ pub async fn kick_cash_drawer(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    if let Err(err) =
+        require_cashier_manager_or_admin(state, ctx, "peripherals.kickCashDrawer", None)
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let parsed: KickCashDrawerInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {

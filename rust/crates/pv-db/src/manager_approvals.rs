@@ -676,7 +676,7 @@ fn parse_approval_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRow> {
     })
 }
 
-fn find_approval_by_id(
+pub(crate) fn find_approval_by_id(
     conn: &Connection,
     tenant_id: &str,
     request_id: &str,

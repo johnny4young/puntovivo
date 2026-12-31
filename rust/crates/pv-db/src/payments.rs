@@ -280,8 +280,10 @@ pub fn retry_payment_outbox_tx(
     outbox_id: &str,
     anchor: Option<&AuditAnchorKey>,
 ) -> Result<RetryOutboxResult, PaymentError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
     type ExistingRow = (String, String, String, i64, String, String);
-    let existing: Option<ExistingRow> = conn
+    let existing: Option<ExistingRow> = tx
         .query_row(
             "SELECT id, kind, status, attempts, rail_id, payload
              FROM payment_outbox
@@ -328,14 +330,21 @@ pub fn retry_payment_outbox_tx(
     let meta = json!({ "railId": rail_id });
     let now_iso = now_iso_utc();
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute(
+    let changed = tx.execute(
         "UPDATE payment_outbox
          SET status = 'queued', attempts = 0, next_retry_at = NULL,
              claim_token = NULL, locked_at = NULL, last_error = NULL, updated_at = ?1
-         WHERE id = ?2 AND tenant_id = ?3",
+         WHERE id = ?2 AND tenant_id = ?3
+           AND status IN ('declined', 'timeout', 'retrying', 'dead_letter')",
         params![now_iso, outbox_id, tenant_id],
     )?;
+    if changed != 1 {
+        return Err(PaymentError::BadRequest {
+            error_code: Some("PAYMENT_OUTBOX_NOT_RETRIABLE"),
+            message: format!("Payment outbox row {outbox_id} changed status concurrently"),
+            details: Some(json!({ "outboxId": outbox_id, "currentStatus": status })),
+        });
+    }
     write_audit_log_in_tx(
         &tx,
         anchor,
@@ -377,8 +386,10 @@ pub fn mark_payment_outbox_settled_tx(
     provider_transaction_id: Option<&str>,
     anchor: Option<&AuditAnchorKey>,
 ) -> Result<MarkSettledResult, PaymentError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
     type ExistingRow = (String, String, i64, String, Option<String>);
-    let existing: Option<ExistingRow> = conn
+    let existing: Option<ExistingRow> = tx
         .query_row(
             "SELECT id, status, attempts, rail_id, provider_transaction_id
              FROM payment_outbox
@@ -404,7 +415,6 @@ pub fn mark_payment_outbox_settled_tx(
             let after = json!({ "status": "settled", "providerTransactionId": new_txn });
             let meta = json!({ "railId": rail_id, "alreadySettled": true });
             let now_iso = now_iso_utc();
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute(
                 "UPDATE payment_outbox
                  SET provider_transaction_id = ?1, claim_token = NULL, locked_at = NULL, updated_at = ?2
@@ -450,7 +460,6 @@ pub fn mark_payment_outbox_settled_tx(
     let meta = json!({ "railId": rail_id });
     let now_iso = now_iso_utc();
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE payment_outbox
          SET status = 'settled', provider_transaction_id = ?1,

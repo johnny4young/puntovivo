@@ -1829,7 +1829,7 @@ fn parse_payroll_contract_evidence(val: &Value) -> Option<PayrollContractEvidenc
         return None;
     }
     if let Some(v) = voided_at
-        && chrono::DateTime::parse_from_rfc3339(v).is_err()
+        && !crate::labor_policy::is_utc_iso_datetime(v)
     {
         return None;
     }
@@ -2180,8 +2180,14 @@ fn load_payroll_attendance_for_users(
                 .query_map(rusqlite::params_from_iter(bind_c), |r| {
                     let breaks_raw: String = r.get(5)?;
                     let breaks_json = parse_json_col(&breaks_raw, 5)?;
-                    let breaks: Vec<CorrectionBreak> =
-                        serde_json::from_value(breaks_json.clone()).unwrap_or_default();
+                    let breaks: Vec<CorrectionBreak> = serde_json::from_value(breaks_json.clone())
+                        .map_err(|e| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                5,
+                                rusqlite::types::Type::Text,
+                                Box::new(e),
+                            )
+                        })?;
                     Ok(RawCorrectionRow {
                         id: r.get(0)?,
                         employee_shift_id: r.get(1)?,

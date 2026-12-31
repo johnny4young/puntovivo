@@ -23,7 +23,7 @@ use crate::audit::{
 };
 use crate::cash_sessions::{assert_cash_session_still_open, get_active_cash_session_id};
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
-use crate::kds::submit_kitchen_sale_in_tx;
+use crate::kds::{KdsError, submit_kitchen_sale_in_tx};
 use crate::locale::resolve_tenant_locale;
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
@@ -106,6 +106,51 @@ impl From<DbError> for ExternalOrderError {
 impl From<rusqlite::Error> for ExternalOrderError {
     fn from(err: rusqlite::Error) -> Self {
         Self::Db(DbError::Sqlite(err))
+    }
+}
+
+impl From<KdsError> for ExternalOrderError {
+    fn from(err: KdsError) -> Self {
+        match err {
+            KdsError::Db(db_err) => Self::Db(db_err),
+            KdsError::BadRequest {
+                error_code,
+                message,
+            } => Self::Sale {
+                kind: ExternalSaleFailure::BadRequest,
+                error_code,
+                message: message.to_string(),
+                details: None,
+            },
+            KdsError::NotFound {
+                error_code,
+                message,
+            } => Self::Sale {
+                kind: ExternalSaleFailure::NotFound,
+                error_code,
+                message: message.to_string(),
+                details: None,
+            },
+            KdsError::Conflict {
+                error_code,
+                message,
+            } => Self::Sale {
+                kind: ExternalSaleFailure::Conflict,
+                error_code,
+                message: message.to_string(),
+                details: None,
+            },
+            KdsError::Forbidden {
+                error_code,
+                message,
+                details,
+            } => Self::Sale {
+                kind: ExternalSaleFailure::BadRequest,
+                error_code,
+                message: message.to_string(),
+                details,
+            },
+        }
     }
 }
 
@@ -1576,6 +1621,7 @@ struct CatalogItemSpec {
 
 #[derive(Debug, Clone)]
 struct ResolvedTaxComp {
+    product_id: Option<String>,
     component_key: String,
     vat_rate_id: Option<String>,
     tax_kind: String,
@@ -1921,15 +1967,18 @@ fn external_resolved_line_hash(rows: &[ResolvedExternalLine]) -> String {
                 .tax_components
                 .iter()
                 .map(|c| {
-                    json!({
-                        "componentKey": c.component_key,
-                        "vatRateId": c.vat_rate_id,
-                        "taxKind": c.tax_kind,
-                        "taxRate": c.tax_rate,
-                        "taxableAmount": c.taxable_amount,
-                        "taxAmount": c.tax_amount,
-                        "position": c.position,
-                    })
+                    let mut map = Map::new();
+                    if let Some(ref pid) = c.product_id {
+                        map.insert("productId".to_string(), json!(pid));
+                    }
+                    map.insert("componentKey".to_string(), json!(c.component_key));
+                    map.insert("vatRateId".to_string(), json!(c.vat_rate_id));
+                    map.insert("taxKind".to_string(), json!(c.tax_kind));
+                    map.insert("taxRate".to_string(), json!(c.tax_rate));
+                    map.insert("position".to_string(), json!(c.position));
+                    map.insert("taxableAmount".to_string(), json!(c.taxable_amount));
+                    map.insert("taxAmount".to_string(), json!(c.tax_amount));
+                    Value::Object(map)
                 })
                 .collect();
             json!({
@@ -2151,9 +2200,17 @@ fn resolve_external_lines(
              WHERE tenant_id = ?1 AND product_id = ?2
              ORDER BY position ASC",
         )?;
-        let mut defs: Vec<(String, Option<String>, String, f64, i64)> = comp_stmt
+        type TaxCompDefRow = (Option<String>, String, Option<String>, String, f64, i64);
+        let mut defs: Vec<TaxCompDefRow> = comp_stmt
             .query_map(params![tenant_id, item.product_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                Ok((
+                    Some(item.product_id.clone()),
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if defs.is_empty() {
@@ -2162,6 +2219,7 @@ fn resolve_external_lines(
                 None => format!("legacy:{prod_tax_kind}:{prod_tax_rate:.6}"),
             };
             defs.push((
+                None,
                 key,
                 prod_vat_rate_id,
                 prod_tax_kind.clone(),
@@ -2171,8 +2229,8 @@ fn resolve_external_lines(
         }
 
         if matches!(country_code, "MX" | "CL") {
-            let non_zero: Vec<_> = defs.iter().filter(|d| d.3 > 0.0).collect();
-            if non_zero.len() > 1 || non_zero.iter().any(|d| d.2 != "iva") {
+            let non_zero: Vec<_> = defs.iter().filter(|d| d.4 > 0.0).collect();
+            if non_zero.len() > 1 || non_zero.iter().any(|d| d.3 != "iva") {
                 return Err(ExternalOrderError::Sale {
                     kind: ExternalSaleFailure::BadRequest,
                     error_code: "TAX_COMPONENTS_UNREPRESENTABLE",
@@ -2184,8 +2242,8 @@ fn resolve_external_lines(
             }
         }
 
-        let total_tax_rate: f64 = defs.iter().map(|d| d.3).sum();
-        let primary_tax_kind = defs[0].2.clone();
+        let total_tax_rate: f64 = defs.iter().map(|d| d.4).sum();
+        let primary_tax_kind = defs[0].3.clone();
         let (line_base, line_tax, line_total, _) = split_line_tax(
             item.unit_price,
             item.quantity,
@@ -2195,7 +2253,8 @@ fn resolve_external_lines(
         );
         let mut comp_snaps: Vec<ResolvedTaxComp> = defs
             .into_iter()
-            .map(|(key, vid, kind, rate, pos)| ResolvedTaxComp {
+            .map(|(pid, key, vid, kind, rate, pos)| ResolvedTaxComp {
+                product_id: pid,
                 component_key: key,
                 vat_rate_id: vid,
                 tax_kind: kind,
@@ -2475,24 +2534,15 @@ pub struct AcceptExternalOrderOutcome {
     pub sync_outbox_id: String,
 }
 
-/// Checks if accepting this order involves complex inventory flows (lots/bundles/returnables)
-/// that Fastify should handle when a proxy is configured.
-pub fn accept_requires_fastify_fallback(
+fn has_complex_inventory_in_conn(
     conn: &Connection,
     tenant_id: &str,
-    site_id: &str,
-    id: &str,
+    product_ids: &[String],
 ) -> Result<bool, ExternalOrderError> {
-    let row = match require_external_order(conn, tenant_id, site_id, id) {
-        Ok(r) => r,
-        Err(_) => return Ok(false),
-    };
-    let catalog = match read_external_catalog(conn, tenant_id, &row) {
-        Ok(c) => c,
-        Err(_) => return Ok(false),
-    };
-    let product_ids: Vec<String> = catalog.items.iter().map(|i| i.product_id.clone()).collect();
-    let ids_json = serde_json::to_string(&product_ids).unwrap_or_else(|_| "[]".into());
+    if product_ids.is_empty() {
+        return Ok(false);
+    }
+    let ids_json = serde_json::to_string(product_ids).unwrap_or_else(|_| "[]".into());
     let complex: Option<String> = conn
         .query_row(
             "SELECT id FROM products
@@ -2518,6 +2568,26 @@ pub fn accept_requires_fastify_fallback(
         )
         .optional()?;
     Ok(has_bundle.is_some())
+}
+
+/// Checks if accepting this order involves complex inventory flows (lots/bundles/returnables)
+/// that Fastify should handle when a proxy is configured.
+pub fn accept_requires_fastify_fallback(
+    conn: &Connection,
+    tenant_id: &str,
+    site_id: &str,
+    id: &str,
+) -> Result<bool, ExternalOrderError> {
+    let row = match require_external_order(conn, tenant_id, site_id, id) {
+        Ok(r) => r,
+        Err(_) => return Ok(false),
+    };
+    let catalog = match read_external_catalog(conn, tenant_id, &row) {
+        Ok(c) => c,
+        Err(_) => return Ok(false),
+    };
+    let product_ids: Vec<String> = catalog.items.iter().map(|i| i.product_id.clone()).collect();
+    has_complex_inventory_in_conn(conn, tenant_id, &product_ids)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2590,7 +2660,9 @@ pub fn accept_external_order_tx(
         .and_then(|c| c.get("paymentFeeRates"))
         .and_then(|r| r.get("cash"))
         .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v > 0.0)
+        .filter(|v| v.is_finite())
+        .map(round_money)
+        .filter(|r| *r > 0.0 && *r <= 100.0)
         .unwrap_or(0.0);
 
     let now = now_iso_utc();
@@ -2611,6 +2683,15 @@ pub fn accept_external_order_tx(
         return Err(ExternalOrderError::Domain(ExternalOrderErrorKind::Conflict));
     }
     let catalog = read_external_catalog(&tx, tenant_id, &order_row)?;
+    let product_ids: Vec<String> = catalog.items.iter().map(|i| i.product_id.clone()).collect();
+    if has_complex_inventory_in_conn(&tx, tenant_id, &product_ids)? {
+        return Err(ExternalOrderError::Sale {
+            kind: ExternalSaleFailure::BadRequest,
+            error_code: "EXTERNAL_ORDER_COMPLEX_INVENTORY_UNSUPPORTED",
+            message: "This order includes products (lots, bundles, returnables, or variant parents) not supported by standalone acceptance".to_string(),
+            details: None,
+        });
+    }
     let (resolved_lines, subtotal, tax_amount) = resolve_external_lines(
         &tx,
         tenant_id,
@@ -2697,7 +2778,7 @@ pub fn accept_external_order_tx(
     }
     let sale_number = format!("{seq_prefix}{next_val:06}");
 
-    // Insert parked draft sale header.
+    // Insert parked draft sale header (completed-only snapshots remain NULL until checkout).
     tx.execute(
         "INSERT INTO sales (
             id, tenant_id, sale_number, customer_id, price_tier,
@@ -2719,20 +2800,20 @@ pub fn accept_external_order_tx(
          ) VALUES (
             ?1, ?2, ?3, NULL, 1,
             ?4, ?5, ?6,
-            1, ?7,
-            ?8, ?9, ?10,
-            ?11, ?12,
-            1, ?13,
-            ?14, ?15,
-            ?16, ?17,
-            ?18, ?19, 0,
-            NULL, ?20, ?21, 0, ?22,
+            NULL, NULL,
+            NULL, NULL, NULL,
+            NULL, NULL,
+            NULL, NULL,
+            NULL, NULL,
+            NULL, NULL,
+            NULL, NULL, NULL,
+            NULL, ?7, ?8, 0, ?9,
             1, NULL, 0, NULL,
-            0, NULL, ?23, 0,
-            'cash', 'pending', 'draft', ?24, NULL,
-            ?25, ?26, ?27,
-            ?26, NULL, ?25,
-            'pending', 1, ?25, ?25
+            0, NULL, ?10, 0,
+            'cash', 'pending', 'draft', ?11, NULL,
+            ?12, ?13, ?14,
+            ?13, NULL, NULL,
+            'pending', 1, ?12, ?12
          )",
         params![
             sale_id,
@@ -2741,19 +2822,6 @@ pub fn accept_external_order_tx(
             snapshots.customer_name,
             snapshots.site_name,
             snapshots.cashier_name,
-            snapshots.company_name,
-            snapshots.company_tax_id,
-            snapshots.company_address,
-            snapshots.company_phone,
-            snapshots.company_email,
-            snapshots.customer_tax_id,
-            snapshots.template_id,
-            snapshots.template_kind,
-            snapshots.template_name,
-            snapshots.template_layout_json,
-            snapshots.company_logo_url,
-            snapshots.receipt_locale,
-            total,
             subtotal,
             tax_amount,
             catalog.currency_code,
@@ -2947,7 +3015,7 @@ pub fn accept_external_order_tx(
     )?;
 
     // Submit to KDS if active (same hook as runFreshSale.ts when externalOrder is set).
-    let _ = submit_kitchen_sale_in_tx(&tx, tenant_id, site_id, actor_id, &sale_id);
+    submit_kitchen_sale_in_tx(&tx, tenant_id, site_id, actor_id, &sale_id)?;
 
     // Complete idempotency reservation inside the transaction.
     let lookup = IdempotencyLookup {

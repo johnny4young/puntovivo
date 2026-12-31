@@ -1012,8 +1012,17 @@ pub fn remove_from_sync_queue(
     let Some((entity_type, entity_id, payload_raw)) = row else {
         return Err(SyncOpsError::NotFound("Sync outbox item not found"));
     };
-    let payload = serde_json::from_str::<Value>(&payload_raw).ok();
-    assert_operator_sync_payload(tenant_id, &entity_id, &entity_type, payload.as_ref())?;
+    let payload = match serde_json::from_str::<Value>(&payload_raw) {
+        Ok(v @ Value::Object(_)) => v,
+        _ => {
+            return Err(SyncOpsError::BadRequestWithCode {
+                error_code: "SYNC_REMOTE_APPLY_BLOCKED",
+                message: "Queued evidence cannot be safely reconciled".to_string(),
+                details: None,
+            });
+        }
+    };
+    assert_operator_sync_payload(tenant_id, &entity_id, &entity_type, Some(&payload))?;
     tx.execute(
         "DELETE FROM sync_outbox WHERE id = ?1 AND tenant_id = ?2",
         params![id, tenant_id],

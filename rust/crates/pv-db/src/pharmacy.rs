@@ -406,8 +406,11 @@ fn parse_multiplier_prefix(s: &str, idx: usize) -> Option<usize> {
     }
     for kw in ["por", "x"] {
         if let Some(after) = tail.strip_prefix(kw) {
-            let next_is_word = after.as_bytes().first().is_some_and(|&b| is_word_char(b));
-            if !next_is_word {
+            let next_is_letter_or_underscore = after
+                .as_bytes()
+                .first()
+                .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_');
+            if !next_is_letter_or_underscore {
                 let ws = after.len() - after.trim_start().len();
                 return Some(idx + kw.len() + ws);
             }
@@ -3141,7 +3144,7 @@ fn normalize_invima_date(raw: &str) -> Option<String> {
     if trimmed.len() == 10 && is_iso_date_only(trimmed) {
         return Some(trimmed.to_string());
     }
-    if trimmed.len() >= 11 {
+    if trimmed.len() >= 11 && trimmed.is_char_boundary(10) {
         let prefix = &trimmed[..10];
         let sep = trimmed.as_bytes()[10];
         if (sep == b'T' || sep == b' ') && is_iso_date_only(prefix) {
@@ -3833,7 +3836,7 @@ pub fn find_inactive_invima_registration_product_ids(
     let mut reg_seen = HashSet::new();
 
     for p in profiles {
-        let cum = p.cum_code.map(normalize_cum_code);
+        let cum = p.cum_code.map(normalize_cum_code).filter(|s| !s.is_empty());
         let reg = p
             .sanitary_registration
             .map(str::trim)
@@ -4058,5 +4061,30 @@ mod tests {
             subject_id: "ev2",
         };
         assert!(open_pharmacy_evidence(&keys, &sealed, &wrong).is_none());
+    }
+
+    #[test]
+    fn invima_date_handles_multibyte_utf8_and_doses_parse_unspaced_multipliers() {
+        assert_eq!(normalize_invima_date("En revisión"), None);
+        assert_eq!(
+            normalize_invima_date("2026-12-31T10:00:00Z"),
+            Some("2026-12-31".to_string())
+        );
+
+        assert_eq!(
+            resolve_doses_per_pack(None, Some("Caja x10 tabletas")),
+            Some(10)
+        );
+        assert_eq!(resolve_doses_per_pack(None, Some("Blíster x10")), Some(10));
+        assert_eq!(
+            resolve_doses_per_pack(None, Some("Caja por 3 blíster x10 tabletas")),
+            Some(30)
+        );
+        assert_eq!(
+            resolve_doses_per_pack(None, Some("Caja x3 blister x 10 tabletas")),
+            Some(30)
+        );
+        assert_eq!(resolve_doses_per_pack(None, Some("Box10")), None);
+        assert_eq!(resolve_doses_per_pack(None, Some("Amox10")), None);
     }
 }

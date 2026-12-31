@@ -112,7 +112,7 @@ pub fn try_round_money_to_safe_cents(value: f64) -> Option<f64> {
 
 fn safe_money(value: f64) -> Option<f64> {
     let amount = try_round_money_to_safe_cents(value)?;
-    if amount <= MAX_PAYROLL_MONEY {
+    if (0.0..=MAX_PAYROLL_MONEY).contains(&amount) {
         Some(amount)
     } else {
         None
@@ -818,11 +818,57 @@ pub fn calculate_colombia_pre_payroll(
     if settlement.transport_assistance == "review_required" {
         blockers.push("transport_assistance_review_required".to_string());
     }
-    if contract.pay_basis == "monthly" && settlement.payroll_days.is_none() {
-        blockers.push("monthly_payable_days_required".to_string());
+    let is_valid_input_money = |v: f64| -> bool {
+        v.is_finite() && (0.0..=MAX_PAYROLL_MONEY).contains(&v) && round_money(v) == v
+    };
+    if !is_valid_input_money(contract.pay_amount) {
+        blockers.push("invalid_pay_amount".to_string());
     }
-    if contract.pay_basis == "hourly" && settlement.ordinary_worked_seconds.is_none() {
-        blockers.push("hourly_attendance_required".to_string());
+    if settlement
+        .contribution_base_amount
+        .is_some_and(|v| !is_valid_input_money(v))
+    {
+        blockers.push("invalid_contribution_base_amount".to_string());
+    }
+    if matches!(
+        settlement.withholding,
+        CalcWithholdingInput::Complete { amount, .. } if !is_valid_input_money(amount)
+    ) {
+        blockers.push("invalid_withholding_amount".to_string());
+    }
+    if input
+        .manual_concepts
+        .iter()
+        .any(|c| !is_valid_input_money(c.amount))
+    {
+        blockers.push("invalid_manual_concept_amount".to_string());
+    }
+    if settlement
+        .payroll_days
+        .is_some_and(|d| !(0..=30).contains(&d))
+    {
+        blockers.push("invalid_payroll_days".to_string());
+    }
+    if settlement
+        .ordinary_worked_seconds
+        .is_some_and(|s| !(0..=(31 * 86_400)).contains(&s))
+    {
+        blockers.push("invalid_ordinary_worked_seconds".to_string());
+    }
+    match contract.pay_basis.as_str() {
+        "monthly" => {
+            if settlement.payroll_days.is_none() {
+                blockers.push("monthly_payable_days_required".to_string());
+            }
+        }
+        "hourly" => {
+            if settlement.ordinary_worked_seconds.is_none() {
+                blockers.push("hourly_attendance_required".to_string());
+            }
+        }
+        _ => {
+            blockers.push("invalid_pay_basis".to_string());
+        }
     }
     if settlement.contribution_base_amount.is_none() {
         blockers.push("contribution_base_required".to_string());
@@ -1338,5 +1384,21 @@ mod tests {
         let confirmed = calculate_colombia_pre_payroll(&inp, Some(&policy));
         assert_eq!(confirmed.status, "complete");
         assert_eq!(confirmed.gross_amount, 2_270_000.0);
+    }
+
+    #[test]
+    fn fails_closed_on_unknown_pay_basis_and_negative_money() {
+        let mut unknown = sample_input();
+        unknown.contract.pay_basis = "weekly".to_string();
+        unknown.settlement.ordinary_worked_seconds = None;
+        let res = calculate_colombia_pre_payroll(&unknown, None);
+        assert_eq!(res.status, "blocked");
+        assert!(res.blockers.iter().any(|b| b == "invalid_pay_basis"));
+
+        let mut negative = sample_input();
+        negative.contract.pay_amount = -100_000.0;
+        negative.settlement.contribution_base_amount = Some(-100_000.0);
+        let res_neg = calculate_colombia_pre_payroll(&negative, None);
+        assert_eq!(res_neg.status, "blocked");
     }
 }

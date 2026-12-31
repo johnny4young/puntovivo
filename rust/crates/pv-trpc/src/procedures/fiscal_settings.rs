@@ -121,6 +121,8 @@ fn is_valid_email(value: &str) -> bool {
     };
     !local.is_empty()
         && !domain.is_empty()
+        && !domain.contains('@')
+        && !domain.contains("..")
         && !value.chars().any(char::is_whitespace)
         && domain.contains('.')
         && !domain.starts_with('.')

@@ -833,7 +833,15 @@ fn is_optional_site_filter_path(path: &str) -> bool {
 }
 
 fn is_business_wide_procedure(path: &str) -> bool {
-    path.starts_with("workforce.payroll.")
+    if matches!(
+        path,
+        "events.getContract" | "sync.getContract" | "sync.push" | "sync.status"
+    ) {
+        return false;
+    }
+    path.starts_with("events.")
+        || path.starts_with("sync.")
+        || path.starts_with("workforce.payroll.")
         || matches!(
             path,
             "companion.snapshot"

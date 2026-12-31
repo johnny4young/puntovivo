@@ -1159,3 +1159,27 @@ async fn pharmacy_paired_terminal_site_confinement_guards() {
         "DEVICE_PAIRED_SITE_MISMATCH"
     );
 }
+
+#[test]
+fn empty_cum_code_falls_back_to_sanitary_registration_for_inactive_check() {
+    let shop = Shop::new(
+        "INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, tracks_lots, tracks_serials, currency_code, is_active)
+         VALUES ('med-empty-cum', 't', 'Med Empty CUM', 'SKU-ECUM', 5000, 2000, 1, 0, 0, 'COP', 1);
+         INSERT INTO pharmacy_product_profiles (product_id, tenant_id, cum_code, sanitary_registration, created_at, updated_at)
+         VALUES ('med-empty-cum', 't', '', 'INVIMA 2020M-0001', '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO pharmacy_invima_catalog (id, tenant_id, cum_code, cum_normalized, product_name, active_ingredient, sanitary_registration, sanitary_registration_normalized, registration_status, imported_at, updated_at)
+         VALUES ('inv-1', 't', '19900001-01', '19900001-01', 'Test', 'Test', 'INVIMA 2020M-0001', 'INVIMA 2020M-0001', 'cancelado', '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');",
+    );
+    let conn = shop.open_db();
+    let inactive = pv_db::pharmacy::find_inactive_invima_registration_product_ids(
+        &conn,
+        "t",
+        &[pv_db::pharmacy::InvimaRegistrationLookup {
+            product_id: "med-empty-cum",
+            cum_code: Some(""),
+            sanitary_registration: Some("INVIMA 2020M-0001"),
+        }],
+    )
+    .unwrap();
+    assert!(inactive.contains("med-empty-cum"));
+}
