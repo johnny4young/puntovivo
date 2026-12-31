@@ -7,24 +7,16 @@
 mod common;
 mod support;
 
-use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 use axum::Router;
-use axum::body::Body;
-use axum::extract::ConnectInfo;
-use axum::http::{Request, Response, StatusCode, header};
+use axum::http::StatusCode;
 use common::seeded_shop;
-use http_body_util::BodyExt;
 use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
-use support::server_config;
+use support::{AuthSession, PASSWORD, call_query, login_with_device, server_config};
 use tempfile::TempDir;
-use tower::ServiceExt;
-
-const PASSWORD: &str = "CashierPass1!";
-const LOCAL: &str = "127.0.0.1:5000";
 
 struct Shop {
     _dir: TempDir,
@@ -105,111 +97,6 @@ impl Shop {
     }
 }
 
-struct AuthSession {
-    token: String,
-    cookie: String,
-    csrf: String,
-    device_id: String,
-}
-
-async fn body_json(resp: Response<Body>) -> Value {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn extract_cookies(resp: &Response<Body>) -> (String, String) {
-    let mut pairs = Vec::new();
-    let mut csrf = String::new();
-    for val in resp.headers().get_all(header::SET_COOKIE) {
-        if let Ok(s) = val.to_str()
-            && let Some(first) = s.split(';').next()
-        {
-            pairs.push(first.to_string());
-            if let Some(rest) = first.strip_prefix("puntovivo_csrf=") {
-                csrf = rest.to_string();
-            }
-        }
-    }
-    (pairs.join("; "), csrf)
-}
-
-async fn login_with_device(app: &Router, email: &str) -> AuthSession {
-    let login_req = Request::post("/api/trpc/auth.login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(
-            json!({ "email": email, "password": PASSWORD }).to_string(),
-        ))
-        .unwrap();
-    let login_resp = app.clone().oneshot(login_req).await.unwrap();
-    assert_eq!(login_resp.status(), StatusCode::OK);
-    let (cookie, csrf) = extract_cookies(&login_resp);
-    let login_json = body_json(login_resp).await;
-    let token = login_json["result"]["data"]["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let reg_req = Request::post("/api/trpc/auth.registerDevice")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(
-            json!({ "kind": "web", "name": "Payroll POS" }).to_string(),
-        ))
-        .unwrap();
-    let reg_resp = app.clone().oneshot(reg_req).await.unwrap();
-    assert_eq!(reg_resp.status(), StatusCode::OK);
-    let reg_json = body_json(reg_resp).await;
-    let device_id = reg_json["result"]["data"]["deviceId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    AuthSession {
-        token,
-        cookie,
-        csrf,
-        device_id,
-    }
-}
-
-fn percent_encode(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() * 2);
-    for &b in raw.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-async fn call_query(
-    app: &Router,
-    session: &AuthSession,
-    path: &str,
-    input: Option<&Value>,
-) -> (StatusCode, Value) {
-    let url = match input {
-        Some(v) => format!("/api/trpc/{path}?input={}", percent_encode(&v.to_string())),
-        None => format!("/api/trpc/{path}"),
-    };
-    let req = Request::get(&url)
-        .header(header::AUTHORIZATION, format!("Bearer {}", session.token))
-        .header(header::COOKIE, &session.cookie)
-        .header("x-device-id", &session.device_id)
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::empty())
-        .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    (status, body_json(resp).await)
-}
-
 async fn call_mutation(
     app: &Router,
     session: &AuthSession,
@@ -217,48 +104,7 @@ async fn call_mutation(
     input: &Value,
     op_seed: &str,
 ) -> (StatusCode, Value) {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for &b in op_seed.as_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    let op_uuid = format!(
-        "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
-        (h >> 32) as u32,
-        ((h >> 16) & 0xffff) as u16,
-        (h & 0x0fff) as u16,
-        ((h >> 4) & 0x0fff) as u16,
-        h & 0x0000_ffff_ffff_ffff,
-    );
-    let h2 = h.rotate_left(17) ^ 0x9e3779b97f4a7c15;
-    let idem_uuid = format!(
-        "{:08x}-{:04x}-4{:03x}-9{:03x}-{:012x}",
-        (h2 >> 32) as u32,
-        ((h2 >> 16) & 0xffff) as u16,
-        (h2 & 0x0fff) as u16,
-        ((h2 >> 4) & 0x0fff) as u16,
-        h2 & 0x0000_ffff_ffff_ffff,
-    );
-    let envelope = json!({
-        "operationId": op_uuid,
-        "idempotencyKey": idem_uuid,
-        "clientCreatedAt": "2026-09-01T12:00:00.000Z",
-    })
-    .to_string();
-
-    let req = Request::post(format!("/api/trpc/{path}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {}", session.token))
-        .header(header::COOKIE, &session.cookie)
-        .header("x-csrf-token", &session.csrf)
-        .header("x-device-id", &session.device_id)
-        .header("x-puntovivo-envelope", envelope)
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(input.to_string()))
-        .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    (status, body_json(resp).await)
+    support::call_mutation(app, session, path, input, Some(op_seed)).await
 }
 
 fn sample_profile(user_id: &str, site_id: &str, effective_from: &str) -> Value {

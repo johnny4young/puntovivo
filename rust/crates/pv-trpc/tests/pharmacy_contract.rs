@@ -13,19 +13,15 @@ use std::sync::OnceLock;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Request, Response, StatusCode, header};
+use axum::http::{Request, StatusCode, header};
 use chrono::Utc;
 use common::seeded_shop;
-use http_body_util::BodyExt;
 use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup, params};
 use serde_json::{Value, json};
-use support::server_config;
+use support::{AuthSession, LOCAL, PASSWORD, body_json, login_with_device, server_config};
 use tempfile::TempDir;
 use tower::ServiceExt;
-
-const PASSWORD: &str = "CashierPass1!";
-const LOCAL: &str = "127.0.0.1:5000";
 
 struct Shop {
     _dir: TempDir,
@@ -73,77 +69,6 @@ impl Shop {
 
     fn open_db(&self) -> Connection {
         Connection::open(&self.db_path).unwrap()
-    }
-}
-
-struct AuthSession {
-    token: String,
-    cookie: String,
-    csrf: String,
-    device_id: String,
-}
-
-async fn body_json(resp: Response<Body>) -> Value {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn extract_cookies(resp: &Response<Body>) -> (String, String) {
-    let mut pairs = Vec::new();
-    let mut csrf = String::new();
-    for val in resp.headers().get_all(header::SET_COOKIE) {
-        if let Ok(s) = val.to_str()
-            && let Some(first) = s.split(';').next()
-        {
-            pairs.push(first.to_string());
-            if let Some(rest) = first.strip_prefix("puntovivo_csrf=") {
-                csrf = rest.to_string();
-            }
-        }
-    }
-    (pairs.join("; "), csrf)
-}
-
-async fn login_with_device(app: &Router, email: &str) -> AuthSession {
-    let login_req = Request::post("/api/trpc/auth.login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(
-            json!({ "email": email, "password": PASSWORD }).to_string(),
-        ))
-        .unwrap();
-    let login_resp = app.clone().oneshot(login_req).await.unwrap();
-    assert_eq!(login_resp.status(), StatusCode::OK);
-    let (cookie, csrf) = extract_cookies(&login_resp);
-    let login_json = body_json(login_resp).await;
-    let token = login_json["result"]["data"]["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let reg_req = Request::post("/api/trpc/auth.registerDevice")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(
-            json!({ "kind": "web", "name": "Pharmacy POS" }).to_string(),
-        ))
-        .unwrap();
-    let reg_resp = app.clone().oneshot(reg_req).await.unwrap();
-    assert_eq!(reg_resp.status(), StatusCode::OK);
-    let reg_json = body_json(reg_resp).await;
-    let device_id = reg_json["result"]["data"]["deviceId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    AuthSession {
-        token,
-        cookie,
-        csrf,
-        device_id,
     }
 }
 

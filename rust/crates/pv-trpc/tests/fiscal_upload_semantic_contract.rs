@@ -19,12 +19,9 @@ use pv_trpc::procedures::fiscal_settings::probe_dian_server_clock;
 use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
-use support::server_config;
+use support::{LOCAL, PASSWORD, server_config};
 use tempfile::TempDir;
 use tower::ServiceExt;
-
-const PASSWORD: &str = "CashierPass1!";
-const LOCAL: &str = "127.0.0.1:5000";
 
 struct Shop {
     _dir: TempDir,
