@@ -1584,7 +1584,7 @@ pub async fn setup_status(state: &AppState, _ctx: &RequestContext) -> ProcedureO
         }
         let val = serde_json::to_value(status)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
-        Ok(Some(ProcedureOutput::ok(val).with_no_store()))
+        Ok(Some(ProcedureOutput::ok(val)))
     })
     .await;
 
@@ -1864,8 +1864,7 @@ pub async fn complete_setup(
         Ok(Ok(())) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
             "created": true,
             "recoveryCodes": recovery_codes,
-        }))
-        .with_no_store())),
+        })))),
         Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_setup_err(err))),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,

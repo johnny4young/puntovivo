@@ -603,7 +603,7 @@ fn percentage_change(current: f64, previous: f64) -> Option<f64> {
     Some(if rounded == 0.0 { 0.0 } else { rounded })
 }
 
-fn margin_pct(profit: f64, revenue: f64) -> f64 {
+pub(crate) fn margin_pct(profit: f64, revenue: f64) -> f64 {
     if revenue <= 0.0 {
         return 0.0;
     }

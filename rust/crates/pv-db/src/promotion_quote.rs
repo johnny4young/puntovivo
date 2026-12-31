@@ -15,11 +15,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::audit::js_number;
 use crate::companies::{get_pricing_settings, read_tenant_settings_json};
 use crate::inventory_lots::{is_lot_expired_at, list_lots_for_product};
 use crate::locale::{BusinessClockError, resolve_tenant_business_clock};
 use crate::money::round_money;
-use crate::sales_create::{round_quantity_12, validate_fraction_policy};
+use crate::sales_create::{round_quantity_12, split_line_tax, validate_fraction_policy};
 use crate::{DbError, now_iso_utc};
 
 pub const MAX_STACKED_PROMOTIONS: usize = 10;
@@ -232,14 +233,8 @@ fn normalize_rate(rate: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
-/// JS `JSON.stringify` emits integral floats without `.0` (e.g. `100`, not `100.0`).
-fn js_num(v: f64) -> Value {
-    let cleaned = if v == 0.0 { 0.0 } else { v };
-    if cleaned.is_finite() && cleaned.fract() == 0.0 && cleaned.abs() <= 9_007_199_254_740_991.0 {
-        Value::Number(serde_json::Number::from(cleaned as i64))
-    } else {
-        json!(cleaned)
-    }
+fn js_num(v: f64) -> String {
+    serde_json::Number::from_f64(v).map_or_else(|| "null".to_string(), |n| js_number(&n))
 }
 
 fn fingerprint_quote(
@@ -252,13 +247,13 @@ fn fingerprint_quote(
     // Manually format in the exact key order of TS `fingerprintQuote` so SHA-256 matches byte-for-byte.
     let mut out = String::with_capacity(512);
     out.push_str("{\"subtotal\":");
-    out.push_str(&js_num(subtotal).to_string());
+    out.push_str(&js_num(subtotal));
     out.push_str(",\"taxAmount\":");
-    out.push_str(&js_num(tax_amount).to_string());
+    out.push_str(&js_num(tax_amount));
     out.push_str(",\"total\":");
-    out.push_str(&js_num(total).to_string());
+    out.push_str(&js_num(total));
     out.push_str(",\"promotionDiscountAmount\":");
-    out.push_str(&js_num(promotion_discount_amount).to_string());
+    out.push_str(&js_num(promotion_discount_amount));
     out.push_str(",\"lines\":[");
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
@@ -269,15 +264,15 @@ fn fingerprint_quote(
         out.push_str(",\"productId\":");
         out.push_str(&json!(line.product_id).to_string());
         out.push_str(",\"manualDiscountRate\":");
-        out.push_str(&js_num(line.manual_discount_rate).to_string());
+        out.push_str(&js_num(line.manual_discount_rate));
         out.push_str(",\"effectiveDiscountRate\":");
-        out.push_str(&js_num(line.effective_discount_rate).to_string());
+        out.push_str(&js_num(line.effective_discount_rate));
         out.push_str(",\"lineBase\":");
-        out.push_str(&js_num(line.line_base).to_string());
+        out.push_str(&js_num(line.line_base));
         out.push_str(",\"lineTax\":");
-        out.push_str(&js_num(line.line_tax).to_string());
+        out.push_str(&js_num(line.line_tax));
         out.push_str(",\"lineTotal\":");
-        out.push_str(&js_num(line.line_total).to_string());
+        out.push_str(&js_num(line.line_total));
         out.push_str(",\"promotions\":[");
         for (p_idx, p) in line.promotions.iter().enumerate() {
             if p_idx > 0 {
@@ -288,7 +283,7 @@ fn fingerprint_quote(
             out.push_str(",\"version\":");
             out.push_str(&p.promotion_version.to_string());
             out.push_str(",\"amount\":");
-            out.push_str(&js_num(p.discount_amount).to_string());
+            out.push_str(&js_num(p.discount_amount));
             out.push('}');
         }
         out.push_str("]}");
@@ -312,32 +307,6 @@ fn legacy_component(vat_rate_id: Option<String>, tax_kind: &str, tax_rate: f64) 
     }
 }
 
-fn split_line_tax(
-    unit_price: f64,
-    quantity: f64,
-    discount_percent: f64,
-    total_tax_rate: f64,
-    price_includes_tax: bool,
-) -> (f64, f64, f64) {
-    let gross = round_money(unit_price * quantity);
-    let discount_amount = round_money(gross * (discount_percent / 100.0));
-    let net_after_discount = round_money(gross - discount_amount);
-    if price_includes_tax {
-        let line_base = if total_tax_rate > 0.0 {
-            round_money(net_after_discount / (1.0 + total_tax_rate / 100.0))
-        } else {
-            net_after_discount
-        };
-        let line_tax = round_money(net_after_discount - line_base);
-        (line_base, line_tax, net_after_discount)
-    } else {
-        let line_base = net_after_discount;
-        let line_tax = round_money(line_base * (total_tax_rate / 100.0));
-        let line_total = round_money(line_base + line_tax);
-        (line_base, line_tax, line_total)
-    }
-}
-
 fn calc_tax_snapshots(
     components: &[TaxCompDef],
     unit_price: f64,
@@ -346,7 +315,7 @@ fn calc_tax_snapshots(
     price_includes_tax: bool,
 ) -> FrozenTotals {
     let total_rate: f64 = components.iter().map(|c| c.tax_rate).sum();
-    let (line_base, line_tax, line_total) = split_line_tax(
+    let (line_base, line_tax, line_total, _) = split_line_tax(
         unit_price,
         quantity,
         discount_percent,
@@ -1475,4 +1444,41 @@ pub fn quote_draft_sale_promotions(
         Some(&clock.business_date),
         &clock.timezone,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_formats_tiny_rates_like_json_stringify() {
+        let line = PromotionPricedLineDto {
+            line_key: "fresh:0".into(),
+            product_id: "p1".into(),
+            manual_discount_rate: 0.0,
+            effective_discount_rate: 0.000005,
+            line_base: 19_999_999.0,
+            line_tax: 0.0,
+            line_total: 19_999_999.0,
+            tax_components: Vec::new(),
+            promotion_discount_amount: 1.0,
+            promotions: vec![AppliedPromotionSnapshotDto {
+                promotion_id: "promo-1".into(),
+                promotion_version: 1,
+                name: "Promo".into(),
+                discount_pct: 0.0,
+                discount_amount: 1.0,
+                priority: 0,
+                combinable: false,
+                position: 0,
+                source: "manual".into(),
+                source_lot_id: None,
+            }],
+        };
+        // SHA-256 of the JSON.stringify payload Fastify's fingerprintQuote hashes.
+        assert_eq!(
+            fingerprint_quote(&[line], 19_999_999.0, 0.0, 19_999_999.0, 1.0),
+            "2a773e3a924bc64a07c3c7fd096ac08c2278c0001c31d0d052a9fb26593eaa2b"
+        );
+    }
 }

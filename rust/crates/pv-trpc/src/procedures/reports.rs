@@ -50,7 +50,7 @@ fn assert_not_paired_for_tenant_wide(
     Ok(())
 }
 
-fn validate_calendar_day(date: &str) -> Result<(), TrpcError> {
+pub(crate) fn validate_calendar_day(date: &str) -> Result<(), TrpcError> {
     let ok = date.len() == 10
         && date.as_bytes()[4] == b'-'
         && date.as_bytes()[7] == b'-'

@@ -797,14 +797,6 @@ pub async fn handle_trpc(
         match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
             ProcedureOutcome::Handled(Ok(out)) => {
                 response_cookies.extend(out.set_cookies);
-                if let Some(cc) = out.cache_control {
-                    let keep_no_store = response_cache_control
-                        .as_ref()
-                        .is_some_and(|cur| cur == "no-store");
-                    if !keep_no_store {
-                        response_cache_control = Some(cc);
-                    }
-                }
                 results[idx] = Some((wrap_success(out.data), StatusCode::OK));
             }
             ProcedureOutcome::Handled(Err(err)) => {

@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter, types::V
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::cash_session_reports::margin_pct;
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
 use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
@@ -198,14 +199,6 @@ pub struct ProfitMarginReport {
     pub by_payment_method: Vec<ProfitMarginPaymentMethodRow>,
     pub by_payment_channel: Vec<ProfitMarginPaymentChannelRow>,
     pub inventory_shrinkage: ProfitMarginInventoryShrinkage,
-}
-
-fn margin_pct(profit: f64, revenue: f64) -> f64 {
-    if revenue <= 0.0 {
-        0.0
-    } else {
-        round_money((profit / revenue) * 100.0)
-    }
 }
 
 fn method_rank(method: &str) -> usize {

@@ -2,7 +2,6 @@
 //! - `reports.dayClose.preview`
 //! - `reports.dayClose.signOff`
 
-use chrono::NaiveDate;
 use pv_db::auth::{check_staff_pin, register_staff_pin_failure, register_staff_pin_success};
 use pv_db::reports::has_other_active_site;
 use pv_db::reports_day_close::{
@@ -20,6 +19,7 @@ use crate::envelope::{
     finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::reports::validate_calendar_day;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 use crate::security::{
     argon2_slot, dummy_staff_pin_hash_blocking, is_valid_staff_pin, staff_pin_credential,
@@ -39,20 +39,6 @@ fn require_manager_or_admin(
         ));
     }
     Ok((user.clone(), tenant_id.to_string()))
-}
-
-fn validate_calendar_day(date: &str) -> Result<(), TrpcError> {
-    let ok = date.len() == 10
-        && date.as_bytes()[4] == b'-'
-        && date.as_bytes()[7] == b'-'
-        && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok();
-    if !ok {
-        return Err(
-            TrpcError::new(TrpcCode::BadRequest, "Expected a valid calendar day")
-                .with_zod_field_error("date", "Expected a valid calendar day"),
-        );
-    }
-    Ok(())
 }
 
 /// Validates SVG drawn signature path: `^M\d+(?:\.\d+)? \d+(?:\.\d+)?(?:[ML]\d+(?:\.\d+)? \d+(?:\.\d+)?)*$`
