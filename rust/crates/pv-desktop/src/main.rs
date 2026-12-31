@@ -5,13 +5,17 @@
 //! OS process and renders `apps/web/dist` inside the platform WebView
 //! (WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux) via `tao` + `wry`.
 
+mod setup_bridge;
+
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use pv_trpc::first_run::claim_installation;
 use pv_trpc::{AppState, ServerConfig, build_router};
+use serde_json::Value;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -19,9 +23,11 @@ use tao::window::WindowBuilder;
 use tracing_subscriber::EnvFilter;
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
-#[derive(Debug)]
+use crate::setup_bridge::{SetupBridge, reply_script, trusts_page};
+
 enum UserEvent {
     PageLoaded(String),
+    SetupClaimed { id: u64, result: Value },
     SmokeExit,
 }
 
@@ -82,6 +88,12 @@ fn resolve_web_dist_dir() -> Option<PathBuf> {
         }
     }
     None
+}
+
+struct EmbeddedServer {
+    addr: SocketAddr,
+    state: AppState,
+    runtime: tokio::runtime::Handle,
 }
 
 /// A failure that ends the process. `Display` is the log line; `user_message` is the dialog.
@@ -218,7 +230,7 @@ fn main() {
     }
 
     // Boot embedded pv-trpc HTTP server on a background Tokio runtime inside this same process.
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<SocketAddr, StartupError>>();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<EmbeddedServer, StartupError>>();
     let server_cfg = cfg.clone();
     std::thread::Builder::new()
         .name("pv-embedded-server".to_string())
@@ -272,8 +284,12 @@ fn main() {
                         return;
                     }
                 };
-                let app = build_router(state);
-                let _ = ready_tx.send(Ok(local_addr));
+                let app = build_router(state.clone());
+                let _ = ready_tx.send(Ok(EmbeddedServer {
+                    addr: local_addr,
+                    state,
+                    runtime: tokio::runtime::Handle::current(),
+                }));
 
                 if let Err(e) = axum::serve(
                     listener,
@@ -287,8 +303,12 @@ fn main() {
         })
         .expect("spawn embedded server thread");
 
-    let addr = match ready_rx.recv() {
-        Ok(Ok(addr)) => addr,
+    let EmbeddedServer {
+        addr,
+        state,
+        runtime,
+    } = match ready_rx.recv() {
+        Ok(Ok(server)) => server,
         Ok(Err(err)) => exit_with(&err),
         Err(_) => exit_with(&StartupError::Backend(
             "embedded backend thread terminated unexpectedly".to_string(),
@@ -337,7 +357,7 @@ fn main() {
         .expect("build native window");
 
     let nav_origin = allowed_origin.clone();
-    let _webview = WebViewBuilder::new()
+    let mut webview_builder = WebViewBuilder::new()
         .with_url(&app_url)
         .with_devtools(cfg!(debug_assertions))
         .with_navigation_handler(move |url| {
@@ -355,7 +375,33 @@ fn main() {
             if matches!(event, PageLoadEvent::Finished) {
                 let _ = proxy_for_load.send_event(UserEvent::PageLoaded(url));
             }
-        })
+        });
+
+    let own_origins = [default_origin, format!("http://{addr}")];
+    if state.awaits_first_run()
+        && trusts_page(&allowed_origin, &own_origins, cfg!(debug_assertions))
+    {
+        let bridge = SetupBridge::new(allowed_origin);
+        let proxy_for_setup = event_loop.create_proxy();
+        webview_builder = webview_builder
+            .with_initialization_script(bridge.script())
+            .with_ipc_handler(move |message| {
+                let sender = message.uri().to_string();
+                let Some(claim) = bridge.accept(&sender, message.body()) else {
+                    tracing::warn!("pv-desktop refused a setup message from an untrusted page");
+                    return;
+                };
+                let (state, proxy) = (state.clone(), proxy_for_setup.clone());
+                runtime.spawn(async move {
+                    let result = claim_installation(&state, claim.input).await;
+                    let _ = proxy.send_event(UserEvent::SetupClaimed {
+                        id: claim.id,
+                        result,
+                    });
+                });
+            });
+    }
+    let webview = webview_builder
         .build(&window)
         .expect("build native platform webview");
 
@@ -380,6 +426,11 @@ fn main() {
             }
             Event::UserEvent(UserEvent::PageLoaded(loaded_url)) => {
                 tracing::info!(url = %loaded_url, "pv-desktop webview page finished loading");
+            }
+            Event::UserEvent(UserEvent::SetupClaimed { id, result }) => {
+                if webview.evaluate_script(&reply_script(id, &result)).is_err() {
+                    tracing::error!("pv-desktop could not deliver the setup result to the page");
+                }
             }
             Event::UserEvent(UserEvent::SmokeExit) => {
                 tracing::info!("pv-desktop smoke timer elapsed; exiting cleanly");

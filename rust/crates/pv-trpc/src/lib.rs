@@ -4,6 +4,7 @@ pub mod context;
 pub mod edge;
 pub mod envelope;
 pub mod error;
+pub mod first_run;
 pub mod procedures;
 pub mod proxy;
 pub mod security;
@@ -407,6 +408,18 @@ impl AppState {
             .with_conn(|conn| self.installation_setup.get_token(conn))
             .ok()
             .flatten()
+    }
+
+    /// The code, unless the first business belongs to another process: a hub client's hub.
+    fn first_run_token(&self) -> Option<String> {
+        (self.config.authority_mode != "hub_client")
+            .then(|| self.setup_token())
+            .flatten()
+    }
+
+    /// Whether this process can create the first business.
+    pub fn awaits_first_run(&self) -> bool {
+        self.first_run_token().is_some()
     }
 }
 

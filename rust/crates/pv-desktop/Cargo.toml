@@ -11,8 +11,11 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+hex.workspace = true
 pv-trpc = { path = "../pv-trpc" }
+rand.workspace = true
 rfd.workspace = true
+serde_json.workspace = true
 tao.workspace = true
 tokio.workspace = true
 tracing.workspace = true

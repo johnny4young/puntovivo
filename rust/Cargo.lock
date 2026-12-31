@@ -2294,8 +2294,11 @@ name = "pv-desktop"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "hex",
  "pv-trpc",
+ "rand 0.8.8",
  "rfd",
+ "serde_json",
  "tao",
  "tokio",
  "tracing",
