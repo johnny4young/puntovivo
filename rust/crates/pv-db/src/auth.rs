@@ -1066,6 +1066,9 @@ pub fn resolve_record_site_for_paired_guard(
         "inventory_movements" => {
             "SELECT site_id FROM inventory_movements WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "inventory_count_sessions" => {
+            "SELECT site_id FROM inventory_count_sessions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         "price_suggestions" => {
             "SELECT site_id FROM price_suggestions WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }

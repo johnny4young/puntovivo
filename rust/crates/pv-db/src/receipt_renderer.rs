@@ -1,0 +1,1752 @@
+//! Receipt HTML + ESC/POS renderer (`receiptTemplates.renderPreview` and future peripherals).
+//!
+//! Mirrors `packages/server/src/services/receipt-renderer/` and
+//! `packages/server/src/services/template-expression/`:
+//! - Safe recursive-descent template expression evaluator (whitelisted functions, no host globals).
+//! - Defense-in-depth HTML escaping and scanner URL scheme blocklist.
+//! - Thermal-grade 1-bit HTML document + Code 128 SVG + ESC/POS byte stream.
+
+use chrono::{DateTime, Datelike, Timelike, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::locale::ResolvedLocale;
+
+const PRINT_MONO_FACE: &str =
+    "'IBM Plex Mono','JetBrains Mono','Menlo','Consolas',ui-monospace,monospace";
+const PRINT_BRAND_FACE: &str =
+    "'Inter Tight','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif";
+const PRINT_MIN_SIZE: &str = "10pt";
+const PRINT_BODY_SIZE: &str = "11pt";
+const PRINT_TOTAL_SIZE: &str = "14pt";
+const PRINT_INK: &str = "#000";
+const PRINT_PAPER: &str = "#fff";
+
+const APP_NAME: &str = "Puntovivo";
+const APP_URL: &str = "puntovivo.co";
+const APP_SUPPORT: &str = "soporte@puntovivo.co";
+const WORDMARK_TAGLINE: &str = "CONSOLA RETAIL";
+
+const ESC: u8 = 0x1b;
+const GS: u8 = 0x1d;
+const LF: u8 = 0x0a;
+const MAX_DECIMALS: usize = 6;
+const MAX_RECURSION_DEPTH: usize = 8;
+
+const QR_MODULE_COORDS: &[(u32, u32)] = &[
+    (30, 4),
+    (42, 4),
+    (48, 10),
+    (30, 16),
+    (36, 22),
+    (48, 22),
+    (30, 34),
+    (42, 34),
+    (54, 34),
+    (24, 46),
+    (36, 46),
+    (48, 46),
+    (60, 46),
+    (30, 58),
+    (42, 58),
+    (54, 58),
+    (66, 58),
+    (30, 70),
+    (48, 70),
+];
+
+const CODE128_PATTERNS: &[&[u8]] = &[
+    &[2, 1, 2, 2, 2, 2],
+    &[2, 2, 2, 1, 2, 2],
+    &[2, 2, 2, 2, 2, 1],
+    &[1, 2, 1, 2, 2, 3],
+    &[1, 2, 1, 3, 2, 2],
+    &[1, 3, 1, 2, 2, 2],
+    &[1, 2, 2, 2, 1, 3],
+    &[1, 2, 2, 3, 1, 2],
+    &[1, 3, 2, 2, 1, 2],
+    &[2, 2, 1, 2, 1, 3],
+    &[2, 2, 1, 3, 1, 2],
+    &[2, 3, 1, 2, 1, 2],
+    &[1, 1, 2, 2, 3, 2],
+    &[1, 2, 2, 1, 3, 2],
+    &[1, 2, 2, 2, 3, 1],
+    &[1, 1, 3, 2, 2, 2],
+    &[1, 2, 3, 1, 2, 2],
+    &[1, 2, 3, 2, 2, 1],
+    &[2, 2, 3, 2, 1, 1],
+    &[2, 2, 1, 1, 3, 2],
+    &[2, 2, 1, 2, 3, 1],
+    &[2, 1, 3, 2, 1, 2],
+    &[2, 2, 3, 1, 1, 2],
+    &[3, 1, 2, 1, 3, 1],
+    &[3, 1, 1, 2, 2, 2],
+    &[3, 2, 1, 1, 2, 2],
+    &[3, 2, 1, 2, 2, 1],
+    &[3, 1, 2, 2, 1, 2],
+    &[3, 2, 2, 1, 1, 2],
+    &[3, 2, 2, 2, 1, 1],
+    &[2, 1, 2, 1, 2, 3],
+    &[2, 1, 2, 3, 2, 1],
+    &[2, 3, 2, 1, 2, 1],
+    &[1, 1, 1, 3, 2, 3],
+    &[1, 3, 1, 1, 2, 3],
+    &[1, 3, 1, 3, 2, 1],
+    &[1, 1, 2, 3, 1, 3],
+    &[1, 3, 2, 1, 1, 3],
+    &[1, 3, 2, 3, 1, 1],
+    &[2, 1, 1, 3, 1, 3],
+    &[2, 3, 1, 1, 1, 3],
+    &[2, 3, 1, 3, 1, 1],
+    &[1, 1, 2, 1, 3, 3],
+    &[1, 1, 2, 3, 3, 1],
+    &[1, 3, 2, 1, 3, 1],
+    &[1, 1, 3, 1, 2, 3],
+    &[1, 1, 3, 3, 2, 1],
+    &[1, 3, 3, 1, 2, 1],
+    &[3, 1, 3, 1, 2, 1],
+    &[2, 1, 1, 3, 3, 1],
+    &[2, 3, 1, 1, 3, 1],
+    &[2, 1, 3, 1, 1, 3],
+    &[2, 1, 3, 3, 1, 1],
+    &[2, 1, 3, 1, 3, 1],
+    &[3, 1, 1, 1, 2, 3],
+    &[3, 1, 1, 3, 2, 1],
+    &[3, 3, 1, 1, 2, 1],
+    &[3, 1, 2, 1, 1, 3],
+    &[3, 1, 2, 3, 1, 1],
+    &[3, 3, 2, 1, 1, 1],
+    &[3, 1, 4, 1, 1, 1],
+    &[2, 2, 1, 4, 1, 1],
+    &[4, 3, 1, 1, 1, 1],
+    &[1, 1, 1, 2, 2, 4],
+    &[1, 1, 1, 4, 2, 2],
+    &[1, 2, 1, 1, 2, 4],
+    &[1, 2, 1, 4, 2, 1],
+    &[1, 4, 1, 1, 2, 2],
+    &[1, 4, 1, 2, 2, 1],
+    &[1, 1, 2, 2, 1, 4],
+    &[1, 1, 2, 4, 1, 2],
+    &[1, 2, 2, 1, 1, 4],
+    &[1, 2, 2, 4, 1, 1],
+    &[1, 4, 2, 1, 1, 2],
+    &[1, 4, 2, 2, 1, 1],
+    &[2, 4, 1, 2, 1, 1],
+    &[2, 2, 1, 1, 1, 4],
+    &[4, 1, 3, 1, 1, 1],
+    &[2, 4, 1, 1, 1, 2],
+    &[1, 3, 4, 1, 1, 1],
+    &[1, 1, 1, 2, 4, 2],
+    &[1, 2, 1, 1, 4, 2],
+    &[1, 2, 1, 2, 4, 1],
+    &[1, 1, 4, 2, 1, 2],
+    &[1, 2, 4, 1, 1, 2],
+    &[1, 2, 4, 2, 1, 1],
+    &[4, 1, 1, 2, 1, 2],
+    &[4, 2, 1, 1, 1, 2],
+    &[4, 2, 1, 2, 1, 1],
+    &[2, 1, 2, 1, 4, 1],
+    &[2, 1, 4, 1, 2, 1],
+    &[4, 1, 2, 1, 2, 1],
+    &[1, 1, 1, 1, 4, 3],
+    &[1, 1, 1, 3, 4, 1],
+    &[1, 3, 1, 1, 4, 1],
+    &[1, 1, 4, 1, 1, 3],
+    &[1, 1, 4, 3, 1, 1],
+    &[4, 1, 1, 1, 1, 3],
+    &[4, 1, 1, 3, 1, 1],
+    &[1, 1, 3, 1, 4, 1],
+    &[1, 1, 4, 1, 3, 1],
+    &[3, 1, 1, 1, 4, 1],
+    &[4, 1, 1, 1, 3, 1],
+    &[2, 1, 1, 4, 1, 2],
+    &[2, 1, 1, 2, 1, 4],
+    &[2, 1, 1, 2, 3, 2],
+    &[2, 3, 3, 1, 1, 1, 2],
+];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptItemColumnLabels {
+    pub name: String,
+    pub qty: String,
+    pub unit_price: String,
+    pub tax_percent: String,
+    pub discount: String,
+    pub total: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptTotalsLineLabels {
+    pub subtotal: String,
+    pub discount: String,
+    pub tax_total: String,
+    pub tax_iva: String,
+    pub tax_inc: String,
+    pub tip: String,
+    pub service_charge: String,
+    #[serde(default)]
+    pub rounding: Option<String>,
+    pub grand_total: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptTenderMethodLabels {
+    pub cash: String,
+    pub card: String,
+    pub transfer: String,
+    pub credit: String,
+    pub loyalty: String,
+    pub store_credit: String,
+    pub other: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptTendersTableLabels {
+    pub method: String,
+    pub reference: String,
+    pub amount: String,
+    pub change: String,
+    #[serde(default)]
+    pub received: Option<String>,
+    pub points: String,
+    pub methods: ReceiptTenderMethodLabels,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptRenderLabels {
+    pub document_title: String,
+    pub item_columns: ReceiptItemColumnLabels,
+    pub totals_lines: ReceiptTotalsLineLabels,
+    pub tenders_table: ReceiptTendersTableLabels,
+}
+
+impl Default for ReceiptRenderLabels {
+    fn default() -> Self {
+        Self {
+            document_title: "Receipt".to_string(),
+            item_columns: ReceiptItemColumnLabels {
+                name: "Item".to_string(),
+                qty: "Qty".to_string(),
+                unit_price: "Price".to_string(),
+                tax_percent: "Tax %".to_string(),
+                discount: "Disc.".to_string(),
+                total: "Total".to_string(),
+            },
+            totals_lines: ReceiptTotalsLineLabels {
+                subtotal: "Subtotal".to_string(),
+                discount: "Discount".to_string(),
+                tax_total: "Tax".to_string(),
+                tax_iva: "IVA".to_string(),
+                tax_inc: "INC".to_string(),
+                tip: "Tip".to_string(),
+                service_charge: "Service".to_string(),
+                rounding: Some("Rounding".to_string()),
+                grand_total: "Total".to_string(),
+            },
+            tenders_table: ReceiptTendersTableLabels {
+                method: "Method".to_string(),
+                reference: "Reference".to_string(),
+                amount: "Amount".to_string(),
+                change: "Change".to_string(),
+                received: Some("Cash received".to_string()),
+                points: "pts".to_string(),
+                methods: ReceiptTenderMethodLabels {
+                    cash: "Cash".to_string(),
+                    card: "Card".to_string(),
+                    transfer: "Transfer".to_string(),
+                    credit: "Credit".to_string(),
+                    loyalty: "Loyalty points".to_string(),
+                    store_credit: "Store credit".to_string(),
+                    other: "Other".to_string(),
+                },
+            },
+        }
+    }
+}
+
+pub struct ReceiptRenderResult {
+    pub html: String,
+    pub escpos: Vec<u8>,
+}
+
+fn escape_html(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn align_class(align: Option<&str>) -> &'static str {
+    match align {
+        Some("center") => "align-center",
+        Some("right") => "align-right",
+        _ => "align-left",
+    }
+}
+
+fn format_number(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
+    format!("{v:.2}")
+}
+
+fn format_receipt_amount(
+    value: f64,
+    locale: Option<&ResolvedLocale>,
+    decimals_override: Option<usize>,
+) -> String {
+    if !value.is_finite() {
+        return "0".to_string();
+    }
+    let Some(loc) = locale else {
+        let dec = decimals_override.unwrap_or(2);
+        return format!("{value:.prec$}", prec = dec);
+    };
+    let dec = decimals_override.unwrap_or(loc.display_decimals.clamp(0, 6) as usize);
+    let neg = value < 0.0;
+    let abs = value.abs();
+    let fixed = format!("{abs:.prec$}", prec = dec);
+    let (int_part, frac_part) = match fixed.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (fixed.as_str(), None),
+    };
+    let (thousands_sep, decimal_sep, symbol, space) = match loc.currency.as_str() {
+        "COP" | "CLP" | "ARS" | "UYU" | "PYG" => ('.', ',', "$", " "),
+        "EUR" => ('.', ',', "€", " "),
+        "BRL" => ('.', ',', "R$", " "),
+        "PEN" => (',', '.', "S/", " "),
+        "CRC" => ('.', ',', "₡", ""),
+        "GTQ" => (',', '.', "Q", ""),
+        "MXN" | "USD" | "CAD" => (',', '.', "$", ""),
+        _ => (',', '.', loc.currency.as_str(), " "),
+    };
+    let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (idx, ch) in int_part.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            grouped.push(thousands_sep);
+        }
+        grouped.push(ch);
+    }
+    let int_fmt: String = grouped.chars().rev().collect();
+    let num = match frac_part {
+        Some(f) => format!("{int_fmt}{decimal_sep}{f}"),
+        None => int_fmt,
+    };
+    if neg {
+        format!("-{symbol}{space}{num}")
+    } else {
+        format!("{symbol}{space}{num}")
+    }
+}
+
+fn format_date_pattern(raw: &str, pattern: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(parsed) = DateTime::parse_from_rfc3339(trimmed) else {
+        return String::new();
+    };
+    let utc = parsed.with_timezone(&Utc);
+    let yyyy = format!("{:04}", utc.year());
+    let mm = format!("{:02}", utc.month());
+    let dd = format!("{:02}", utc.day());
+    let hh = format!("{:02}", utc.hour());
+    let min = format!("{:02}", utc.minute());
+    let ss = format!("{:02}", utc.second());
+    let mut out = String::with_capacity(pattern.len() + 8);
+    let bytes = pattern.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if pattern[i..].starts_with("yyyy") {
+            out.push_str(&yyyy);
+            i += 4;
+        } else if pattern[i..].starts_with("MM") {
+            out.push_str(&mm);
+            i += 2;
+        } else if pattern[i..].starts_with("dd") {
+            out.push_str(&dd);
+            i += 2;
+        } else if pattern[i..].starts_with("HH") {
+            out.push_str(&hh);
+            i += 2;
+        } else if pattern[i..].starts_with("mm") {
+            out.push_str(&min);
+            i += 2;
+        } else if pattern[i..].starts_with("ss") {
+            out.push_str(&ss);
+            i += 2;
+        } else {
+            let ch = pattern[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn lookup_path<'a>(data: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut cur = data;
+    for seg in path.split('.') {
+        if seg.is_empty() || matches!(seg, "__proto__" | "constructor" | "prototype") {
+            return None;
+        }
+        cur = cur.as_object()?.get(seg)?;
+    }
+    Some(cur)
+}
+
+fn value_to_scalar(val: &Value) -> String {
+    match val {
+        Value::Null => String::new(),
+        Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.clone(),
+        _ => String::new(),
+    }
+}
+
+fn value_to_f64(val: &Value) -> f64 {
+    match val {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()).unwrap_or(0.0),
+        Value::String(s) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .unwrap_or(0.0),
+        Value::Bool(true) => 1.0,
+        _ => 0.0,
+    }
+}
+
+fn eval_expr(
+    src: &str,
+    data: &Value,
+    locale: Option<&ResolvedLocale>,
+    depth: usize,
+) -> Option<Value> {
+    if depth > MAX_RECURSION_DEPTH {
+        return None;
+    }
+    let s = src.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        return Some(Value::String(s[1..s.len() - 1].to_string()));
+    }
+    if let Ok(n) = s.parse::<f64>()
+        && n.is_finite()
+    {
+        return Some(json!(n));
+    }
+    if let Some(open) = s.find('(')
+        && s.ends_with(')')
+    {
+        let fname = s[..open].trim();
+        let inner = &s[open + 1..s.len() - 1];
+        let raw_args = split_top_level_args(inner);
+        let mut args = Vec::with_capacity(raw_args.len());
+        for a in raw_args {
+            args.push(eval_expr(&a, data, locale, depth + 1).unwrap_or(Value::Null));
+        }
+        return Some(eval_func(fname, &args, locale));
+    }
+    if s.contains('.') {
+        return Some(lookup_path(data, s).cloned().unwrap_or(Value::Null));
+    }
+    None
+}
+
+fn split_top_level_args(src: &str) -> Vec<String> {
+    if src.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for ch in src.chars() {
+        if let Some(q) = quote {
+            cur.push(ch);
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                cur.push(ch);
+            }
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                args.push(cur.trim().to_string());
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    args.push(cur.trim().to_string());
+    args
+}
+
+fn eval_func(name: &str, args: &[Value], locale: Option<&ResolvedLocale>) -> Value {
+    match name {
+        "currency" if (1..=2).contains(&args.len()) => {
+            let v = value_to_f64(&args[0]);
+            let dec = args
+                .get(1)
+                .map(|a| value_to_f64(a).clamp(0.0, MAX_DECIMALS as f64).floor() as usize);
+            Value::String(format_receipt_amount(v, locale, dec))
+        }
+        "date" if (1..=2).contains(&args.len()) => {
+            let raw = value_to_scalar(&args[0]);
+            let pat = args
+                .get(1)
+                .map(value_to_scalar)
+                .filter(|p| !p.is_empty())
+                .or_else(|| locale.map(|l| l.date_format_short.clone()))
+                .unwrap_or_else(|| "yyyy-MM-dd".to_string());
+            Value::String(format_date_pattern(&raw, &pat))
+        }
+        "upper" if args.len() == 1 => Value::String(value_to_scalar(&args[0]).to_uppercase()),
+        "lower" if args.len() == 1 => Value::String(value_to_scalar(&args[0]).to_lowercase()),
+        "round" if (1..=2).contains(&args.len()) => {
+            let v = value_to_f64(&args[0]);
+            let dec = args
+                .get(1)
+                .map(|a| value_to_f64(a).clamp(0.0, MAX_DECIMALS as f64).floor() as i32)
+                .unwrap_or(0);
+            let factor = 10_f64.powi(dec);
+            json!((v * factor).round() / factor)
+        }
+        "limit" if args.len() == 2 => {
+            let chars: Vec<char> = value_to_scalar(&args[0]).chars().collect();
+            let max = value_to_f64(&args[1]).max(0.0).floor() as usize;
+            if chars.len() <= max {
+                Value::String(chars.into_iter().collect())
+            } else if max <= 3 {
+                Value::String(chars[..max].iter().collect())
+            } else {
+                let mut s: String = chars[..max - 3].iter().collect();
+                s.push_str("...");
+                Value::String(s)
+            }
+        }
+        "concat" if !args.is_empty() => Value::String(
+            args.iter()
+                .map(value_to_scalar)
+                .collect::<Vec<_>>()
+                .join(""),
+        ),
+        "default" if args.len() == 2 => {
+            let empty = match &args[0] {
+                Value::Null => true,
+                Value::String(s) => s.trim().is_empty(),
+                _ => false,
+            };
+            if empty {
+                args[1].clone()
+            } else {
+                args[0].clone()
+            }
+        }
+        "abs" if args.len() == 1 => json!(value_to_f64(&args[0]).abs()),
+        "max" if !args.is_empty() => json!(
+            args.iter()
+                .map(value_to_f64)
+                .fold(f64::NEG_INFINITY, f64::max)
+        ),
+        "min" if !args.is_empty() => {
+            json!(args.iter().map(value_to_f64).fold(f64::INFINITY, f64::min))
+        }
+        "sum" if !args.is_empty() => json!(args.iter().map(value_to_f64).sum::<f64>()),
+        _ => Value::String(String::new()),
+    }
+}
+
+fn evaluate_template(template: &str, data: &Value, locale: Option<&ResolvedLocale>) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 2..];
+        let Some(end) = after_start.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let expr = &after_start[..end];
+        if let Some(val) = eval_expr(expr, data, locale, 0) {
+            out.push_str(&value_to_scalar(&val));
+        }
+        rest = &after_start[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn resolve_and_escape(template: &str, data: &Value, locale: Option<&ResolvedLocale>) -> String {
+    escape_html(&evaluate_template(template, data, locale))
+}
+
+fn safe_scanner_value(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("file:")
+    {
+        return String::new();
+    }
+    raw.to_string()
+}
+
+fn safe_resolved_scanner(template: &str, data: &Value, locale: Option<&ResolvedLocale>) -> String {
+    safe_scanner_value(&evaluate_template(template, data, locale))
+}
+
+fn encode_code128_values(source: &str) -> Option<Vec<usize>> {
+    if source.trim().is_empty() {
+        return None;
+    }
+    let mut values = Vec::with_capacity(source.len());
+    for ch in source.chars() {
+        let cp = ch as u32;
+        if !(32..=126).contains(&cp) {
+            return None;
+        }
+        values.push((cp - 32) as usize);
+    }
+    let mut weighted: usize = 104;
+    for (idx, &v) in values.iter().enumerate() {
+        weighted += v * (idx + 1);
+    }
+    let checksum = weighted % 103;
+    let mut out = Vec::with_capacity(values.len() + 3);
+    out.push(104);
+    out.extend(values);
+    out.push(checksum);
+    out.push(106);
+    Some(out)
+}
+
+fn encode_code128_svg(source: &str) -> Option<String> {
+    let values = encode_code128_values(source)?;
+    let bar_height = 48u32;
+    let hri_height = 14u32;
+    let quiet = 10u32;
+    let mut cursor = quiet;
+    let mut bars = String::new();
+    for val in values {
+        let pat = *CODE128_PATTERNS.get(val)?;
+        for (i, &w) in pat.iter().enumerate() {
+            if i % 2 == 0 {
+                bars.push_str(&format!("M{cursor},0h{w}v{bar_height}h-{w}z"));
+            }
+            cursor += w as u32;
+        }
+    }
+    let total_w = cursor + quiet;
+    let total_h = bar_height + hri_height;
+    let safe = escape_html(source);
+    let mid_x = (total_w as f64) / 2.0;
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total_w} {total_h}\" preserveAspectRatio=\"xMidYMid meet\" role=\"img\" aria-label=\"{safe}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path d=\"{bars}\" fill=\"#000\"/><text x=\"{mid_x}\" y=\"{}\" text-anchor=\"middle\" font-family=\"monospace\" font-size=\"10\" fill=\"#000\">{safe}</text></svg>",
+        total_h - 2
+    ))
+}
+
+fn encode_code128_escpos(source: &str, height_dots: u8, max_width_dots: usize) -> Option<Vec<u8>> {
+    encode_code128_values(source)?;
+    let escaped = source.replace('{', "{{");
+    let data = format!("{{B{escaped}");
+    if data.len() > 255 {
+        return None;
+    }
+    let module_width = 2usize;
+    let symbol_modules = (source.len() + 2) * 11 + 13;
+    if (symbol_modules + 20) * module_width > max_width_dots {
+        return None;
+    }
+    let mut out = vec![
+        GS,
+        0x68,
+        height_dots.max(1),
+        GS,
+        0x77,
+        module_width as u8,
+        GS,
+        0x48,
+        0x02,
+        GS,
+        0x66,
+        0x01,
+        GS,
+        0x6b,
+        0x49,
+        data.len() as u8,
+    ];
+    out.extend_from_slice(data.as_bytes());
+    out.extend_from_slice(&[GS, 0x48, 0x00]);
+    Some(out)
+}
+
+fn encode_qr_escpos(source: &str, narrow_58mm: bool) -> Option<Vec<u8>> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.len() > 2953 {
+        return None;
+    }
+    let module_size: u8 = if narrow_58mm { 5 } else { 6 };
+    let data_len = trimmed.len() + 3;
+    let mut out = Vec::with_capacity(trimmed.len() + 40);
+    out.extend_from_slice(&[GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]);
+    out.extend_from_slice(&[GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, module_size]);
+    out.extend_from_slice(&[GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31]);
+    out.extend_from_slice(&[
+        GS,
+        0x28,
+        0x6b,
+        (data_len & 0xff) as u8,
+        ((data_len >> 8) & 0xff) as u8,
+        0x31,
+        0x50,
+        0x30,
+    ]);
+    for b in trimmed.chars() {
+        let code = b as u32;
+        out.push(if code < 128 { code as u8 } else { 0x3f });
+    }
+    out.extend_from_slice(&[GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30]);
+    Some(out)
+}
+
+fn escpos_bytes_from_str(value: &str) -> Vec<u8> {
+    value
+        .chars()
+        .map(|ch| {
+            let code = ch as u32;
+            if (code < 32 && code != LF as u32) || code == 127 || ch == '\u{00a0}' {
+                b' '
+            } else if code < 128 {
+                code as u8
+            } else {
+                0x3f
+            }
+        })
+        .collect()
+}
+
+fn escpos_text_lines(value: &str, cols: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let max_cols = cols.max(1);
+    for raw_line in value.split('\n') {
+        let chars: Vec<char> = raw_line.chars().collect();
+        if chars.len() <= max_cols {
+            out.extend(escpos_bytes_from_str(raw_line));
+            out.push(LF);
+        } else {
+            for chunk in chars.chunks(max_cols) {
+                let s: String = chunk.iter().collect();
+                out.extend(escpos_bytes_from_str(&s));
+                out.push(LF);
+            }
+        }
+    }
+    out
+}
+
+fn escpos_align(align: Option<&str>) -> [u8; 3] {
+    let n = match align {
+        Some("center") => 1,
+        Some("right") => 2,
+        _ => 0,
+    };
+    [ESC, 0x61, n]
+}
+
+fn item_col_label<'a>(col: &'a str, labels: &'a ReceiptRenderLabels) -> &'a str {
+    match col {
+        "name" => &labels.item_columns.name,
+        "qty" => &labels.item_columns.qty,
+        "unitPrice" => &labels.item_columns.unit_price,
+        "taxPercent" => &labels.item_columns.tax_percent,
+        "discount" => &labels.item_columns.discount,
+        "total" => &labels.item_columns.total,
+        other => other,
+    }
+}
+
+fn format_item_cell(col: &str, item: &Value, locale: Option<&ResolvedLocale>) -> String {
+    match col {
+        "name" => item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        "qty" => format_number(item.get("qty").and_then(Value::as_f64).unwrap_or(0.0)),
+        "unitPrice" => format_receipt_amount(
+            item.get("unitPrice").and_then(Value::as_f64).unwrap_or(0.0),
+            locale,
+            None,
+        ),
+        "taxPercent" => format!(
+            "{}%",
+            format_number(
+                item.get("taxPercent")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0)
+            )
+        ),
+        "discount" => format_number(item.get("discount").and_then(Value::as_f64).unwrap_or(0.0)),
+        "total" => format_receipt_amount(
+            item.get("total").and_then(Value::as_f64).unwrap_or(0.0),
+            locale,
+            None,
+        ),
+        _ => String::new(),
+    }
+}
+
+fn totals_rows_for(
+    lines: &[String],
+    data: &Value,
+    labels: &ReceiptRenderLabels,
+) -> Vec<(String, f64, bool)> {
+    let sale = &data["sale"];
+    let mut rows = Vec::new();
+    for line in lines {
+        if line == "grandTotal" {
+            if let Some(rounding) = sale.get("rounding").and_then(Value::as_f64)
+                && rounding != 0.0
+            {
+                rows.push((
+                    labels
+                        .totals_lines
+                        .rounding
+                        .clone()
+                        .unwrap_or_else(|| "Rounding".to_string()),
+                    rounding,
+                    false,
+                ));
+            }
+            rows.push((
+                labels.totals_lines.grand_total.clone(),
+                sale.get("grandTotal")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+                true,
+            ));
+            continue;
+        }
+        if line == "taxTotal"
+            && let Some(tb) = sale.get("taxBreakdown").and_then(Value::as_object)
+        {
+            let mut pushed = false;
+            if let Some(iva) = tb.get("iva").and_then(Value::as_f64) {
+                rows.push((labels.totals_lines.tax_iva.clone(), iva, false));
+                pushed = true;
+            }
+            if let Some(inc) = tb.get("inc").and_then(Value::as_f64) {
+                rows.push((labels.totals_lines.tax_inc.clone(), inc, false));
+                pushed = true;
+            }
+            if pushed {
+                continue;
+            }
+        }
+        let (lbl, val) = match line.as_str() {
+            "subtotal" => (
+                labels.totals_lines.subtotal.clone(),
+                sale.get("subtotal").and_then(Value::as_f64).unwrap_or(0.0),
+            ),
+            "discount" => (
+                labels.totals_lines.discount.clone(),
+                sale.get("discount").and_then(Value::as_f64).unwrap_or(0.0),
+            ),
+            "taxTotal" => (
+                labels.totals_lines.tax_total.clone(),
+                sale.get("taxTotal").and_then(Value::as_f64).unwrap_or(0.0),
+            ),
+            "tip" => (
+                labels.totals_lines.tip.clone(),
+                sale.get("tip").and_then(Value::as_f64).unwrap_or(0.0),
+            ),
+            "serviceCharge" => (
+                labels.totals_lines.service_charge.clone(),
+                sale.get("serviceCharge")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            ),
+            other => (other.to_string(), 0.0),
+        };
+        rows.push((lbl, val, false));
+    }
+    rows
+}
+
+fn tender_method_label<'a>(method: &'a str, labels: &'a ReceiptRenderLabels) -> &'a str {
+    match method {
+        "cash" => &labels.tenders_table.methods.cash,
+        "card" => &labels.tenders_table.methods.card,
+        "transfer" => &labels.tenders_table.methods.transfer,
+        "credit" => &labels.tenders_table.methods.credit,
+        "loyalty" => &labels.tenders_table.methods.loyalty,
+        "store_credit" => &labels.tenders_table.methods.store_credit,
+        "other" => &labels.tenders_table.methods.other,
+        other => other,
+    }
+}
+
+fn preview_fiscal_resolution(country_code: &str, co_resolution: &str) -> String {
+    match country_code {
+        "CO" => co_resolution.to_string(),
+        "MX" => "SAT DEMO".to_string(),
+        "CL" => "SII DEMO".to_string(),
+        other => format!("{other} DEMO"),
+    }
+}
+
+fn build_preview_data(kind: &str, locale: &ResolvedLocale) -> Value {
+    let is_es = locale.language.eq_ignore_ascii_case("es");
+    let cufe = "a1b2c3d4e5f6".repeat(8);
+    let resolution = preview_fiscal_resolution(&locale.country_code, "DIAN 18764000001 — 2024");
+    let authority = match locale.country_code.as_str() {
+        "CO" => "DIAN",
+        "MX" => "SAT",
+        "CL" => "SII",
+        _ => "la autoridad fiscal",
+    };
+    let non_certified_notice = if is_es {
+        format!(
+            "Solo demostración — este documento no fue transmitido a {authority} y no puede verificarse allí."
+        )
+    } else {
+        format!(
+            "Demo only — this document was not transmitted to {authority} and cannot be verified there."
+        )
+    };
+    let fiscal = json!({
+        "cufe": cufe,
+        "identifierLabel": if is_es { "Identificador fiscal local" } else { "Local fiscal identifier" },
+        "qrUrl": Value::Null,
+        "verificationLegend": Value::Null,
+        "resolution": resolution,
+        "creditDueDate": Value::Null,
+        "documentNumber": "FE-V-000123",
+        "status": "accepted",
+        "statusLabel": if is_es { "Aceptado" } else { "Accepted" },
+        "maturity": "mock",
+        "maturityLabel": if is_es { "Solo demostración" } else { "Demo only" },
+        "nonCertifiedNotice": non_certified_notice,
+        "countryCode": locale.country_code,
+        "evidenceLabels": {
+            "document": if is_es { "Documento" } else { "Document" },
+            "status": if is_es { "Estado" } else { "Status" },
+            "maturity": if is_es { "Modo fiscal" } else { "Fiscal mode" },
+            "resolution": if is_es { "Resolución" } else { "Resolution" },
+            "dueDate": if is_es { "Vencimiento" } else { "Due date" },
+            "identifier": if is_es { "Identificador fiscal local" } else { "Local fiscal identifier" },
+        }
+    });
+    let fiscal_docs = if kind == "fiscal_dee" {
+        json!([fiscal.clone()])
+    } else {
+        json!([])
+    };
+
+    json!({
+        "company": {
+            "name": "Mi Tienda S.A.S.",
+            "taxId": "900.123.456-7",
+            "address": "Cra 7 # 12-34",
+            "phone": "+57 320 555 1234",
+            "email": "contacto@mitienda.co",
+            "city": Value::Null,
+        },
+        "sale": {
+            "saleNumber": "V-000123",
+            "cashier": "Ana López",
+            "site": "Sede Centro",
+            "customer": "Juan Pérez",
+            "customerTaxId": "1.020.456.789",
+            "createdAt": "2026-04-22T20:30:00.000Z",
+            "subtotal": 84034,
+            "discount": 5000,
+            "taxTotal": 14966,
+            "taxBreakdown": { "iva": 11466, "inc": 3500 },
+            "tip": 5000,
+            "serviceCharge": 8403,
+            "serviceChargeRate": 10,
+            "grandTotal": 107403,
+            "changeDue": 1000,
+            "notes": "Gracias por su compra",
+            "items": [
+                { "name": "Café 250g", "sku": "CAF-250", "qty": 2, "unitPrice": 22000, "taxPercent": 19, "discount": 0, "total": 44000 },
+                { "name": "Pan artesanal", "sku": "PAN-A", "qty": 3, "unitPrice": 8500, "taxPercent": 5, "discount": 1000, "total": 24500 },
+                { "name": "Empanada de carne", "sku": "EMP-CAR", "qty": 5, "unitPrice": 3500, "taxPercent": 8, "discount": 0, "total": 17500 },
+                { "name": "Botellón de agua", "sku": "AGU-20L", "qty": 1, "unitPrice": 8000, "taxPercent": 0, "discount": 0, "total": 8000 }
+            ],
+            "tenders": [
+                { "method": "cash", "amount": 60000, "reference": Value::Null },
+                { "method": "card", "amount": 40000, "reference": "AUTH-887766" }
+            ],
+        },
+        "fiscal": fiscal,
+        "fiscalDocuments": fiscal_docs,
+        "logoDataUrl": Value::Null,
+        "locale": {
+            "locale": locale.locale,
+            "currency": locale.currency,
+            "legalDecimals": locale.legal_decimals,
+            "displayDecimals": locale.display_decimals,
+            "dateFormat": locale.date_format_short,
+        }
+    })
+}
+
+fn qr_placeholder_spans() -> String {
+    QR_MODULE_COORDS
+        .iter()
+        .map(|(l, t)| format!("<span class=\"qr-module\" style=\"left:{l}px;top:{t}px\"></span>"))
+        .collect()
+}
+
+fn render_block_html(
+    block: &Value,
+    data: &Value,
+    labels: &ReceiptRenderLabels,
+    locale: Option<&ResolvedLocale>,
+) -> String {
+    let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
+    match btype {
+        "text" => {
+            let val = block.get("value").and_then(Value::as_str).unwrap_or("");
+            let safe = resolve_and_escape(val, data, locale);
+            let style = block
+                .get("style")
+                .and_then(Value::as_str)
+                .unwrap_or("normal");
+            let align = align_class(block.get("align").and_then(Value::as_str));
+            let bold = block.get("bold").and_then(Value::as_bool).unwrap_or(false);
+            let mut cls = format!("style-{style} {align}");
+            if bold {
+                cls.push_str(" bold");
+            }
+            format!("<div class=\"block block-text {cls}\">{safe}</div>")
+        }
+        "logo" => {
+            let align = align_class(block.get("align").and_then(Value::as_str));
+            match data.get("logoDataUrl").and_then(Value::as_str) {
+                Some(url) if !url.is_empty() => {
+                    let h = block
+                        .get("maxHeightMm")
+                        .and_then(Value::as_f64)
+                        .map(|mm| format!(" style=\"max-height: {mm}mm;\""))
+                        .unwrap_or_default();
+                    format!(
+                        "<div class=\"block block-logo {align}\"><img src=\"{}\" alt=\"\"{h} /></div>",
+                        escape_html(url)
+                    )
+                }
+                _ => format!("<div class=\"block block-logo block-logo-empty {align}\"></div>"),
+            }
+        }
+        "itemsTable" => {
+            let show_header = block
+                .get("showHeader")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let cols: Vec<&str> = block
+                .get("columns")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let header = if show_header {
+                let ths: String = cols
+                    .iter()
+                    .map(|c| {
+                        format!(
+                            "<th class=\"col-{c}\">{}</th>",
+                            escape_html(item_col_label(c, labels))
+                        )
+                    })
+                    .collect();
+                format!("<thead><tr>{ths}</tr></thead>")
+            } else {
+                String::new()
+            };
+            let items = data["sale"]["items"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut rows = String::new();
+            for item in items {
+                let mut cells = String::new();
+                for col in &cols {
+                    let txt = format_item_cell(col, item, locale);
+                    cells.push_str(&format!(
+                        "<td class=\"col-{col}\"><span class=\"item-cell-label\">{}</span><span class=\"item-cell-value\">{}</span></td>",
+                        escape_html(item_col_label(col, labels)),
+                        escape_html(&txt),
+                    ));
+                }
+                rows.push_str(&format!("<tr class=\"item-row\">{cells}</tr>"));
+            }
+            format!(
+                "<div class=\"block block-items\"><table>{header}<tbody>{rows}</tbody></table></div>"
+            )
+        }
+        "totalsBlock" => {
+            let show: Vec<String> = block
+                .get("show")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut rows = String::new();
+            for (lbl, val, is_grand) in totals_rows_for(&show, data, labels) {
+                let cls = if is_grand {
+                    " class=\"grand-total\""
+                } else {
+                    ""
+                };
+                let amt = format_receipt_amount(val, locale, None);
+                rows.push_str(&format!(
+                    "<tr{cls}><td class=\"totals-label\">{}</td><td class=\"totals-value\" style=\"--receipt-amount-characters:{}\">{}</td></tr>",
+                    escape_html(&lbl),
+                    amt.chars().count(),
+                    escape_html(&amt),
+                ));
+            }
+            format!("<div class=\"block block-totals\"><table><tbody>{rows}</tbody></table></div>")
+        }
+        "tendersTable" => {
+            let show_change = block
+                .get("showChange")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let tenders = data["sale"]["tenders"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut rows = String::new();
+            for t in tenders {
+                let method = t.get("method").and_then(Value::as_str).unwrap_or("other");
+                let lbl = tender_method_label(method, labels);
+                let ref_html = match t.get("reference").and_then(Value::as_str) {
+                    Some(r) if !r.is_empty() => format!(
+                        "<span class=\"tender-cell-label\">{}</span>{}",
+                        escape_html(&format!("{}: ", labels.tenders_table.reference)),
+                        escape_html(r)
+                    ),
+                    _ => String::new(),
+                };
+                let amt = format_receipt_amount(
+                    t.get("amount").and_then(Value::as_f64).unwrap_or(0.0),
+                    locale,
+                    None,
+                );
+                rows.push_str(&format!(
+                    "<tr><td>{}</td><td class=\"tender-reference\">{ref_html}</td><td class=\"tender-amount\">{}</td></tr>",
+                    escape_html(lbl),
+                    escape_html(&amt),
+                ));
+            }
+            if show_change
+                && let Some(chg) = data["sale"].get("changeDue").and_then(Value::as_f64)
+                && chg > 0.0
+            {
+                let amt = format_receipt_amount(chg, locale, None);
+                rows.push_str(&format!(
+                    "<tr class=\"change-row\"><td>{}</td><td></td><td class=\"tender-amount\">{}</td></tr>",
+                    escape_html(&labels.tenders_table.change),
+                    escape_html(&amt),
+                ));
+            }
+            format!(
+                "<div class=\"block block-tenders\"><table><thead><tr><th>{}</th><th>{}</th><th class=\"tender-amount\">{}</th></tr></thead><tbody>{rows}</tbody></table></div>",
+                escape_html(&labels.tenders_table.method),
+                escape_html(&labels.tenders_table.reference),
+                escape_html(&labels.tenders_table.amount),
+            )
+        }
+        "qr" => {
+            let src = safe_resolved_scanner(
+                block.get("source").and_then(Value::as_str).unwrap_or(""),
+                data,
+                locale,
+            );
+            let safe = escape_html(&src);
+            let size_style = block
+                .get("sizeMm")
+                .and_then(Value::as_f64)
+                .map(|mm| format!(" style=\"width: {mm}mm; height: {mm}mm;\""))
+                .unwrap_or_default();
+            let inner = if safe.is_empty() {
+                format!(
+                    "<div class=\"qr-placeholder qr-placeholder-empty\" data-qr-source=\"\"{size_style}></div>"
+                )
+            } else {
+                format!(
+                    "<div class=\"qr-placeholder\" data-qr-source=\"{safe}\"{size_style}>{}<span class=\"qr-finder qr-finder-tl\"></span><span class=\"qr-finder qr-finder-tr\"></span><span class=\"qr-finder qr-finder-bl\"></span></div>",
+                    qr_placeholder_spans()
+                )
+            };
+            format!("<div class=\"block block-qr\">{inner}</div>")
+        }
+        "separator" => {
+            let ch = block.get("char").and_then(Value::as_str).unwrap_or("-");
+            let rep = ch.repeat(32);
+            format!(
+                "<div class=\"block block-separator\">{}</div>",
+                escape_html(&rep)
+            )
+        }
+        "barcode128" => {
+            let resolved = safe_resolved_scanner(
+                block.get("source").and_then(Value::as_str).unwrap_or(""),
+                data,
+                locale,
+            );
+            let safe = escape_html(&resolved);
+            let h_mm = block
+                .get("heightMm")
+                .and_then(Value::as_f64)
+                .unwrap_or(12.0);
+            let h_style = format!(" style=\"height: {h_mm}mm;\"");
+            match encode_code128_svg(&resolved) {
+                Some(svg) => format!(
+                    "<div class=\"block block-barcode\"><div class=\"barcode-svg\" data-barcode-source=\"{safe}\"{h_style}>{svg}</div></div>"
+                ),
+                None => format!(
+                    "<div class=\"block block-barcode\"><div class=\"barcode-placeholder\" data-barcode-source=\"{safe}\"{h_style}>{safe}</div></div>"
+                ),
+            }
+        }
+        "appFooter" => {
+            if block.get("show").and_then(Value::as_bool) == Some(false) {
+                return String::new();
+            }
+            let align = align_class(
+                block
+                    .get("align")
+                    .and_then(Value::as_str)
+                    .or(Some("center")),
+            );
+            format!(
+                "<div class=\"block block-app-footer {align}\"><div>{}</div><div>{}</div><div>{}</div></div>",
+                escape_html(APP_NAME),
+                escape_html(APP_URL),
+                escape_html(APP_SUPPORT),
+            )
+        }
+        "wordmark" => {
+            if block.get("show").and_then(Value::as_bool) == Some(false) {
+                return String::new();
+            }
+            let align = align_class(
+                block
+                    .get("align")
+                    .and_then(Value::as_str)
+                    .or(Some("center")),
+            );
+            format!(
+                "<div class=\"block block-wordmark {align}\"><div class=\"wordmark\">punto<b>vivo</b><span class=\"wordmark-dot\"></span></div><div class=\"wordmark-tagline\">{WORDMARK_TAGLINE}</div></div>"
+            )
+        }
+        "metaTable" => {
+            let rows_arr = block
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut rows_html = String::new();
+            for row in rows_arr {
+                let rv = resolve_and_escape(
+                    row.get("value").and_then(Value::as_str).unwrap_or(""),
+                    data,
+                    locale,
+                );
+                if rv.is_empty() {
+                    continue;
+                }
+                let rk = resolve_and_escape(
+                    row.get("key").and_then(Value::as_str).unwrap_or(""),
+                    data,
+                    locale,
+                );
+                rows_html.push_str(&format!(
+                    "<dt class=\"meta-key\">{rk}</dt><dd class=\"meta-value\">{rv}</dd>"
+                ));
+            }
+            if rows_html.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<div class=\"block block-meta\"><dl class=\"meta-grid\">{rows_html}</dl></div>"
+                )
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+fn render_fiscal_evidence_html(data: &Value) -> String {
+    let docs = data
+        .get("fiscalDocuments")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if docs.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for doc in docs {
+        let lbls = &doc["evidenceLabels"];
+        let mut rows = String::new();
+        for (lkey, dkey, fallback) in [
+            ("document", "documentNumber", "Document"),
+            ("status", "statusLabel", "Status"),
+            ("maturity", "maturityLabel", "Maturity"),
+            ("resolution", "resolution", "Resolution"),
+            ("dueDate", "creditDueDate", "Due date"),
+        ] {
+            if let Some(val) = doc.get(dkey).and_then(Value::as_str)
+                && !val.is_empty()
+            {
+                let lbl = lbls.get(lkey).and_then(Value::as_str).unwrap_or(fallback);
+                rows.push_str(&format!(
+                    "<div class=\"fiscal-evidence-row\"><span>{}</span><strong>{}</strong></div>",
+                    escape_html(lbl),
+                    escape_html(val),
+                ));
+            }
+        }
+        if let Some(cufe) = doc.get("cufe").and_then(Value::as_str)
+            && !cufe.is_empty()
+        {
+            let lbl = lbls
+                .get("identifier")
+                .and_then(Value::as_str)
+                .unwrap_or("Fiscal identifier");
+            rows.push_str(&format!(
+                "<div class=\"fiscal-evidence-identifier\"><span>{}</span><code>{}</code></div>",
+                escape_html(lbl),
+                escape_html(cufe),
+            ));
+        }
+        if let Some(notice) = doc.get("nonCertifiedNotice").and_then(Value::as_str)
+            && !notice.is_empty()
+        {
+            rows.push_str(&format!(
+                "<p class=\"fiscal-evidence-notice\">{}</p>",
+                escape_html(notice)
+            ));
+        }
+        out.push_str(&format!(
+            "<section class=\"block block-fiscal-evidence\" data-fiscal-proof=\"true\">{rows}</section>"
+        ));
+    }
+    out
+}
+
+fn render_block_escpos(
+    block: &Value,
+    data: &Value,
+    cols: usize,
+    labels: &ReceiptRenderLabels,
+    locale: Option<&ResolvedLocale>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let btype = block.get("type").and_then(Value::as_str).unwrap_or("");
+    match btype {
+        "text" => {
+            let text = evaluate_template(
+                block.get("value").and_then(Value::as_str).unwrap_or(""),
+                data,
+                locale,
+            );
+            out.extend_from_slice(&escpos_align(block.get("align").and_then(Value::as_str)));
+            let style = block
+                .get("style")
+                .and_then(Value::as_str)
+                .unwrap_or("normal");
+            let bold = block.get("bold").and_then(Value::as_bool).unwrap_or(false)
+                || style == "title"
+                || style == "subtitle";
+            if bold {
+                out.extend_from_slice(&[ESC, 0x45, 0x01]);
+            }
+            out.extend(escpos_text_lines(&text, cols));
+            if bold {
+                out.extend_from_slice(&[ESC, 0x45, 0x00]);
+            }
+        }
+        "logo" => out.push(LF),
+        "itemsTable" => {
+            out.extend_from_slice(&escpos_align(Some("left")));
+            let col_list: Vec<&str> = block
+                .get("columns")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            for item in data["sale"]["items"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                for col in &col_list {
+                    let val = format_item_cell(col, item, locale);
+                    let line = if *col == "name" {
+                        val
+                    } else {
+                        format!("{}: {val}", item_col_label(col, labels))
+                    };
+                    out.extend(escpos_text_lines(&line, cols));
+                }
+            }
+        }
+        "totalsBlock" => {
+            out.extend_from_slice(&escpos_align(Some("right")));
+            let show: Vec<String> = block
+                .get("show")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for (lbl, val, _) in totals_rows_for(&show, data, labels) {
+                let line = format!("{lbl}: {}", format_receipt_amount(val, locale, None));
+                out.extend(escpos_text_lines(&line, cols));
+            }
+        }
+        "tendersTable" => {
+            out.extend_from_slice(&escpos_align(Some("left")));
+            for t in data["sale"]["tenders"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                let method = t.get("method").and_then(Value::as_str).unwrap_or("other");
+                let lbl = tender_method_label(method, labels);
+                let amt = format_receipt_amount(
+                    t.get("amount").and_then(Value::as_f64).unwrap_or(0.0),
+                    locale,
+                    None,
+                );
+                out.extend(escpos_text_lines(&format!("{lbl:<14} {amt:>10}"), cols));
+                if let Some(r) = t.get("reference").and_then(Value::as_str)
+                    && !r.is_empty()
+                {
+                    out.extend(escpos_text_lines(
+                        &format!("{}: {r}", labels.tenders_table.reference),
+                        cols,
+                    ));
+                }
+            }
+            if block
+                .get("showChange")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                && let Some(chg) = data["sale"].get("changeDue").and_then(Value::as_f64)
+                && chg > 0.0
+            {
+                let amt = format_receipt_amount(chg, locale, None);
+                out.extend(escpos_text_lines(
+                    &format!("{:<8} {amt:>10}", labels.tenders_table.change),
+                    cols,
+                ));
+            }
+        }
+        "qr" => {
+            let resolved = safe_resolved_scanner(
+                block.get("source").and_then(Value::as_str).unwrap_or(""),
+                data,
+                locale,
+            );
+            out.extend_from_slice(&escpos_align(Some("center")));
+            if let Some(qr) = encode_qr_escpos(&resolved, cols <= 32) {
+                out.extend(qr);
+            } else if !resolved.is_empty() {
+                out.extend(escpos_bytes_from_str(&format!("[QR: {resolved}]")));
+            }
+            out.push(LF);
+            out.extend_from_slice(&escpos_align(Some("left")));
+        }
+        "separator" => {
+            let ch = block.get("char").and_then(Value::as_str).unwrap_or("-");
+            out.extend_from_slice(&escpos_align(Some("left")));
+            out.extend(escpos_bytes_from_str(&ch.repeat(cols)));
+            out.push(LF);
+        }
+        "barcode128" => {
+            let resolved = safe_resolved_scanner(
+                block.get("source").and_then(Value::as_str).unwrap_or(""),
+                data,
+                locale,
+            );
+            let h_dots = ((block
+                .get("heightMm")
+                .and_then(Value::as_f64)
+                .unwrap_or(12.0))
+                * 8.0)
+                .round()
+                .clamp(1.0, 255.0) as u8;
+            let max_dots = if cols <= 32 { 384 } else { 576 };
+            out.extend_from_slice(&escpos_align(Some("center")));
+            if let Some(bc) = encode_code128_escpos(&resolved, h_dots, max_dots) {
+                out.extend(bc);
+            } else if !resolved.is_empty() {
+                out.extend(escpos_bytes_from_str(&format!("[BC: {resolved}]")));
+            }
+            out.push(LF);
+            out.extend_from_slice(&escpos_align(Some("left")));
+        }
+        "appFooter" => {
+            if block.get("show").and_then(Value::as_bool) != Some(false) {
+                out.extend_from_slice(&escpos_align(
+                    block
+                        .get("align")
+                        .and_then(Value::as_str)
+                        .or(Some("center")),
+                ));
+                for line in [APP_NAME, APP_URL, APP_SUPPORT] {
+                    out.extend(escpos_bytes_from_str(line));
+                    out.push(LF);
+                }
+            }
+        }
+        "wordmark" => {
+            if block.get("show").and_then(Value::as_bool) != Some(false) {
+                out.extend_from_slice(&escpos_align(
+                    block
+                        .get("align")
+                        .and_then(Value::as_str)
+                        .or(Some("center")),
+                ));
+                out.extend_from_slice(&[ESC, 0x45, 0x01]);
+                out.extend(escpos_bytes_from_str(&APP_NAME.to_lowercase()));
+                out.extend_from_slice(&[ESC, 0x45, 0x00, LF]);
+                out.extend(escpos_bytes_from_str(WORDMARK_TAGLINE));
+                out.push(LF);
+            }
+        }
+        "metaTable" => {
+            out.extend_from_slice(&escpos_align(Some("left")));
+            for row in block
+                .get("rows")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                let rv = evaluate_template(
+                    row.get("value").and_then(Value::as_str).unwrap_or(""),
+                    data,
+                    locale,
+                );
+                if rv.is_empty() {
+                    continue;
+                }
+                let rk = evaluate_template(
+                    row.get("key").and_then(Value::as_str).unwrap_or(""),
+                    data,
+                    locale,
+                );
+                let gap = cols.saturating_sub(rk.len() + rv.len()).max(1);
+                let line = format!("{rk}{}{rv}", " ".repeat(gap));
+                if line.len() <= cols {
+                    out.extend(escpos_bytes_from_str(&line));
+                    out.push(LF);
+                } else {
+                    out.extend(escpos_text_lines(&format!("{rk}: {rv}"), cols));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn render_fiscal_evidence_escpos(data: &Value, cols: usize) -> Vec<u8> {
+    let docs = data
+        .get("fiscalDocuments")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if docs.is_empty() {
+        return Vec::new();
+    }
+    let mut out = escpos_align(Some("left")).to_vec();
+    for doc in docs {
+        let lbls = &doc["evidenceLabels"];
+        out.extend(escpos_bytes_from_str(&"-".repeat(24)));
+        out.push(LF);
+        for (lkey, dkey, fallback) in [
+            ("document", "documentNumber", "Document"),
+            ("status", "statusLabel", "Status"),
+            ("maturity", "maturityLabel", "Maturity"),
+            ("resolution", "resolution", "Resolution"),
+            ("dueDate", "creditDueDate", "Due date"),
+            ("identifier", "cufe", "Fiscal identifier"),
+        ] {
+            if let Some(val) = doc.get(dkey).and_then(Value::as_str)
+                && !val.is_empty()
+            {
+                let lbl = lbls.get(lkey).and_then(Value::as_str).unwrap_or(fallback);
+                out.extend(escpos_text_lines(&format!("{lbl}: {val}"), cols));
+            }
+        }
+        if let Some(notice) = doc.get("nonCertifiedNotice").and_then(Value::as_str)
+            && !notice.is_empty()
+        {
+            out.extend_from_slice(&[ESC, 0x45, 0x01]);
+            out.extend(escpos_text_lines(notice, cols));
+            out.extend_from_slice(&[ESC, 0x45, 0x00]);
+        }
+    }
+    out
+}
+
+pub fn render_receipt_preview(
+    layout: &Value,
+    kind: &str,
+    locale: &ResolvedLocale,
+    labels: &ReceiptRenderLabels,
+) -> ReceiptRenderResult {
+    let data = build_preview_data(kind, locale);
+    let paper_width = layout
+        .get("paperWidth")
+        .and_then(Value::as_str)
+        .unwrap_or("80mm");
+    let width_css = match paper_width {
+        "58mm" => "48mm",
+        "80mm" => "72mm",
+        "letter" => "8.5in",
+        "a4" => "210mm",
+        _ => "72mm",
+    };
+    let is_thermal = matches!(paper_width, "58mm" | "80mm");
+    let is_80mm = paper_width == "80mm";
+    let cols = match paper_width {
+        "58mm" => 32,
+        "80mm" => 48,
+        "letter" | "a4" => 80,
+        _ => 48,
+    };
+
+    let blocks = layout
+        .get("blocks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut html_parts = Vec::with_capacity(blocks.len() + 1);
+    let mut escpos = vec![ESC, 0x40];
+    for b in blocks {
+        html_parts.push(render_block_html(b, &data, labels, Some(locale)));
+        escpos.extend(render_block_escpos(b, &data, cols, labels, Some(locale)));
+    }
+    html_parts.push(render_fiscal_evidence_html(&data));
+    escpos.extend(render_fiscal_evidence_escpos(&data, cols));
+    escpos.extend_from_slice(&[LF, LF, LF, GS, 0x56, 0x00]);
+
+    let body = html_parts.join("\n");
+    let dot_size = if is_80mm { "8px" } else { "6px" };
+    let wordmark_size = if is_80mm { "28px" } else { "22px" };
+    let body_cls = if is_thermal { " class=\"thermal\"" } else { "" };
+    let html = format!(
+        "<!DOCTYPE html>\n<html lang=\"{}\"><head><meta charset=\"utf-8\" /><title>{}</title><style>\n\
+         body{{--receipt-text-width:calc({width_css} - 16px);margin:0;padding:8px;box-sizing:border-box;font-family:{PRINT_MONO_FACE};font-size:{PRINT_BODY_SIZE};line-height:1.35;color:{PRINT_INK};background:{PRINT_PAPER};width:{width_css};max-width:100%;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}}\n\
+         .block{{margin-bottom:6px;}}\n\
+         .align-left{{text-align:left;}}.align-center{{text-align:center;}}.align-right{{text-align:right;}}\n\
+         .style-title{{font-size:13pt;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;}}\n\
+         .style-subtitle{{font-size:{PRINT_BODY_SIZE};font-weight:700;}}\n\
+         .style-muted{{color:{PRINT_INK};font-size:{PRINT_MIN_SIZE};}}\n\
+         .style-monospace{{font-family:{PRINT_MONO_FACE};}}\n\
+         .bold{{font-weight:700;}}\n\
+         table{{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;}}\n\
+         td,th{{padding:2px 0;vertical-align:top;}}\n\
+         .item-cell-label,.tender-cell-label{{display:none;}}\n\
+         .thermal .block-items thead,.thermal .block-tenders thead{{display:none;}}\n\
+         .thermal .block-items table,.thermal .block-items tbody,.thermal .block-items tr,.thermal .block-items td,.thermal .block-tenders table,.thermal .block-tenders tbody,.thermal .block-tenders tr,.thermal .block-tenders td{{display:block;width:100%;box-sizing:border-box;}}\n\
+         .thermal .block-items .item-row{{margin-bottom:6px;break-inside:avoid;}}\n\
+         .thermal .block-items td:not(.col-name){{display:flex;flex-wrap:wrap;justify-content:space-between;column-gap:8px;text-align:left;}}\n\
+         .thermal .block-items .item-cell-label{{display:inline;min-width:0;flex:0 0 auto;max-width:100%;}}\n\
+         .thermal .block-items .col-name .item-cell-label{{display:none;}}\n\
+         .thermal .block-items .col-name{{font-weight:700;}}\n\
+         .thermal .block-items .item-cell-value{{min-width:0;text-align:right;flex:0 0 auto;max-width:100%;margin-left:auto;}}\n\
+         .thermal .block-items .col-name .item-cell-value{{text-align:left;}}\n\
+         .thermal .block-totals tr{{display:flex;flex-wrap:wrap;justify-content:space-between;column-gap:8px;}}\n\
+         .thermal .block-totals td{{display:block;max-width:100%;box-sizing:border-box;flex:0 0 auto;}}\n\
+         .thermal .block-totals .totals-value{{margin-left:auto;}}\n\
+         .thermal .block-totals tr.grand-total{{border-top:1px solid {PRINT_INK};border-bottom:1px solid {PRINT_INK};padding:4px 0;}}\n\
+         .thermal .block-totals tr.grand-total td{{border:0;padding-top:0;padding-bottom:0;}}\n\
+         .thermal .block-tenders tr{{margin-bottom:6px;break-inside:avoid;}}\n\
+         .thermal .block-tenders .tender-amount{{font-weight:700;}}\n\
+         .thermal .block-tenders .tender-cell-label{{display:inline;}}\n\
+         .thermal .block-tenders td:empty{{display:none;}}\n\
+         .col-qty,.col-unitPrice,.col-taxPercent,.col-discount,.col-total,.totals-value,.tender-amount{{text-align:right;font-variant-numeric:tabular-nums;}}\n\
+         .block-totals td{{padding-top:1px;padding-bottom:1px;}}\n\
+         .block-totals tr.grand-total td{{border-top:1px solid {PRINT_INK};border-bottom:1px solid {PRINT_INK};font-size:{PRINT_TOTAL_SIZE};font-weight:700;padding-top:4px;padding-bottom:4px;letter-spacing:0.02em;}}\n\
+         .block-separator{{font-family:{PRINT_MONO_FACE};letter-spacing:0;white-space:nowrap;overflow:hidden;}}\n\
+         .qr-placeholder{{display:inline-block;position:relative;width:78px;height:78px;border:4px solid {PRINT_PAPER};outline:1px solid {PRINT_INK};background:{PRINT_PAPER};}}\n\
+         .qr-placeholder-empty{{background:{PRINT_PAPER};}}\n\
+         .qr-module{{position:absolute;width:6px;height:6px;background:{PRINT_INK};}}\n\
+         .qr-finder{{position:absolute;width:18px;height:18px;background:{PRINT_PAPER};border:4px solid {PRINT_INK};box-sizing:border-box;}}\n\
+         .qr-finder-tl{{top:4px;left:4px;}}.qr-finder-tr{{top:4px;right:4px;}}.qr-finder-bl{{bottom:4px;left:4px;}}\n\
+         .barcode-svg{{display:block;width:100%;line-height:0;background:{PRINT_PAPER};color:{PRINT_INK};}}\n\
+         .barcode-svg svg{{display:block;width:100%;height:100%;shape-rendering:crispEdges;}}\n\
+         .barcode-placeholder{{display:inline-flex;align-items:center;justify-content:center;max-width:100%;border:1px dashed {PRINT_INK};padding:4px;box-sizing:border-box;font-family:{PRINT_MONO_FACE};font-size:{PRINT_MIN_SIZE};overflow-wrap:anywhere;}}\n\
+         .block-logo img{{max-width:100%;image-rendering:pixelated;}}.block-logo-empty{{min-height:8px;}}\n\
+         .block-fiscal-evidence{{margin-top:8px;padding-top:8px;border-top:1px dashed {PRINT_INK};font-size:{PRINT_MIN_SIZE};}}\n\
+         .fiscal-evidence-row{{display:flex;flex-wrap:wrap;justify-content:space-between;column-gap:8px;margin-bottom:3px;}}\n\
+         .fiscal-evidence-identifier{{display:grid;gap:2px;margin-top:5px;}}\n\
+         .fiscal-evidence-identifier code{{font-family:{PRINT_MONO_FACE};font-size:9px;overflow-wrap:anywhere;}}\n\
+         .fiscal-evidence-notice{{margin:7px 0 0;padding:6px;border:1px solid {PRINT_INK};font-weight:700;}}\n\
+         .block-wordmark{{padding-bottom:8px;border-bottom:1px solid {PRINT_INK};margin-bottom:8px;}}\n\
+         .wordmark{{font-family:{PRINT_BRAND_FACE};font-weight:400;font-size:{wordmark_size};letter-spacing:0;text-transform:lowercase;line-height:1;display:inline-block;}}\n\
+         .wordmark b{{font-weight:700;}}\n\
+         .wordmark-dot{{display:inline-block;width:{dot_size};height:{dot_size};background:{PRINT_INK};margin-left:4px;vertical-align:middle;}}\n\
+         .wordmark-tagline{{font-family:{PRINT_BRAND_FACE};font-size:{PRINT_MIN_SIZE};font-weight:700;letter-spacing:0;margin-top:4px;}}\n\
+         .block-meta .meta-grid{{display:grid;grid-template-columns:auto 1fr;column-gap:8px;row-gap:2px;margin:0;font-size:{PRINT_MIN_SIZE};}}\n\
+         .thermal .block-meta .meta-grid{{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}}\n\
+         .block-meta .meta-key{{font-weight:700;}}.block-meta .meta-value{{min-width:0;margin:0;text-align:right;font-variant-numeric:tabular-nums;}}\n\
+         @media print{{body{{--receipt-text-width:{width_css};padding:0;margin:0 auto;}} .block{{break-inside:avoid;}}.block-items,.block-tenders{{break-inside:auto;}}}}\n\
+         </style></head><body{body_cls}>{body}</body></html>",
+        escape_html(&locale.locale),
+        escape_html(&labels.document_title),
+    );
+    ReceiptRenderResult { html, escpos }
+}

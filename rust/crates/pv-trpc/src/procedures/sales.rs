@@ -3,6 +3,10 @@
 
 use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::now_iso_utc;
+use pv_db::promotion_quote::{
+    PromotionQuoteError, QuoteDraftArgs, QuoteFreshArgs, QuoteFreshItemInput,
+    quote_draft_sale_promotions, quote_fresh_sale_promotions,
+};
 use pv_db::sales::{
     ListSalesInput, UpdateSaleError, UpdateSaleInput, find_sale_by_receipt, get_sales_summary,
     is_electronic_invoice_fast_unavailable, list_sale_drafts, list_sales, update_sale_tx,
@@ -1327,6 +1331,248 @@ pub async fn sales_update(
                 UpdateSaleError::Db(e) => TrpcError::from(e),
             })?;
         let val = serde_json::to_value(updated)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// sales.quotePromotions
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawQuoteModifier {
+    #[serde(default = "default_mod_qty")]
+    quantity: f64,
+    #[serde(default)]
+    unit_price_delta: f64,
+}
+
+fn default_mod_qty() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawQuoteFreshItem {
+    product_id: String,
+    unit_id: String,
+    quantity: f64,
+    unit_price: f64,
+    #[serde(default)]
+    discount: f64,
+    #[serde(default)]
+    tax_rate: Option<f64>,
+    #[serde(default)]
+    tax_kind: Option<String>,
+    #[serde(default)]
+    tax_component_vat_rate_ids: Option<Vec<String>>,
+    #[serde(default)]
+    modifiers: Option<Vec<RawQuoteModifier>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "mode")]
+enum RawQuotePromotionsInput {
+    #[serde(rename = "fresh", rename_all = "camelCase")]
+    Fresh {
+        #[serde(default)]
+        customer_id: Option<String>,
+        #[serde(default)]
+        price_tier: Option<i64>,
+        items: Vec<RawQuoteFreshItem>,
+        #[serde(default)]
+        discount_amount: f64,
+    },
+    #[serde(rename = "fromDraft", rename_all = "camelCase")]
+    FromDraft {
+        sale_id: String,
+        #[serde(default, deserialize_with = "deserialize_tri_customer_id")]
+        customer_id: Option<Option<String>>,
+    },
+}
+
+fn deserialize_tri_customer_id<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+fn map_quote_err(err: PromotionQuoteError) -> TrpcError {
+    match err {
+        PromotionQuoteError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        PromotionQuoteError::NotFound {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
+        PromotionQuoteError::Conflict {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        PromotionQuoteError::Db(e) => TrpcError::from(e),
+    }
+}
+
+pub async fn quote_promotions(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.quotePromotions", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "cashier" | "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only cashiers, managers, and administrators can perform this action",
+        )));
+    }
+    let Some(site_id) = ctx.site_id.clone() else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Select an active site before quoting a sale",
+        )
+        .with_error_code("CASH_SESSION_SITE_REQUIRED")));
+    };
+    let parsed: RawQuotePromotionsInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid sales.quotePromotions input: {err}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let quote = match parsed {
+            RawQuotePromotionsInput::Fresh {
+                customer_id,
+                price_tier,
+                items,
+                discount_amount,
+            } => {
+                if items.is_empty() || items.len() > 200 {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "items must contain between 1 and 200 entries",
+                    ));
+                }
+                if !discount_amount.is_finite() || discount_amount < 0.0 {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "discountAmount must be non-negative",
+                    ));
+                }
+                if let Some(t) = price_tier
+                    && !(1..=3).contains(&t)
+                {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "priceTier must be 1, 2, or 3",
+                    ));
+                }
+                let mapped_items: Vec<QuoteFreshItemInput> = items
+                    .into_iter()
+                    .map(|it| {
+                        let mod_amt = it.modifiers.as_deref().unwrap_or(&[]).iter().fold(
+                            0.0_f64,
+                            |acc, m| {
+                                pv_db::money::round_money(
+                                    acc + m.quantity
+                                        * pv_db::money::round_money(m.unit_price_delta),
+                                )
+                            },
+                        );
+                        QuoteFreshItemInput {
+                            product_id: it.product_id,
+                            unit_id: it.unit_id,
+                            quantity: it.quantity,
+                            unit_price: it.unit_price,
+                            discount: it.discount,
+                            tax_rate: it.tax_rate,
+                            tax_kind: it.tax_kind,
+                            tax_component_vat_rate_ids: it.tax_component_vat_rate_ids,
+                            restaurant_modifier_amount: mod_amt,
+                        }
+                    })
+                    .collect();
+                db.with_conn(|conn| {
+                    quote_fresh_sale_promotions(
+                        conn,
+                        &QuoteFreshArgs {
+                            tenant_id: &tenant_id,
+                            site_id: &site_id,
+                            customer_id: customer_id.as_deref(),
+                            price_tier,
+                            items: &mapped_items,
+                            discount_amount,
+                        },
+                    )
+                })
+                .map_err(map_quote_err)?
+            }
+            RawQuotePromotionsInput::FromDraft {
+                sale_id,
+                customer_id,
+            } => {
+                if sale_id.is_empty() {
+                    return Err(TrpcError::new(TrpcCode::BadRequest, "saleId is required"));
+                }
+                let cust_ref = customer_id.as_ref().map(|opt| opt.as_deref());
+                db.with_conn(|conn| {
+                    quote_draft_sale_promotions(
+                        conn,
+                        &QuoteDraftArgs {
+                            tenant_id: &tenant_id,
+                            site_id: &site_id,
+                            sale_id: &sale_id,
+                            customer_id: cust_ref,
+                        },
+                    )
+                })
+                .map_err(map_quote_err)?
+            }
+        };
+        let val = serde_json::to_value(quote)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))
     })

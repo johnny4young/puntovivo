@@ -104,6 +104,7 @@ pub enum ProcedureKind {
 pub struct ProcedureOutput {
     pub data: Value,
     pub set_cookies: Vec<HeaderValue>,
+    pub cache_control: Option<HeaderValue>,
 }
 
 impl ProcedureOutput {
@@ -111,7 +112,13 @@ impl ProcedureOutput {
         Self {
             data,
             set_cookies: Vec::new(),
+            cache_control: None,
         }
+    }
+
+    pub fn with_no_store(mut self) -> Self {
+        self.cache_control = Some(HeaderValue::from_static("no-store"));
+        self
     }
 
     pub fn with_cookies(data: Value, cookies: Vec<String>) -> Self {
@@ -119,7 +126,11 @@ impl ProcedureOutput {
             .into_iter()
             .filter_map(|c| HeaderValue::from_str(&c).ok())
             .collect();
-        Self { data, set_cookies }
+        Self {
+            data,
+            set_cookies,
+            cache_control: None,
+        }
     }
 }
 

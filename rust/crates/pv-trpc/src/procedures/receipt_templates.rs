@@ -1,8 +1,9 @@
-//! Receipt template CRUD and variable-availability procedures:
-//! `receiptTemplates.{list,getById,create,update,delete,setDefault,duplicate,variableAvailability}`.
-//! (`receiptTemplates.renderPreview` stays on Fastify's ESC/POS + HTML renderer.)
+//! Receipt template CRUD, variable-availability, and live preview procedures:
+//! `receiptTemplates.{list,getById,create,update,delete,setDefault,duplicate,variableAvailability,renderPreview}`.
 
 use pv_db::js_string_len;
+use pv_db::locale::resolve_tenant_locale;
+use pv_db::receipt_renderer::{ReceiptRenderLabels, render_receipt_preview};
 use pv_db::receipt_templates::{
     RECEIPT_TEMPLATE_KINDS, ReceiptTemplateError, create_receipt_template_tx,
     delete_receipt_template_tx, duplicate_receipt_template_tx, get_receipt_template_by_id,
@@ -580,6 +581,109 @@ pub async fn variable_availability(state: &AppState, ctx: &RequestContext) -> Pr
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let out = db.with_conn(|conn| receipt_variable_availability(conn, &tenant_id))?;
         Ok(ProcedureOutput::ok(out))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderPreviewInput {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    layout: Option<Value>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    labels: Option<ReceiptRenderLabels>,
+}
+
+pub async fn render_preview(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "receiptTemplates.renderPreview") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let parsed: RenderPreviewInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(p) => p,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid renderPreview input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "renderPreview requires either an inline layout or a template id",
+            )));
+        }
+    };
+    if let Some(ref k) = parsed.kind
+        && !RECEIPT_TEMPLATE_KINDS.contains(&k.as_str())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid template kind",
+        )));
+    }
+    if let Some(ref layout) = parsed.layout
+        && let Err(msg) = validate_receipt_layout(layout)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(TrpcCode::BadRequest, msg)));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let (layout, kind) = if let Some(inline_layout) = parsed.layout {
+            (
+                inline_layout,
+                parsed.kind.unwrap_or_else(|| "sale".to_string()),
+            )
+        } else {
+            let Some(ref tid) = parsed.id else {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "renderPreview requires either an inline layout or a template id",
+                ));
+            };
+            if tid.is_empty() {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "renderPreview requires either an inline layout or a template id",
+                ));
+            }
+            let persisted = db
+                .with_conn(|conn| get_receipt_template_by_id(conn, &tenant_id, tid))?
+                .ok_or_else(|| {
+                    TrpcError::new(TrpcCode::NotFound, "Receipt template not found")
+                        .with_error_code("RECEIPT_TEMPLATE_NOT_FOUND")
+                        .with_details(json!({ "templateId": tid }))
+                })?;
+            (persisted.layout, parsed.kind.unwrap_or(persisted.kind))
+        };
+
+        let locale = db.with_conn(|conn| resolve_tenant_locale(conn, &tenant_id))?;
+        let labels = parsed.labels.unwrap_or_default();
+        let rendered = render_receipt_preview(&layout, &kind, &locale, &labels);
+        Ok(ProcedureOutput::ok(json!({
+            "kind": kind,
+            "html": rendered.html,
+            "escposByteLength": rendered.escpos.len(),
+        })))
     })
     .await;
 

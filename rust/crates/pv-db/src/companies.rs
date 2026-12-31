@@ -697,6 +697,57 @@ pub fn update_price_includes_tax_tx(
     Ok(now)
 }
 
+pub fn update_telemetry_opt_in_tx(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    actor_id: &str,
+    opted_in: bool,
+) -> Result<String, DbError> {
+    let settings = read_tenant_settings_json(tx, tenant_id)?;
+    let before = settings
+        .get("telemetryOptIn")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let now = now_iso_utc();
+    let opted_expr = if opted_in {
+        "json('true')"
+    } else {
+        "json('false')"
+    };
+    tx.execute(
+        &format!(
+            "UPDATE tenants
+             SET settings = json_set(COALESCE(settings, '{{}}'), '$.telemetryOptIn', {opted_expr}),
+                 updated_at = ?1
+             WHERE id = ?2"
+        ),
+        params![now, tenant_id],
+    )?;
+
+    let before_snap = json!({ "telemetryOptIn": before });
+    let after_snap = json!({ "telemetryOptIn": opted_in });
+    write_audit_log_in_tx(
+        tx,
+        anchor_key,
+        &WriteAuditLogArgs {
+            tenant_id,
+            actor_id,
+            action: "telemetry.opt_in.updated",
+            resource_type: "tenant",
+            resource_id: tenant_id,
+            before: Some(&before_snap),
+            after: Some(&after_snap),
+            metadata: None,
+            operation_id: None,
+            id: None,
+            created_at: Some(&now),
+        },
+    )?;
+
+    Ok(now)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

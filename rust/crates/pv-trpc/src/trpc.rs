@@ -50,6 +50,8 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("auth.generateRecoveryCode", ProcedureKind::Mutation),
     ("auth.confirmRecoveryCodes", ProcedureKind::Mutation),
     ("auth.recoverWithCode", ProcedureKind::Mutation),
+    ("auth.setupStatus", ProcedureKind::Query),
+    ("auth.completeSetup", ProcedureKind::Mutation),
     ("sites.list", ProcedureKind::Query),
     ("sites.create", ProcedureKind::Mutation),
     ("sites.update", ProcedureKind::Mutation),
@@ -142,6 +144,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.void", ProcedureKind::Mutation),
     ("sales.summary", ProcedureKind::Query),
     ("sales.findByReceipt", ProcedureKind::Query),
+    ("sales.quotePromotions", ProcedureKind::Query),
     ("sales.listDrafts", ProcedureKind::Query),
     ("sales.electronicInvoiceAvailability", ProcedureKind::Query),
     ("sales.returnableToday", ProcedureKind::Query),
@@ -162,6 +165,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.upsert", ProcedureKind::Mutation),
     ("companies.setLogo", ProcedureKind::Mutation),
     ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
+    ("companies.updateTelemetryOptIn", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
     ("discountSettings.update", ProcedureKind::Mutation),
     ("surfaces.list", ProcedureKind::Query),
@@ -466,6 +470,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
         "receiptTemplates.variableAvailability",
         ProcedureKind::Query,
     ),
+    ("receiptTemplates.renderPreview", ProcedureKind::Query),
     ("setupReadiness.get", ProcedureKind::Query),
     ("setupReadiness.vertical", ProcedureKind::Query),
     ("setupReadiness.checkout", ProcedureKind::Query),
@@ -727,6 +732,7 @@ pub async fn handle_trpc(
 
     let mut response_cookies: Vec<HeaderValue> = Vec::new();
     let mut response_retry_after: Option<HeaderValue> = None;
+    let mut response_cache_control: Option<HeaderValue> = None;
     if let Some(c) = initial_csrf_cookie
         && let Ok(hv) = HeaderValue::from_str(&c)
     {
@@ -758,6 +764,9 @@ pub async fn handle_trpc(
         match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
             ProcedureOutcome::Handled(Ok(out)) => {
                 response_cookies.extend(out.set_cookies);
+                if let Some(cc) = out.cache_control {
+                    response_cache_control = Some(cc);
+                }
                 results[idx] = Some((wrap_success(out.data), StatusCode::OK));
             }
             ProcedureOutcome::Handled(Err(err)) => {
@@ -866,7 +875,11 @@ pub async fn handle_trpc(
             .unwrap_or(Value::Null)
     };
 
-    json_response(status, body_value, response_cookies, response_retry_after)
+    let mut resp = json_response(status, body_value, response_cookies, response_retry_after);
+    if let Some(cc) = response_cache_control {
+        resp.headers_mut().insert(header::CACHE_CONTROL, cc);
+    }
+    resp
 }
 
 async fn dispatch_rust_procedure(
@@ -932,6 +945,8 @@ async fn dispatch_rust_procedure(
         "auth.recoverWithCode" => {
             procedures::auth_recovery::recover_with_code(state, ctx, input).await
         }
+        "auth.setupStatus" => procedures::auth::setup_status(state, ctx).await,
+        "auth.completeSetup" => procedures::auth::complete_setup(state, ctx, input).await,
         "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
         "sites.create" => procedures::sites::create(state, ctx, input).await,
         "sites.update" => procedures::sites::update(state, ctx, input).await,
@@ -1071,6 +1086,7 @@ async fn dispatch_rust_procedure(
         "sales.void" => procedures::sales::void_sale(state, ctx, input).await,
         "sales.summary" => procedures::sales::summary(state, ctx).await,
         "sales.findByReceipt" => procedures::sales::find_by_receipt(state, ctx, input).await,
+        "sales.quotePromotions" => procedures::sales::quote_promotions(state, ctx, input).await,
         "sales.listDrafts" => procedures::sales::sales_list_drafts(state, ctx, input).await,
         "sales.electronicInvoiceAvailability" => {
             procedures::sales::sales_electronic_invoice_availability(state, ctx).await
@@ -1100,6 +1116,9 @@ async fn dispatch_rust_procedure(
         "companies.setLogo" => procedures::companies::companies_set_logo(state, ctx, input).await,
         "companies.updatePriceIncludesTax" => {
             procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
+        }
+        "companies.updateTelemetryOptIn" => {
+            procedures::companies::companies_update_telemetry_opt_in(state, ctx, input).await
         }
         "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
         "discountSettings.update" => {
@@ -1592,6 +1611,9 @@ async fn dispatch_rust_procedure(
         }
         "receiptTemplates.variableAvailability" => {
             procedures::receipt_templates::variable_availability(state, ctx).await
+        }
+        "receiptTemplates.renderPreview" => {
+            procedures::receipt_templates::render_preview(state, ctx, input).await
         }
         "setupReadiness.get" => procedures::setup_readiness::get(state, ctx).await,
         "setupReadiness.vertical" => procedures::setup_readiness::vertical(state, ctx).await,
