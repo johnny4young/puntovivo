@@ -39,6 +39,7 @@ pub mod operations;
 pub mod owner_push;
 pub mod password_policy;
 pub mod payment_settings;
+pub mod peripherals;
 pub mod product_serials;
 pub mod products;
 pub mod promotions;

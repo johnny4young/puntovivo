@@ -1108,6 +1108,17 @@ pub fn resolve_record_site_for_paired_guard(
         "employee_schedule_plans" => {
             "SELECT site_id FROM employee_schedule_plans WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "site_peripherals" => {
+            "SELECT site_id FROM site_peripherals WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "hardware_outbox" => {
+            "SELECT sp.site_id
+             FROM hardware_outbox ho
+             INNER JOIN site_peripherals sp
+                ON sp.id = ho.peripheral_id AND sp.tenant_id = ?2
+             WHERE ho.id = ?1 AND ho.tenant_id = ?2
+             LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn

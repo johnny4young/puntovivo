@@ -600,6 +600,21 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sync.push", ProcedureKind::Mutation),
     ("sync.peekOutbox", ProcedureKind::Query),
     ("sync.retry", ProcedureKind::Mutation),
+    ("peripherals.list", ProcedureKind::Query),
+    ("peripherals.activeForSite", ProcedureKind::Query),
+    ("peripherals.renderReceiptHtml", ProcedureKind::Query),
+    ("peripherals.renderReceiptShare", ProcedureKind::Query),
+    ("peripherals.buildReceiptBytes", ProcedureKind::Query),
+    ("peripherals.buildDrawerKickBytes", ProcedureKind::Mutation),
+    ("peripherals.peekHardwareOutbox", ProcedureKind::Query),
+    ("peripherals.register", ProcedureKind::Mutation),
+    ("peripherals.update", ProcedureKind::Mutation),
+    ("peripherals.setActive", ProcedureKind::Mutation),
+    ("peripherals.test", ProcedureKind::Mutation),
+    ("peripherals.remove", ProcedureKind::Mutation),
+    ("peripherals.printReceipt", ProcedureKind::Mutation),
+    ("peripherals.kickCashDrawer", ProcedureKind::Mutation),
+    ("peripherals.retryHardwareOutbox", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1886,6 +1901,39 @@ async fn dispatch_rust_procedure(
         "sync.push" => procedures::sync::push(state, ctx, input).await,
         "sync.peekOutbox" => procedures::sync::peek_outbox(state, ctx, input).await,
         "sync.retry" => procedures::sync::retry(state, ctx, input).await,
+        "peripherals.list" => procedures::peripherals::list(state, ctx, input).await,
+        "peripherals.activeForSite" => {
+            procedures::peripherals::active_for_site(state, ctx, input).await
+        }
+        "peripherals.renderReceiptHtml" => {
+            procedures::peripherals::render_receipt_html(state, ctx, input).await
+        }
+        "peripherals.renderReceiptShare" => {
+            procedures::peripherals::render_receipt_share(state, ctx, input).await
+        }
+        "peripherals.buildReceiptBytes" => {
+            procedures::peripherals::build_receipt_bytes(state, ctx, input).await
+        }
+        "peripherals.buildDrawerKickBytes" => {
+            procedures::peripherals::build_drawer_kick_bytes(state, ctx, input).await
+        }
+        "peripherals.peekHardwareOutbox" => {
+            procedures::peripherals::peek_hardware_outbox_proc(state, ctx, input).await
+        }
+        "peripherals.register" => procedures::peripherals::register(state, ctx, input).await,
+        "peripherals.update" => procedures::peripherals::update(state, ctx, input).await,
+        "peripherals.setActive" => procedures::peripherals::set_active(state, ctx, input).await,
+        "peripherals.test" => procedures::peripherals::test(state, ctx, input).await,
+        "peripherals.remove" => procedures::peripherals::remove(state, ctx, input).await,
+        "peripherals.printReceipt" => {
+            procedures::peripherals::print_receipt(state, ctx, input).await
+        }
+        "peripherals.kickCashDrawer" => {
+            procedures::peripherals::kick_cash_drawer(state, ctx, input).await
+        }
+        "peripherals.retryHardwareOutbox" => {
+            procedures::peripherals::retry_hardware_outbox_proc(state, ctx, input).await
+        }
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)

@@ -1786,6 +1786,112 @@ pub fn render_receipt_preview(
     labels: &ReceiptRenderLabels,
 ) -> ReceiptRenderResult {
     let data = build_preview_data(kind, locale);
+    render_receipt(layout, &data, locale, labels, false)
+}
+
+pub fn encode_qr_escpos_bytes(source: &str, narrow_58mm: bool) -> Option<Vec<u8>> {
+    encode_qr_escpos(source, narrow_58mm)
+}
+
+pub fn safe_scanner_url(raw: &str) -> String {
+    safe_scanner_value(raw)
+}
+
+pub fn format_receipt_amount_for_locale(amount: f64, locale: &ResolvedLocale) -> String {
+    format_receipt_amount(amount, Some(locale), None)
+}
+
+pub fn receipt_labels_for_language(lang: &str) -> ReceiptRenderLabels {
+    if lang.eq_ignore_ascii_case("es") {
+        ReceiptRenderLabels {
+            document_title: "Recibo".to_string(),
+            item_columns: ReceiptItemColumnLabels {
+                name: "Ítem".to_string(),
+                qty: "Cant.".to_string(),
+                unit_price: "Precio".to_string(),
+                tax_percent: "Imp. %".to_string(),
+                discount: "Descuento".to_string(),
+                total: "Total".to_string(),
+            },
+            totals_lines: ReceiptTotalsLineLabels {
+                subtotal: "Subtotal".to_string(),
+                discount: "Descuento".to_string(),
+                tax_total: "Impuesto".to_string(),
+                tax_iva: "IVA".to_string(),
+                tax_inc: "INC".to_string(),
+                tip: "Propina".to_string(),
+                service_charge: "Servicio".to_string(),
+                rounding: Some("Redondeo".to_string()),
+                grand_total: "Total".to_string(),
+            },
+            tenders_table: ReceiptTendersTableLabels {
+                method: "Método".to_string(),
+                reference: "Referencia".to_string(),
+                amount: "Monto".to_string(),
+                change: "Cambio".to_string(),
+                received: Some("Efectivo recibido".to_string()),
+                points: "pts".to_string(),
+                methods: ReceiptTenderMethodLabels {
+                    cash: "Efectivo".to_string(),
+                    card: "Tarjeta".to_string(),
+                    transfer: "Transferencia".to_string(),
+                    credit: "Crédito".to_string(),
+                    loyalty: "Puntos".to_string(),
+                    store_credit: "Crédito de tienda".to_string(),
+                    other: "Otro".to_string(),
+                },
+            },
+        }
+    } else {
+        ReceiptRenderLabels {
+            document_title: "Receipt".to_string(),
+            item_columns: ReceiptItemColumnLabels {
+                name: "Item".to_string(),
+                qty: "Qty".to_string(),
+                unit_price: "Price".to_string(),
+                tax_percent: "Tax %".to_string(),
+                discount: "Discount".to_string(),
+                total: "Total".to_string(),
+            },
+            totals_lines: ReceiptTotalsLineLabels {
+                subtotal: "Subtotal".to_string(),
+                discount: "Discount".to_string(),
+                tax_total: "Tax".to_string(),
+                tax_iva: "IVA".to_string(),
+                tax_inc: "INC".to_string(),
+                tip: "Tip".to_string(),
+                service_charge: "Service".to_string(),
+                rounding: Some("Rounding".to_string()),
+                grand_total: "Total".to_string(),
+            },
+            tenders_table: ReceiptTendersTableLabels {
+                method: "Method".to_string(),
+                reference: "Reference".to_string(),
+                amount: "Amount".to_string(),
+                change: "Change".to_string(),
+                received: Some("Cash received".to_string()),
+                points: "pts".to_string(),
+                methods: ReceiptTenderMethodLabels {
+                    cash: "Cash".to_string(),
+                    card: "Card".to_string(),
+                    transfer: "Transfer".to_string(),
+                    credit: "Credit".to_string(),
+                    loyalty: "Loyalty points".to_string(),
+                    store_credit: "Store credit".to_string(),
+                    other: "Other".to_string(),
+                },
+            },
+        }
+    }
+}
+
+pub fn render_receipt(
+    layout: &Value,
+    data: &Value,
+    locale: &ResolvedLocale,
+    labels: &ReceiptRenderLabels,
+    kick_drawer: bool,
+) -> ReceiptRenderResult {
     let paper_width = layout
         .get("paperWidth")
         .and_then(Value::as_str)
@@ -1815,12 +1921,16 @@ pub fn render_receipt_preview(
     let mut html_parts = Vec::with_capacity(blocks.len() + 1);
     let mut escpos = vec![ESC, 0x40];
     for b in blocks {
-        html_parts.push(render_block_html(b, &data, labels, Some(locale)));
-        escpos.extend(render_block_escpos(b, &data, cols, labels, Some(locale)));
+        html_parts.push(render_block_html(b, data, labels, Some(locale)));
+        escpos.extend(render_block_escpos(b, data, cols, labels, Some(locale)));
     }
-    html_parts.push(render_fiscal_evidence_html(&data));
-    escpos.extend(render_fiscal_evidence_escpos(&data, cols));
-    escpos.extend_from_slice(&[LF, LF, LF, GS, 0x56, 0x00]);
+    html_parts.push(render_fiscal_evidence_html(data));
+    escpos.extend(render_fiscal_evidence_escpos(data, cols));
+    escpos.extend_from_slice(&[LF, LF, LF]);
+    if kick_drawer {
+        escpos.extend_from_slice(&[ESC, 0x70, 0x00, 0x19, 0xfa]);
+    }
+    escpos.extend_from_slice(&[GS, 0x56, 0x00]);
 
     let body = html_parts.join("\n");
     let dot_size = if is_80mm { "8px" } else { "6px" };
@@ -1892,6 +2002,246 @@ pub fn render_receipt_preview(
         escape_html(&labels.document_title),
     );
     ReceiptRenderResult { html, escpos }
+}
+
+pub fn render_receipt_plain_text(
+    layout: &Value,
+    data: &Value,
+    locale: &ResolvedLocale,
+    labels: &ReceiptRenderLabels,
+) -> String {
+    let blocks = layout
+        .get("blocks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut rendered_qr = std::collections::HashSet::<String>::new();
+    for block in blocks {
+        if block.get("type").and_then(Value::as_str) == Some("qr") {
+            let src = safe_resolved_scanner(
+                block.get("source").and_then(Value::as_str).unwrap_or(""),
+                data,
+                Some(locale),
+            );
+            if !src.is_empty() {
+                rendered_qr.insert(src);
+            }
+        }
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    for block in blocks {
+        let kind = block.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "text" => {
+                let text = evaluate_template(
+                    block.get("value").and_then(Value::as_str).unwrap_or(""),
+                    data,
+                    Some(locale),
+                );
+                lines.push(text);
+            }
+            "logo" => {}
+            "itemsTable" => {
+                let cols: Vec<String> = block
+                    .get("columns")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if block.get("showHeader").and_then(Value::as_bool) != Some(false) {
+                    let header = cols
+                        .iter()
+                        .map(|c| item_col_label(c, labels))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    lines.push(header);
+                }
+                if let Some(items) = data["sale"]["items"].as_array() {
+                    for item in items {
+                        let row = cols
+                            .iter()
+                            .map(|c| format_item_cell(c, item, Some(locale)))
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        lines.push(row);
+                        if let Some(promos) = item.get("promotions").and_then(Value::as_array) {
+                            for promo in promos {
+                                let name = promo.get("name").and_then(Value::as_str).unwrap_or("");
+                                let ver = promo.get("version").and_then(Value::as_i64).unwrap_or(1);
+                                let disc = promo
+                                    .get("discountAmount")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.0);
+                                lines.push(format!(
+                                    "  {name} (v{ver}) -{}",
+                                    format_receipt_amount(disc, Some(locale), None)
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            "totalsBlock" => {
+                let show: Vec<String> = block
+                    .get("show")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(ToString::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (label, val, _) in totals_rows_for(&show, data, labels) {
+                    lines.push(format!(
+                        "{label}: {}",
+                        format_receipt_amount(val, Some(locale), None)
+                    ));
+                }
+            }
+            "tendersTable" => {
+                if let Some(tenders) = data["sale"]["tenders"].as_array() {
+                    for tender in tenders {
+                        let method = tender
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .unwrap_or("other");
+                        let amount = tender.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
+                        let mut parts = vec![tender_method_label(method, labels).to_string()];
+                        if let Some(pts) = tender.get("points").and_then(Value::as_i64)
+                            && pts > 0
+                        {
+                            parts.push(format!("{pts} {}", labels.tenders_table.points));
+                        }
+                        if let Some(r) = tender.get("reference").and_then(Value::as_str)
+                            && !r.is_empty()
+                        {
+                            parts.push(r.to_string());
+                        }
+                        parts.push(format_receipt_amount(amount, Some(locale), None));
+                        lines.push(parts.join(" | "));
+                    }
+                }
+                if block.get("showChange").and_then(Value::as_bool) == Some(true) {
+                    if let Some(received) = data["sale"]["cashReceived"].as_f64() {
+                        let lbl = labels
+                            .tenders_table
+                            .received
+                            .as_deref()
+                            .unwrap_or(&labels.tenders_table.amount);
+                        lines.push(format!(
+                            "{lbl}: {}",
+                            format_receipt_amount(received, Some(locale), None)
+                        ));
+                    }
+                    if let Some(change) = data["sale"]["changeDue"].as_f64()
+                        && change > 0.0
+                    {
+                        lines.push(format!(
+                            "{}: {}",
+                            labels.tenders_table.change,
+                            format_receipt_amount(change, Some(locale), None)
+                        ));
+                    }
+                }
+            }
+            "qr" | "barcode128" => {
+                let src = safe_resolved_scanner(
+                    block.get("source").and_then(Value::as_str).unwrap_or(""),
+                    data,
+                    Some(locale),
+                );
+                if !src.is_empty() {
+                    lines.push(src);
+                }
+            }
+            "separator" => {
+                let ch = block.get("char").and_then(Value::as_str).unwrap_or("-");
+                lines.push(ch.repeat(32));
+            }
+            "appFooter" => {
+                if block.get("show").and_then(Value::as_bool) != Some(false) {
+                    lines.push(APP_NAME.to_string());
+                    lines.push(APP_URL.to_string());
+                    lines.push(APP_SUPPORT.to_string());
+                }
+            }
+            "wordmark" => {
+                if block.get("show").and_then(Value::as_bool) != Some(false) {
+                    lines.push(APP_NAME.to_lowercase());
+                    lines.push(WORDMARK_TAGLINE.to_string());
+                }
+            }
+            "metaTable" => {
+                if let Some(rows) = block.get("rows").and_then(Value::as_array) {
+                    for row in rows {
+                        let val = evaluate_template(
+                            row.get("value").and_then(Value::as_str).unwrap_or(""),
+                            data,
+                            Some(locale),
+                        );
+                        if !val.is_empty() {
+                            let key = evaluate_template(
+                                row.get("key").and_then(Value::as_str).unwrap_or(""),
+                                data,
+                                Some(locale),
+                            );
+                            lines.push(format!("{key}: {val}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(docs) = data.get("fiscalDocuments").and_then(Value::as_array) {
+        for doc in docs {
+            let lbls = &doc["evidenceLabels"];
+            lines.push("------------------------".to_string());
+            for (lkey, dkey, fallback) in [
+                ("document", "documentNumber", "Document"),
+                ("status", "statusLabel", "Status"),
+                ("maturity", "maturityLabel", "Maturity"),
+                ("resolution", "resolution", "Resolution"),
+                ("dueDate", "creditDueDate", "Due date"),
+                ("identifier", "cufe", "Fiscal identifier"),
+            ] {
+                if let Some(val) = doc.get(dkey).and_then(Value::as_str)
+                    && !val.is_empty()
+                {
+                    let lbl = lbls.get(lkey).and_then(Value::as_str).unwrap_or(fallback);
+                    lines.push(format!("{lbl}: {val}"));
+                }
+            }
+            if let Some(notice) = doc.get("nonCertifiedNotice").and_then(Value::as_str)
+                && !notice.is_empty()
+            {
+                lines.push(notice.to_string());
+            }
+            if let Some(qr) = doc.get("qrUrl").and_then(Value::as_str)
+                && !qr.is_empty()
+                && rendered_qr.insert(qr.to_string())
+            {
+                lines.push(qr.to_string());
+            }
+            if let Some(legend) = doc.get("verificationLegend").and_then(Value::as_str)
+                && !legend.is_empty()
+            {
+                lines.push(legend.to_string());
+            }
+        }
+    }
+
+    lines
+        .into_iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]

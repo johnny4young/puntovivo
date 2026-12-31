@@ -773,6 +773,15 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "workforce.schedulePlans.regenerate"
         | "workforce.schedulePlans.discard"
         | "workforce.schedulePlans.publish" => Some(("employee_schedule_plans", "id")),
+        "peripherals.renderReceiptHtml"
+        | "peripherals.renderReceiptShare"
+        | "peripherals.buildReceiptBytes"
+        | "peripherals.printReceipt" => Some(("sales", "saleId")),
+        "peripherals.update"
+        | "peripherals.setActive"
+        | "peripherals.test"
+        | "peripherals.remove" => Some(("site_peripherals", "id")),
+        "peripherals.retryHardwareOutbox" => Some(("hardware_outbox", "id")),
         _ => None,
     }
 }
