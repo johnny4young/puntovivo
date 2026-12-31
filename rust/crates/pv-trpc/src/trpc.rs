@@ -615,6 +615,17 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("peripherals.printReceipt", ProcedureKind::Mutation),
     ("peripherals.kickCashDrawer", ProcedureKind::Mutation),
     ("peripherals.retryHardwareOutbox", ProcedureKind::Mutation),
+    ("fiscalSettings.getByCountry", ProcedureKind::Query),
+    ("fiscalSettings.getActiveCaf", ProcedureKind::Query),
+    ("fiscalSettings.updateCo", ProcedureKind::Mutation),
+    ("fiscalSettings.updateMx", ProcedureKind::Mutation),
+    ("fiscalSettings.updateCl", ProcedureKind::Mutation),
+    ("fiscalSettings.checkDianClock", ProcedureKind::Mutation),
+    ("products.embeddingHealth", ProcedureKind::Query),
+    ("products.semanticSearch", ProcedureKind::Query),
+    ("products.regenerateEmbeddings", ProcedureKind::Mutation),
+    ("products.suggestCategory", ProcedureKind::Mutation),
+    ("upload.uploadInvoice", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1934,6 +1945,29 @@ async fn dispatch_rust_procedure(
         "peripherals.retryHardwareOutbox" => {
             procedures::peripherals::retry_hardware_outbox_proc(state, ctx, input).await
         }
+        "fiscalSettings.getByCountry" => {
+            procedures::fiscal_settings::get_by_country(state, ctx, input)
+        }
+        "fiscalSettings.getActiveCaf" => {
+            procedures::fiscal_settings::get_active_caf(state, ctx, input)
+        }
+        "fiscalSettings.updateCo" => procedures::fiscal_settings::update_co(state, ctx, input),
+        "fiscalSettings.updateMx" => procedures::fiscal_settings::update_mx(state, ctx, input),
+        "fiscalSettings.updateCl" => procedures::fiscal_settings::update_cl(state, ctx, input),
+        "fiscalSettings.checkDianClock" => {
+            procedures::fiscal_settings::check_dian_clock(state, ctx).await
+        }
+        "products.embeddingHealth" => procedures::product_semantic::embedding_health(state, ctx),
+        "products.semanticSearch" => {
+            procedures::product_semantic::semantic_search(state, ctx, input)
+        }
+        "products.regenerateEmbeddings" => {
+            procedures::product_semantic::regenerate_embeddings(state, ctx)
+        }
+        "products.suggestCategory" => {
+            procedures::product_semantic::suggest_category(state, ctx, input)
+        }
+        "upload.uploadInvoice" => procedures::upload::upload_invoice(state, ctx, input),
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)
