@@ -588,9 +588,11 @@ pub enum CreateSaleError {
     },
     ProductInvalid {
         product_id: String,
+        product_name: String,
     },
     UnitInvalid {
         product_id: String,
+        product_name: String,
         unit_id: String,
     },
     QuantityInvalid {
@@ -1242,11 +1244,13 @@ pub fn create_retail_sale_tx(
         else {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: raw_item.product_id.clone(),
             });
         };
         if is_active == Some(0) {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: prod_name,
             });
         }
 
@@ -1284,6 +1288,7 @@ pub fn create_retail_sale_tx(
         else {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: prod_name,
                 unit_id: raw_item.unit_id.clone(),
             });
         };
@@ -1298,6 +1303,7 @@ pub fn create_retail_sale_tx(
         if unit_active == Some(0) {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw_item.product_id.clone(),
+                product_name: prod_name,
                 unit_id: raw_item.unit_id.clone(),
             });
         }

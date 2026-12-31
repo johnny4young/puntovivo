@@ -3,9 +3,9 @@
 
 use std::collections::HashSet;
 
+use pv_db::DbPool;
 use pv_db::idempotency::TxIdempotencyGuard;
 use pv_db::js_string_len;
-use pv_db::kds::KdsError;
 use pv_db::modules::is_module_active_for_tenant;
 use pv_db::restaurant_ordering::{
     AddRoundArgs, DinerInput, OpenCheckArgs, OrderItemInput, ReservationRefInput,
@@ -22,7 +22,6 @@ use pv_db::restaurant_split::{
     RegroupPlan, RestaurantSplitError, SplitEqualArgs, SplitSharedLineArgs,
     regroup_restaurant_checks_tx, split_restaurant_check_equal_tx, split_restaurant_shared_line_tx,
 };
-use pv_db::sales_create::CreateSaleError;
 use pv_db::sales_read::{GetSaleRecordOutcome, get_sale_record, resolve_sale_result_ref};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,10 +29,14 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, begin_critical_command_async, finish_critical_command_err_async,
-    finish_critical_command_ok, try_abort_critical_command_for_fallback,
+    ActiveCommand, CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
+    finish_critical_command_err_async, finish_critical_command_ok,
+    try_abort_critical_command_for_fallback,
 };
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::kds::map_kds_err;
+use crate::procedures::sales::map_create_sale_error;
+use crate::procedures::sales_drafts::settle_failed_sale_command;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn default_tip_percent() -> f64 {
@@ -115,33 +118,7 @@ pub(crate) fn map_split_err(err: RestaurantSplitError) -> TrpcError {
             }
             e
         }
-        RestaurantSplitError::Kds(kds_err) => match kds_err {
-            KdsError::BadRequest {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code),
-            KdsError::Forbidden {
-                error_code,
-                message,
-                details,
-            } => {
-                let mut e =
-                    TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
-                if let Some(d) = details {
-                    e = e.with_details(d);
-                }
-                e
-            }
-            KdsError::NotFound {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
-            KdsError::Conflict {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
-            KdsError::Db(e) => TrpcError::from(e),
-        },
+        RestaurantSplitError::Kds(e) => map_kds_err(e),
         RestaurantSplitError::Db(e) => TrpcError::from(e),
     }
 }
@@ -192,93 +169,8 @@ fn map_order_err(err: RestaurantOrderError) -> TrpcError {
             }
             e
         }
-        RestaurantOrderError::Kds(kds_err) => match kds_err {
-            KdsError::BadRequest {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code),
-            KdsError::Forbidden {
-                error_code,
-                message,
-                details,
-            } => {
-                let mut e =
-                    TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
-                if let Some(d) = details {
-                    e = e.with_details(d);
-                }
-                e
-            }
-            KdsError::NotFound {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
-            KdsError::Conflict {
-                error_code,
-                message,
-            } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
-            KdsError::Db(e) => TrpcError::from(e),
-        },
-        RestaurantOrderError::CreateSale(ce) => match ce {
-            CreateSaleError::CashSessionRequired => TrpcError::new(
-                TrpcCode::BadRequest,
-                "An open cash session is required at this site",
-            )
-            .with_error_code("CASH_SESSION_REQUIRED"),
-            CreateSaleError::SequentialMissing { site_id } => TrpcError::new(
-                TrpcCode::BadRequest,
-                "No active sale sequential is configured for the active site",
-            )
-            .with_error_code("SALE_SEQUENTIAL_MISSING")
-            .with_details(json!({ "siteId": site_id })),
-            CreateSaleError::ProductInvalid { product_id } => {
-                TrpcError::new(TrpcCode::BadRequest, "Product not found or inactive")
-                    .with_error_code("SALE_PRODUCT_INVALID")
-                    .with_details(json!({ "productId": product_id }))
-            }
-            CreateSaleError::UnitInvalid {
-                product_id,
-                unit_id,
-            } => TrpcError::new(
-                TrpcCode::BadRequest,
-                "Unit not assigned to product or inactive",
-            )
-            .with_error_code("SALE_UNIT_INVALID")
-            .with_details(json!({ "productId": product_id, "unitId": unit_id })),
-            CreateSaleError::QuantityNonPositive => {
-                TrpcError::new(TrpcCode::BadRequest, "Quantity must be positive")
-                    .with_error_code("SALE_QUANTITY_INVALID")
-            }
-            CreateSaleError::QuantityNotWhole { product, .. } => TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Fractional quantity is not allowed for {product}"),
-            )
-            .with_error_code("SALE_QUANTITY_NOT_WHOLE"),
-            CreateSaleError::QuantityBelowMinimum {
-                product,
-                fraction_minimum,
-                ..
-            } => TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Quantity for {product} is below the minimum ({fraction_minimum})"),
-            )
-            .with_error_code("SALE_QUANTITY_BELOW_MINIMUM"),
-            CreateSaleError::QuantityNotAligned {
-                product,
-                fraction_step,
-                ..
-            } => TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Quantity for {product} must follow step {fraction_step}"),
-            )
-            .with_error_code("SALE_QUANTITY_NOT_ALIGNED"),
-            CreateSaleError::InventoryValueChanged => TrpcError::new(
-                TrpcCode::Conflict,
-                "Inventory valuation changed concurrently; please retry",
-            )
-            .with_error_code("INVENTORY_VALUE_CHANGED"),
-            other => TrpcError::new(TrpcCode::BadRequest, format!("{other:?}")),
-        },
+        RestaurantOrderError::Kds(e) => map_kds_err(e),
+        RestaurantOrderError::CreateSale(e) => map_create_sale_error(e),
         RestaurantOrderError::FallbackToFastify => {
             TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
         }
@@ -1029,6 +921,22 @@ fn are_check_versions_valid(checks: &[CheckVersionView]) -> bool {
             .all(|c| !c.check_id.is_empty() && c.version >= 1)
 }
 
+/// Settles a failed command, answering with its stored result if it had committed.
+fn settle_failed_command(
+    db: &DbPool,
+    tenant_id: &str,
+    operation_kind: &str,
+    cmd: &ActiveCommand,
+    err: TrpcError,
+) -> ProcedureOutcome {
+    ProcedureOutcome::Handled(
+        match finish_critical_command_err(db, tenant_id, operation_kind, cmd, &err) {
+            Some(committed) => Ok(ProcedureOutput::ok(committed)),
+            None => Err(err),
+        },
+    )
+}
+
 pub async fn split_equal(
     state: &AppState,
     ctx: &RequestContext,
@@ -1102,17 +1010,13 @@ pub async fn split_equal(
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(err) => {
-                let trpc_err = map_split_err(err);
-                crate::envelope::finish_critical_command_err(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.splitEqual",
-                    &cmd,
-                    &trpc_err,
-                );
-                ProcedureOutcome::Handled(Err(trpc_err))
-            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.splitEqual",
+                &cmd,
+                map_split_err(err),
+            ),
         }
     })
     .await;
@@ -1224,17 +1128,13 @@ pub async fn split_shared_line(
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(err) => {
-                let trpc_err = map_split_err(err);
-                crate::envelope::finish_critical_command_err(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.splitSharedLine",
-                    &cmd,
-                    &trpc_err,
-                );
-                ProcedureOutcome::Handled(Err(trpc_err))
-            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.splitSharedLine",
+                &cmd,
+                map_split_err(err),
+            ),
         }
     })
     .await;
@@ -1377,17 +1277,13 @@ pub async fn regroup_checks(
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(err) => {
-                let trpc_err = map_split_err(err);
-                crate::envelope::finish_critical_command_err(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.regroupChecks",
-                    &cmd,
-                    &trpc_err,
-                );
-                ProcedureOutcome::Handled(Err(trpc_err))
-            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.regroupChecks",
+                &cmd,
+                map_split_err(err),
+            ),
         }
     })
     .await;
@@ -1538,14 +1434,13 @@ pub async fn open_check(
                             TrpcCode::InternalServerError,
                             "Failed to hydrate newly opened restaurant check",
                         );
-                        crate::envelope::finish_critical_command_err(
+                        settle_failed_sale_command(
                             &db,
                             &tenant_id,
                             "restaurantServices.openCheck",
                             &cmd,
-                            &err,
-                        );
-                        ProcedureOutcome::Handled(Err(err))
+                            err,
+                        )
                     }
                 }
             }
@@ -1560,17 +1455,13 @@ pub async fn open_check(
                     Err(err) => ProcedureOutcome::Handled(Err(err)),
                 }
             }
-            Err(err) => {
-                let trpc_err = map_order_err(err);
-                crate::envelope::finish_critical_command_err(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.openCheck",
-                    &cmd,
-                    &trpc_err,
-                );
-                ProcedureOutcome::Handled(Err(trpc_err))
-            }
+            Err(err) => settle_failed_sale_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.openCheck",
+                &cmd,
+                map_order_err(err),
+            ),
         }
     })
     .await;
@@ -1679,17 +1570,13 @@ pub async fn add_round(
                     Err(err) => ProcedureOutcome::Handled(Err(err)),
                 }
             }
-            Err(err) => {
-                let trpc_err = map_order_err(err);
-                crate::envelope::finish_critical_command_err(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.addRound",
-                    &cmd,
-                    &trpc_err,
-                );
-                ProcedureOutcome::Handled(Err(trpc_err))
-            }
+            Err(err) => settle_failed_command(
+                &db,
+                &tenant_id,
+                "restaurantServices.addRound",
+                &cmd,
+                map_order_err(err),
+            ),
         }
     })
     .await;

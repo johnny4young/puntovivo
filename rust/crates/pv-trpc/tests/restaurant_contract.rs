@@ -1419,6 +1419,17 @@ async fn restaurant_open_check_add_round_modifier_bom_kds_and_reservation_seatin
         )
         .unwrap();
     assert_eq!(cheese_on_hand, 9.5);
+    let cheese_note: String = verify_conn
+        .query_row(
+            "SELECT notes FROM inventory_movements WHERE product_id = 'p-cheese'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        cheese_note,
+        "Modifier Extra Queso (Hamburguesa Clasica) · Sale V-000001 · S"
+    );
     assert_eq!(res_status, "seated");
 
     // The parked draft matches the row, audit entry and sync payload Fastify writes.
@@ -1985,6 +1996,64 @@ async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinem
         );
     }
 
+    // The write procedures refuse a caller without a site too, even with a drawer open there.
+    let item = json!({ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 });
+    for (n, site_hdr) in [None, Some("s-missing")].into_iter().enumerate() {
+        for (m, (path, input, expected)) in [
+            (
+                "splitEqual",
+                json!({ "tableId": "tbl-a", "checkId": "chk-a", "expectedCheckVersion": 1, "parts": 2 }),
+                "RESTAURANT_TABLE_NOT_FOUND",
+            ),
+            (
+                "splitSharedLine",
+                json!({
+                    "tableId": "tbl-a", "saleItemId": "si-a", "targetCheckIds": ["chk-a", null],
+                    "checks": [{ "checkId": "chk-a", "version": 1 }],
+                }),
+                "RESTAURANT_TABLE_NOT_FOUND",
+            ),
+            (
+                "addRound",
+                json!({ "tableId": "tbl-a", "checkId": "chk-a", "expectedCheckVersion": 1, "items": [item] }),
+                "RESTAURANT_TABLE_NOT_FOUND",
+            ),
+            (
+                "openCheck",
+                json!({ "tableId": "tbl-a", "guestCount": 3, "items": [item] }),
+                "CASH_SESSION_SITE_REQUIRED",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = format!("{n}{m}000000-0000-4000-8000-000000000000");
+            let envelope = json!({
+                "operationId": id, "idempotencyKey": id,
+                "clientCreatedAt": "2026-12-30T12:00:00.000Z",
+            });
+            let mut req = Request::post(format!("/api/trpc/restaurantServices.{path}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", cashier.token))
+                .header(header::COOKIE, &cashier.cookie)
+                .header("x-csrf-token", &cashier.csrf)
+                .header("x-device-id", &cashier.device_id)
+                .header("x-puntovivo-envelope", envelope.to_string());
+            if let Some(sh) = site_hdr {
+                req = req.header("x-site-id", sh);
+            }
+            let req = req
+                .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+                .body(Body::from(input.to_string()))
+                .unwrap();
+            let body = body_json(app.clone().oneshot(req).await.unwrap()).await;
+            assert_eq!(
+                body["error"]["data"]["errorCode"], expected,
+                "{path} ({site_hdr:?}): {body}"
+            );
+        }
+    }
+
     // 2) printPrecheck at ESC/POS site delegates cleanly with zero idempotency/operation/audit writes.
     let (st, fb_body) = call_mutation(
         &app,
@@ -2189,4 +2258,78 @@ async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinem
     assert_eq!(kds_audit, 1);
     assert_eq!(kds_events, 1);
     assert_eq!(kds_outbox, 1);
+}
+
+#[tokio::test]
+async fn restaurant_orders_report_failures_like_fastify() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES ('tbl-1', 't', 's', 'Mesa 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+                  ('tbl-2', 't', 's', 'Mesa 2', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO restaurant_reservations (id, tenant_id, site_id, table_id, guest_name, party_size, starts_at, ends_at, status, arrived_at, version, created_at, updated_at)
+           VALUES ('res-1', 't', 's', 'tbl-1', 'Gomez', 2, '2026-12-30T11:00:00.000Z', '2026-12-30T14:00:00.000Z', 'arrived', '2026-12-30T11:05:00.000Z', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, tracks_stock, sell_by_fraction, is_active)
+           VALUES ('p-kg', 't', 'Carne', 'KG-1', 1000, 0, 1, 1), ('p-off', 't', 'Sopa', 'OFF-1', 1000, 0, 0, 0);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+           VALUES ('uxp-kg', 'p-kg', 'un', 1, 1000, 1), ('uxp-off', 'p-off', 'un', 1, 1000, 1);",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+    let conn = Connection::open(&shop.config.db_path).unwrap();
+    let open = "restaurantServices.openCheck";
+    let order = |table: &str, product: &str, unit: &str, quantity: f64| {
+        json!({
+            "tableId": table, "guestCount": 2,
+            "items": [{ "productId": product, "unitId": unit, "quantity": quantity, "unitPrice": 1000 }],
+        })
+    };
+    let expect = async |input: Value, status: StatusCode, code: &str, name: Option<&str>| {
+        let (st, body) = call_mutation(&app, &cashier, open, &input, code).await;
+        assert_eq!(st, status, "{code}: {body}");
+        assert_eq!(body["error"]["data"]["errorCode"], code, "{body}");
+        if let Some(name) = name {
+            let details = &body["error"]["data"]["errorDetails"];
+            assert_eq!(details["productName"], name, "{body}");
+        }
+    };
+    let bad_request = StatusCode::BAD_REQUEST;
+    let input = order("tbl-2", "p-kg", "un", 0.5);
+    expect(input, bad_request, "SALE_FRACTION_POLICY_MISSING", None).await;
+    let input = order("tbl-2", "p-off", "un", 1.0);
+    let not_found = StatusCode::NOT_FOUND;
+    expect(input, not_found, "SALE_PRODUCT_INVALID", Some("Sopa")).await;
+    let input = order("tbl-2", "p", "other", 1.0);
+    expect(input, bad_request, "SALE_UNIT_INVALID", Some("P")).await;
+
+    // Ids are matched trimmed, whichever side carries the spaces.
+    let mut input = order("tbl-1", "p", "un", 1.0);
+    input["reservation"] = json!({ "id": " res-1 ", "expectedVersion": 1 });
+    input["diners"] = json!([{ "clientId": "seat-1 " }]);
+    input["items"][0]["dinerClientId"] = json!("seat-1");
+    let (st, body) = call_mutation(&app, &cashier, open, &input, "spaced ids").await;
+    assert_eq!(st, StatusCode::OK, "spaced ids: {body}");
+
+    let rewind = "UPDATE sequentials SET current_value = current_value - 1";
+    conn.execute(rewind, []).unwrap();
+    let input = order("tbl-2", "p", "un", 1.0);
+    let conflict = StatusCode::CONFLICT;
+    expect(input.clone(), conflict, "SALE_NUMBER_COLLISION", None).await;
+    conn.execute("UPDATE sequentials SET current_value = 50", [])
+        .unwrap();
+
+    // A committed check that Rust cannot read back is answered by a replay, never as a failure.
+    conn.execute_batch(
+        "CREATE TRIGGER unreadable_sale AFTER INSERT ON sale_payments BEGIN
+           UPDATE sale_payments SET method = 'transfer', confirmation_status = 'pending'
+           WHERE id = NEW.id;
+         END;",
+    )
+    .unwrap();
+    let (st, body) = call_mutation(&app, &cashier, open, &input, "unreadable").await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "unreadable: {body}");
+    assert!(body.to_string().contains("No procedure found"), "{body}");
+    let checks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM restaurant_checks", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(checks, 2);
 }

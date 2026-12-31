@@ -2636,6 +2636,14 @@ pub struct SplitEqualArgs<'a> {
     pub operation_id: &'a str,
 }
 
+fn require_caller_site(site_id: Option<&str>) -> Result<&str, RestaurantSplitError> {
+    site_id.ok_or_else(|| RestaurantSplitError::NotFound {
+        error_code: "RESTAURANT_TABLE_NOT_FOUND",
+        message: "Restaurant table was not found at the active site".to_string(),
+        details: None,
+    })
+}
+
 pub fn split_restaurant_check_equal_tx(
     conn: &mut Connection,
     anchor: Option<&AuditAnchorKey>,
@@ -2646,21 +2654,15 @@ pub fn split_restaurant_check_equal_tx(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     assert_dine_in_active_in_tx(&tx, args.tenant_id)?;
 
-    let has_site = args.caller_site_id.is_some();
-    let site_filter = args.caller_site_id.unwrap_or("");
+    let caller_site_id = require_caller_site(args.caller_site_id)?;
     let table: Option<(String, String, String)> = tx
         .query_row(
             "SELECT id, site_id, name
              FROM restaurant_tables
              WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
-               AND (?3 = 0 OR site_id = ?4)
+               AND site_id = ?3
              LIMIT 1",
-            params![
-                args.table_id,
-                args.tenant_id,
-                if has_site { 1 } else { 0 },
-                site_filter,
-            ],
+            params![args.table_id, args.tenant_id, caller_site_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
@@ -3115,21 +3117,15 @@ pub fn split_restaurant_shared_line_tx(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     assert_dine_in_active_in_tx(&tx, args.tenant_id)?;
 
-    let has_site = args.caller_site_id.is_some();
-    let site_filter = args.caller_site_id.unwrap_or("");
+    let caller_site_id = require_caller_site(args.caller_site_id)?;
     let table: Option<(String, String, String)> = tx
         .query_row(
             "SELECT id, site_id, name
              FROM restaurant_tables
              WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
-               AND (?3 = 0 OR site_id = ?4)
+               AND site_id = ?3
              LIMIT 1",
-            params![
-                args.table_id,
-                args.tenant_id,
-                if has_site { 1 } else { 0 },
-                site_filter,
-            ],
+            params![args.table_id, args.tenant_id, caller_site_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;

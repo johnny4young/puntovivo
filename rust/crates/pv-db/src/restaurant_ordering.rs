@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
@@ -78,7 +78,10 @@ impl From<DbError> for RestaurantOrderError {
 
 impl From<rusqlite::Error> for RestaurantOrderError {
     fn from(value: rusqlite::Error) -> Self {
-        Self::Db(DbError::from(value))
+        match CreateSaleError::from(value) {
+            CreateSaleError::Db(err) => Self::Db(err),
+            err => Self::CreateSale(err),
+        }
     }
 }
 
@@ -153,9 +156,19 @@ fn reservation_err(kind: &str) -> RestaurantOrderError {
     }
 }
 
+/// Mirrors Zod's `.trim()` on the ids that lines use to reference each other.
+fn trimmed<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(String::deserialize(d)?.trim().to_string())
+}
+
+fn trimmed_option<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(|id| id.trim().to_string()))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReservationRefInput {
+    #[serde(deserialize_with = "trimmed")]
     pub id: String,
     pub expected_version: i64,
 }
@@ -163,6 +176,7 @@ pub struct ReservationRefInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DinerInput {
+    #[serde(deserialize_with = "trimmed")]
     pub client_id: String,
     #[serde(default)]
     pub label: Option<String>,
@@ -173,6 +187,7 @@ pub struct DinerInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeclaredModifierGroupInput {
+    #[serde(deserialize_with = "trimmed")]
     pub id: String,
     pub version: i64,
 }
@@ -192,11 +207,11 @@ fn default_main_course() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrderModifierInput {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "trimmed_option")]
     pub catalog_id: Option<String>,
     #[serde(default)]
     pub catalog_version: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "trimmed_option")]
     pub group_id: Option<String>,
     pub name: String,
     #[serde(default = "default_one_i64")]
@@ -224,7 +239,7 @@ pub struct OrderItemInput {
     pub serial_ids: Option<Vec<String>>,
     #[serde(default)]
     pub source_quotation_item_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "trimmed_option")]
     pub diner_client_id: Option<String>,
     #[serde(default = "default_main_course")]
     pub course_key: String,
@@ -738,6 +753,12 @@ fn assert_restaurant_modifier_groups_in_tx(
     Ok(resolved)
 }
 
+type BomLine<'a> = (
+    &'a ResolvedOrderLine,
+    &'a OrderItemInput,
+    &'a [Option<ResolvedModifierGroup>],
+);
+
 #[allow(clippy::too_many_arguments)]
 fn deduct_modifier_bom_in_tx(
     tx: &Transaction<'_>,
@@ -748,17 +769,12 @@ fn deduct_modifier_bom_in_tx(
     site_name: &str,
     actor_id: &str,
     now: &str,
-    lines: &[(
-        String,
-        f64,
-        &OrderItemInput,
-        &[Option<ResolvedModifierGroup>],
-    )],
+    lines: &[BomLine<'_>],
     product_stock_state: &mut HashMap<String, f64>,
 ) -> Result<(), RestaurantOrderError> {
     let catalog_ids: Vec<String> = lines
         .iter()
-        .flat_map(|(_, _, item, groups)| {
+        .flat_map(|(_, item, groups)| {
             item.modifiers.iter().enumerate().filter_map(|(pos, m)| {
                 let kind = groups
                     .get(pos)
@@ -833,7 +849,7 @@ fn deduct_modifier_bom_in_tx(
     }
 
     let mut required: HashMap<&str, (f64, &str)> = HashMap::new();
-    for (_, norm_qty, item, groups) in lines {
+    for (line, item, groups) in lines {
         for (pos, m) in item.modifiers.iter().enumerate() {
             let kind = groups
                 .get(pos)
@@ -852,7 +868,8 @@ fn deduct_modifier_bom_in_tx(
                 if !c.tracks_stock {
                     continue;
                 }
-                let q = round_quantity_12(c.quantity * (m.quantity as f64) * (*norm_qty));
+                let q =
+                    round_quantity_12(c.quantity * (m.quantity as f64) * line.normalized_quantity);
                 let entry = required
                     .entry(c.component_product_id.as_str())
                     .or_insert((0.0, c.component_name.as_str()));
@@ -901,7 +918,7 @@ fn deduct_modifier_bom_in_tx(
         }
     }
 
-    for (sale_item_id, norm_qty, item, groups) in lines {
+    for (line, item, groups) in lines {
         for (pos, m) in item.modifiers.iter().enumerate() {
             let kind = groups
                 .get(pos)
@@ -921,7 +938,7 @@ fn deduct_modifier_bom_in_tx(
                     continue;
                 }
                 let total_deducted =
-                    round_quantity_12(c.quantity * (m.quantity as f64) * (*norm_qty));
+                    round_quantity_12(c.quantity * (m.quantity as f64) * line.normalized_quantity);
                 let snapshot_id = nanoid_21();
                 tx.execute(
                     "INSERT INTO sale_item_modifier_bom_components (
@@ -932,7 +949,7 @@ fn deduct_modifier_bom_in_tx(
                     params![
                         snapshot_id,
                         tenant_id,
-                        sale_item_id,
+                        line.id,
                         cid,
                         m.name.trim(),
                         c.component_product_id,
@@ -967,8 +984,9 @@ fn deduct_modifier_bom_in_tx(
                         new_stock,
                         sale_id,
                         format!(
-                            "Modifier BOM ({}) · Sale {sale_number} · {site_name}",
-                            m.name.trim()
+                            "Modifier {} ({}) · Sale {sale_number} · {site_name}",
+                            m.name.trim(),
+                            line.product_name
                         ),
                         actor_id,
                         now,
@@ -1340,12 +1358,14 @@ fn resolve_order_lines(
         else {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw.product_id.clone(),
+                product_name: raw.product_id.clone(),
             }
             .into());
         };
         if is_active == Some(0) {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw.product_id.clone(),
+                product_name: prod_name,
             }
             .into());
         }
@@ -1385,6 +1405,7 @@ fn resolve_order_lines(
         else {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw.product_id.clone(),
+                product_name: prod_name,
                 unit_id: raw.unit_id.clone(),
             }
             .into());
@@ -1392,6 +1413,7 @@ fn resolve_order_lines(
         if unit_active == Some(0) {
             return Err(CreateSaleError::UnitInvalid {
                 product_id: raw.product_id.clone(),
+                product_name: prod_name,
                 unit_id: raw.unit_id.clone(),
             }
             .into());
@@ -1562,21 +1584,15 @@ pub fn open_restaurant_check_tx(
     idem_guard: &TxIdempotencyGuard<'_>,
 ) -> Result<OpenCheckOutcome, RestaurantOrderError> {
     // Pre-tx lookups (table site, active cash session, sequential, locale, header snapshots, items).
-    let has_site = args.caller_site_id.is_some();
-    let site_filter = args.caller_site_id.unwrap_or("");
+    let caller_site_id = args.caller_site_id.ok_or(CreateSaleError::SiteRequired)?;
     let pre_table: Option<(String, String, String, Option<i64>)> = conn
         .query_row(
             "SELECT id, site_id, name, seat_count
              FROM restaurant_tables
              WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
-               AND (?3 = 0 OR site_id = ?4)
+               AND site_id = ?3
              LIMIT 1",
-            params![
-                args.table_id,
-                args.tenant_id,
-                if has_site { 1 } else { 0 },
-                site_filter,
-            ],
+            params![args.table_id, args.tenant_id, caller_site_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
@@ -1992,22 +2008,10 @@ pub fn open_restaurant_check_tx(
     }
 
     // Deduct modifier BOM ingredients.
-    let bom_lines: Vec<(
-        String,
-        f64,
-        &OrderItemInput,
-        &[Option<ResolvedModifierGroup>],
-    )> = resolved_lines
+    let bom_lines: Vec<BomLine<'_>> = resolved_lines
         .iter()
         .enumerate()
-        .map(|(idx, line)| {
-            (
-                line.id.clone(),
-                line.normalized_quantity,
-                &args.items[idx],
-                modifier_groups[idx].as_slice(),
-            )
-        })
+        .map(|(idx, line)| (line, &args.items[idx], modifier_groups[idx].as_slice()))
         .collect();
     deduct_modifier_bom_in_tx(
         &tx,
@@ -2514,20 +2518,20 @@ pub fn add_restaurant_round_tx(
     args: &AddRoundArgs<'_>,
     idem_guard: &TxIdempotencyGuard<'_>,
 ) -> Result<AddRoundResult, RestaurantOrderError> {
-    let has_site = args.caller_site_id.is_some();
-    let site_filter = args.caller_site_id.unwrap_or("");
+    let Some(caller_site_id) = args.caller_site_id else {
+        return Err(RestaurantOrderError::NotFound {
+            error_code: "RESTAURANT_TABLE_NOT_FOUND",
+            message: "Restaurant table was not found at the active site".to_string(),
+            details: None,
+        });
+    };
     let pre_table: Option<(String, String, String)> = conn
         .query_row(
             "SELECT id, site_id, name FROM restaurant_tables
              WHERE id = ?1 AND tenant_id = ?2 AND is_active = 1
-               AND (?3 = 0 OR site_id = ?4)
+               AND site_id = ?3
              LIMIT 1",
-            params![
-                args.table_id,
-                args.tenant_id,
-                if has_site { 1 } else { 0 },
-                site_filter,
-            ],
+            params![args.table_id, args.tenant_id, caller_site_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
@@ -3039,22 +3043,10 @@ pub fn add_restaurant_round_tx(
         }
     }
 
-    let bom_lines: Vec<(
-        String,
-        f64,
-        &OrderItemInput,
-        &[Option<ResolvedModifierGroup>],
-    )> = resolved_lines
+    let bom_lines: Vec<BomLine<'_>> = resolved_lines
         .iter()
         .enumerate()
-        .map(|(idx, line)| {
-            (
-                line.id.clone(),
-                line.normalized_quantity,
-                &args.items[idx],
-                modifier_groups[idx].as_slice(),
-            )
-        })
+        .map(|(idx, line)| (line, &args.items[idx], modifier_groups[idx].as_slice()))
         .collect();
     deduct_modifier_bom_in_tx(
         &tx,
