@@ -2952,7 +2952,7 @@ fn render_day_close_pdf(
     );
 
     let mut pdf = Vec::with_capacity(4096);
-    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    pdf.extend_from_slice(b"%PDF-1.3\n%\xE2\xE3\xCF\xD3\n");
     let mut offsets = Vec::with_capacity(objects.len());
     for obj in &objects {
         offsets.push(pdf.len());
@@ -2972,7 +2972,7 @@ fn render_day_close_pdf(
         .to_uppercase();
     pdf.extend_from_slice(
         format!(
-            "trailer\n<< /Size {} /Root 1 0 R /Info 5 0 R /ID [<{file_id}><{file_id}>] >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R /Info 5 0 R /ID [<{file_id}><{file_id}>] >>\nstartxref\n{xref_offset}\n%%EOF",
             objects.len() + 1
         )
         .as_bytes(),
