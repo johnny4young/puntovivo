@@ -69,10 +69,13 @@ base de código de interfaz:
    la primera vez que abre una instalación existente y deja los originales en su
    lugar. Linux aún necesita una versión puente que los reselle; mientras tanto,
    `pv-desktop` no inicia allí sobre una instalación de Electron. Volver a
-   Electron solo funciona con un negocio que creó Electron: `pv-desktop` no
-   escribe sobres de `safeStorage`, así que Electron informa que un negocio
-   creado por `pv-desktop` está dañado. Sus datos siguen intactos y `pv-desktop`
-   los sigue abriendo.
+   Electron solo funciona si se cumplen tres condiciones: Electron creó el
+   negocio, una versión 1.11 o posterior dejó su secreto de auditoría en
+   `.anchorkey.enc` y la versión de Electron conoce las migraciones ya aplicadas.
+   `pv-desktop` no escribe sobres de `safeStorage`, así que Electron informa que
+   un negocio creado por `pv-desktop` está dañado y rechaza el historial de
+   auditoría de uno que nunca tuvo ese archivo. Los datos siguen intactos y
+   `pv-desktop` los sigue abriendo.
 
 ## Consecuencias
 

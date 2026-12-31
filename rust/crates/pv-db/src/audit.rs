@@ -420,8 +420,24 @@ pub fn assert_heads_trusted(
     tx: &Transaction<'_>,
     anchor_key: Option<&AuditAnchorKey>,
 ) -> Result<(), DbError> {
+    signed_store(tx, anchor_key)?.map_or(Ok(()), |store| store.settle(tx))
+}
+
+/// The same refusal, but changes nothing outside the database.
+pub fn check_heads(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+) -> Result<(), DbError> {
+    signed_store(tx, anchor_key)?.map_or(Ok(()), |store| store.check(tx))
+}
+
+/// The store to compare the heads with, once their signatures proved right.
+fn signed_store<'a>(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&'a AuditAnchorKey>,
+) -> Result<Option<&'a AuditAnchorStore>, DbError> {
     let Some(key) = anchor_key else {
-        return Ok(());
+        return Ok(None);
     };
     let has_anchor: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM pragma_table_info('audit_chain_heads')
@@ -430,7 +446,7 @@ pub fn assert_heads_trusted(
         |r| r.get(0),
     )?;
     if !has_anchor {
-        return Ok(());
+        return Ok(None);
     }
     let tenants = tx
         .prepare("SELECT tenant_id FROM audit_chain_heads")?
@@ -440,10 +456,7 @@ pub fn assert_heads_trusted(
         open_chain(tx, anchor_key, &tenant_id)
             .map_err(|_| DbError::AuditAnchor("the head of a business has another signature"))?;
     }
-    match &key.store {
-        Some(store) => store.settle(tx),
-        None => Ok(()),
-    }
+    Ok(key.store.as_deref())
 }
 
 /// Writes a single chained audit row and advances `audit_chain_heads` inside

@@ -23,7 +23,7 @@ use axum::middleware::{self, Next};
 use axum::routing::{any, get, post};
 use base64::Engine as _;
 use pv_db::audit::AuditAnchorKey;
-use pv_db::audit_anchor::AuditAnchorStore;
+use pv_db::audit_anchor::{AuditAnchorStore, AuditState};
 use pv_db::installation::InstallationSetupController;
 use pv_db::schema::{self, StartOptions};
 use pv_db::{DatabaseConfig, DbError, DbPool};
@@ -59,8 +59,8 @@ pub struct ServerConfig {
     pub disabled_procedures: HashSet<String>,
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
-    /// Folder where a desktop installation keeps the state of the audit chain.
-    pub audit_state_dir: Option<PathBuf>,
+    /// The state of the audit chain that a desktop installation keeps outside the database.
+    pub audit_state: Option<AuditState>,
     /// Refuses to start while another program has the database open.
     pub exclusive_database: bool,
     pub static_web_dir: Option<PathBuf>,
@@ -234,8 +234,8 @@ impl ServerConfig {
             return Ok(None);
         };
         let key = AuditAnchorKey::from_source(source);
-        Ok(Some(match &self.audit_state_dir {
-            Some(dir) => key.with_store(AuditAnchorStore::new(dir, source, database)?),
+        Ok(Some(match &self.audit_state {
+            Some(state) => key.with_store(AuditAnchorStore::open(state, source, database)?),
             None => key,
         }))
     }
@@ -409,7 +409,7 @@ impl ServerConfig {
             disabled_procedures,
             internal_publish_token,
             audit_anchor_key,
-            audit_state_dir: None,
+            audit_state: None,
             exclusive_database: false,
             static_web_dir,
             global_rate_limit_max,
@@ -932,7 +932,7 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
             audit_anchor_key: Some("0123456789abcdef".repeat(4)),
-            audit_state_dir: None,
+            audit_state: None,
             exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
@@ -1641,7 +1641,7 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: None,
             audit_anchor_key: None,
-            audit_state_dir: None,
+            audit_state: None,
             exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,

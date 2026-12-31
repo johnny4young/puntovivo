@@ -158,13 +158,16 @@ fn key_message(err: &KeyError) -> String {
     match err {
         KeyError::StoreUnavailable(_) => "El sistema no dio acceso al lugar donde se guarda la clave de sus datos. Desbloquee el llavero o inicie sesión de nuevo, acepte el permiso si aparece y vuelva a intentarlo. No se creó ni se cambió nada.".to_string(),
         KeyError::PreviousKeyUnreadable(detail) => format!(
-            "No se pudo leer la clave que guardó la versión de Puntovivo que usaba antes. Sus datos no cambiaron: no borre la carpeta de datos. Si el sistema pide permiso para usar la clave, acéptelo. Si continúa, siga con la versión que usaba antes y envíe este detalle a soporte:\n\n{detail}"
+            "No se pudo leer la clave que guardó la versión de Puntovivo que usaba antes. Sus datos no cambiaron: no borre la carpeta de datos. Si el sistema pide permiso para usar la clave, acéptelo. Si continúa, envíe este detalle a soporte. Si esta versión todavía no ha abierto sus datos, puede seguir con la que usaba antes:\n\n{detail}"
         ),
         KeyError::Missing | KeyError::Wrong => format!(
             "Este equipo tiene datos de Puntovivo, pero no la clave que los abre. Sus datos no cambiaron. Entre con el usuario del sistema que instaló Puntovivo. Si no lo tiene, escriba a soporte. {KEEP_FOLDER}."
         ),
         KeyError::HistoryNotSigned => history_message(&err.to_string()),
-        KeyError::AuditStateUnreadable(detail) => format!(
+        KeyError::AuditStateUnreadable { detail, is_upgraded: true } => format!(
+            "No se pudo leer el control de su historial de auditoría. Si el sistema pide permiso, acéptelo. Esta versión ya actualizó sus datos: {KEEP_FOLDER}. Si continúa, envíe este detalle a soporte:\n\n{detail}"
+        ),
+        KeyError::AuditStateUnreadable { detail, is_upgraded: false } => format!(
             "Una versión de Puntovivo anterior a la 1.16 guardó el control de su historial de auditoría y no se pudo leer aquí. Sus datos no cambiaron. Si el sistema pide permiso, acéptelo. Si continúa, instale Puntovivo 1.16, ábralo una vez, ciérrelo y vuelva a instalar esta versión.\n\n{detail}"
         ),
         KeyError::Unfinished(_) => format!(

@@ -42,7 +42,7 @@ struct TenantEnvelope {
     pending: Vec<AnchorPoint>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Root {
     version: u8,
     tenants: BTreeMap<String, TenantEnvelope>,
@@ -62,7 +62,44 @@ fn pending_points<'de, D: serde::Deserializer<'de>>(raw: D) -> Result<Vec<Anchor
     })
 }
 
+/// The folder of the state, and what Electron before 1.16 left there. That version cannot read
+/// the new format, so the file changes only once the database is upgraded.
+#[derive(Debug, Clone)]
+pub struct AuditState {
+    dir: PathBuf,
+    legacy: Option<Legacy>,
+}
+
+#[derive(Debug, Clone)]
+struct Legacy {
+    sealed: Vec<u8>,
+    root: Root,
+}
+
+impl AuditState {
+    /// Changes nothing. `open` undoes `safeStorage`, and is not called for the new format.
+    pub fn read(
+        dir: &Path,
+        open: impl FnOnce(&[u8]) -> Result<String, String>,
+    ) -> Result<Self, String> {
+        let legacy = match fs::read(dir.join(STATE_FILE)) {
+            Ok(sealed) if sealed.starts_with(MAGIC) => None,
+            Ok(sealed) => {
+                let root = parse_root(open(&sealed)?.as_bytes()).map_err(|err| err.to_string())?;
+                Some(Legacy { sealed, root })
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => return Err(err.to_string()),
+        };
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            legacy,
+        })
+    }
+}
+
 pub struct AuditAnchorStore {
+    legacy: Option<Legacy>,
     path: PathBuf,
     key: [u8; 32],
     database: DatabaseConfig,
@@ -92,11 +129,18 @@ impl AuditAnchorStore {
         // HKDF-SHA256 with an empty salt; one block is the whole key.
         let extracted = hmac(&[0; 32], &[&secret]);
         Ok(Self {
+            legacy: None,
             path: dir.join(STATE_FILE),
             key: hmac(&extracted, &[b"puntovivo:audit-anchor-state:v1", &[1]]),
             database: database.clone(),
             sync_commits,
         })
+    }
+
+    pub fn open(state: &AuditState, secret: &str, db: &DatabaseConfig) -> Result<Self, DbError> {
+        let mut store = Self::new(&state.dir, secret, db)?;
+        store.legacy = state.legacy.clone();
+        Ok(store)
     }
 
     /// Whether the secret of this store opens the state, or there is none to open yet.
@@ -107,23 +151,6 @@ impl AuditAnchorStore {
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(true),
             Err(err) => Err(err.into()),
         }
-    }
-
-    /// Rewrites, once, a state that Electron before 1.16 sealed with `safeStorage`, which `open`
-    /// undoes. A failure leaves the file as it was.
-    pub fn convert_legacy(
-        &self,
-        open: impl FnOnce(&[u8]) -> Result<String, String>,
-    ) -> Result<(), String> {
-        let sealed = match fs::read(&self.path) {
-            Ok(sealed) if sealed.starts_with(MAGIC) => return Ok(()),
-            Ok(sealed) => sealed,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err.to_string()),
-        };
-        parse_root(open(&sealed)?.as_bytes())
-            .and_then(|root| self.write(&root))
-            .map_err(|err| err.to_string())
     }
 
     fn read(&self) -> Result<Root, DbError> {
@@ -137,7 +164,12 @@ impl AuditAnchorStore {
             }
             Err(err) => return Err(err.into()),
         };
-        self.unseal(&sealed)
+        match &self.legacy {
+            Some(legacy) if legacy.sealed == sealed => Ok(legacy.root.clone()),
+            // The old app wrote again before this one had the database.
+            Some(_) if !sealed.starts_with(MAGIC) => Err(DbError::InUse),
+            _ => self.unseal(&sealed),
+        }
     }
 
     fn unseal(&self, sealed: &[u8]) -> Result<Root, DbError> {
@@ -208,8 +240,23 @@ impl AuditAnchorStore {
             .is_ok_and(|mut root| accept(&mut root, tenant_id, head).is_ok())
     }
 
+    /// Refuses a rewound database, and changes nothing.
+    pub fn check(&self, tx: &Transaction<'_>) -> Result<(), DbError> {
+        self.confirmed(tx).map(|_| ())
+    }
+
     /// Confirms the committed head of every tenant, or refuses a rewound database.
     pub fn settle(&self, tx: &Transaction<'_>) -> Result<(), DbError> {
+        let (root, is_changed) = self.confirmed(tx)?;
+        if is_changed || self.legacy.is_some() {
+            (self.sync_commits)(Path::new(&self.database.db_path))?;
+            self.write(&root)?;
+        }
+        Ok(())
+    }
+
+    /// The state with every committed head confirmed, and whether that changes it.
+    fn confirmed(&self, tx: &Transaction<'_>) -> Result<(Root, bool), DbError> {
         let mut root = self.read()?;
         let mut heads =
             tx.prepare("SELECT tenant_id, anchor_counter, head_hash FROM audit_chain_heads")?;
@@ -229,11 +276,7 @@ impl AuditAnchorStore {
             tenant.confirmed = head;
             tenant.pending.clear();
         }
-        if is_changed {
-            (self.sync_commits)(Path::new(&self.database.db_path))?;
-            self.write(&root)?;
-        }
-        Ok(())
+        Ok((root, is_changed))
     }
 }
 
@@ -344,7 +387,8 @@ fn write_durably(path: &Path, content: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::audit::{
-        AuditAnchorKey, WriteAuditLogArgs, confirm_heads, verify_audit_chain, write_audit_log_in_tx,
+        AuditAnchorKey, WriteAuditLogArgs, check_heads, confirm_heads, verify_audit_chain,
+        write_audit_log_in_tx,
     };
     use crate::{open_connection, schema};
     use rusqlite::Connection;
@@ -496,29 +540,36 @@ mod tests {
             point(&head)
         );
         let path = shop.dir.join(STATE_FILE);
-        let store = AuditAnchorStore::new(&shop.dir, SECRET, &shop.config).unwrap();
-
         fs::write(&path, b"v10sealed").unwrap();
         for failed in [Err("no permission".to_string()), Ok("{}".to_string())] {
-            assert!(store.convert_legacy(|_| failed.clone()).is_err());
-            assert_eq!(fs::read(&path).unwrap(), b"v10sealed");
+            assert!(AuditState::read(&shop.dir, |_| failed.clone()).is_err());
         }
         // What a crash in the middle leaves.
         fs::write(shop.dir.join(format!("{STATE_FILE}.tmp")), b"half").unwrap();
-        store
-            .convert_legacy(|sealed| {
-                assert_eq!(sealed, b"v10sealed");
-                Ok(legacy.clone())
-            })
-            .unwrap();
-        let root = store.read().unwrap();
-        assert!(root.tenants.values().all(|tenant| tenant.version == 2));
-        confirm_heads(&mut conn, Some(&shop.key())).unwrap();
+        let state = AuditState::read(&shop.dir, |sealed| {
+            assert_eq!(sealed, b"v10sealed");
+            Ok(legacy.clone())
+        })
+        .unwrap();
+        let store = AuditAnchorStore::open(&state, SECRET, &shop.config).unwrap();
+        let key = AuditAnchorKey::from_source(SECRET).with_store(store);
+        check_heads(&conn.transaction().unwrap(), Some(&key)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"v10sealed");
 
-        let converted = fs::read(&path).unwrap();
-        store
-            .convert_legacy(|_| panic!("already converted"))
-            .unwrap();
-        assert_eq!(fs::read(&path).unwrap(), converted);
+        // The old app wrote again in the meantime.
+        fs::write(&path, b"v10newer").unwrap();
+        let refused = confirm_heads(&mut conn, Some(&key));
+        assert!(matches!(refused, Err(DbError::InUse)));
+        assert_eq!(fs::read(&path).unwrap(), b"v10newer");
+
+        fs::write(&path, b"v10sealed").unwrap();
+        confirm_heads(&mut conn, Some(&key)).unwrap();
+        let reopened = AuditAnchorStore::new(&shop.dir, SECRET, &shop.config).unwrap();
+        let root = reopened.read().unwrap();
+        assert!(root.tenants.values().all(|tenant| tenant.version == 2));
+        assert_eq!(root.tenants["t"].confirmed, head);
+        AuditState::read(&shop.dir, |_| panic!("already converted")).unwrap();
+        sell(&mut conn, &key);
+        assert!(verify_audit_chain(&conn, Some(&key), "t").unwrap().valid);
     }
 }

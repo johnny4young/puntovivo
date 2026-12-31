@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use crate::audit::{AuditAnchorKey, assert_heads_trusted};
+use crate::audit::{AuditAnchorKey, assert_heads_trusted, check_heads};
 use crate::migration_finish::finish_pending_work;
 use crate::pre_migration_backup::{self, latest_compatible};
 use crate::{DatabaseConfig, DbError, open_connection, open_exclusive};
@@ -148,6 +148,11 @@ fn finish(conn: &mut Connection, anchor_key: Option<&AuditAnchorKey>) -> Result<
     Ok(())
 }
 
+/// Whether this version already upgraded the database, so older ones can no longer open it.
+pub fn is_current(conn: &Connection) -> Result<bool, DbError> {
+    Ok(pending(&applied_migrations(conn)?).is_empty())
+}
+
 fn journal_times() -> HashMap<String, i64> {
     MIGRATIONS
         .iter()
@@ -200,8 +205,8 @@ fn migrate(
         return Ok(StartReport::default());
     }
     // A chain nobody can trust would stop the start after the upgrade, when the previous
-    // version can no longer open the file.
-    assert_heads_trusted(
+    // version can no longer open the file. Nothing that version reads changes before the commit.
+    check_heads(
         &conn.transaction_with_behavior(TransactionBehavior::Immediate)?,
         options.anchor_key,
     )?;

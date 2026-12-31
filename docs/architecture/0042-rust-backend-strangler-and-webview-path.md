@@ -61,10 +61,12 @@ future cloud deployments share one UI codebase:
    first time it opens an existing installation, and leaves the originals in
    place. Linux still needs a bridge release that re-seals them; until then
    `pv-desktop` refuses to start there on an Electron installation. Going back to
-   Electron works only for a business that Electron created: `pv-desktop` writes
-   no `safeStorage` envelopes, so Electron reports a business created by
-   `pv-desktop` as damaged. Its data stay intact and `pv-desktop` still opens
-   them.
+   Electron works only while three things hold: Electron created the business,
+   it was version 1.11 or later that left its audit secret in `.anchorkey.enc`,
+   and the Electron version knows the migrations already applied. `pv-desktop`
+   writes no `safeStorage` envelopes, so Electron reports a business created by
+   `pv-desktop` as damaged and refuses the audit history of one that never had
+   that file. The data stay intact and `pv-desktop` still opens them.
 
 ## Consequences
 

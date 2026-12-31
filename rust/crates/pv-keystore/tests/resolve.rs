@@ -273,6 +273,27 @@ fn each_history_gets_the_secret_that_signed_it() {
         assert_eq!(found.anchor_secret, anchor_secret());
         assert_eq!(store.entry("audit-anchor-key"), Some(own_secret.clone()));
     }
+    // From here on this app does not need the files of Electron.
+    let alone = Folder::new();
+    alone.put("local.db", b"sealed");
+    let found = alone
+        .resolve_signed(&store, &database_key(), Some(&anchor_secret()))
+        .unwrap();
+    assert_eq!(found.anchor_secret, anchor_secret());
+    assert_eq!(store.entry("database-key"), Some(own_key.clone()));
+
+    // With both names taken, those files still work and no entry changes.
+    let taken = "33".repeat(32);
+    let full = both();
+    full.write("electron-database-key", &taken).unwrap();
+    full.write("electron-audit-anchor-key", &taken).unwrap();
+    let before = full.entries.borrow().clone();
+    let found = folder
+        .resolve_signed(&full, &database_key(), Some(&anchor_secret()))
+        .unwrap();
+    assert_eq!(found.anchor_secret, anchor_secret());
+    assert_eq!(*full.entries.borrow(), before);
+
     // With no history yet, both secrets come from Electron.
     let found = folder.resolve(&store, &database_key()).unwrap();
     assert_eq!(found.anchor_secret, anchor_secret());

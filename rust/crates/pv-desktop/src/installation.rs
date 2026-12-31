@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use pv_db::audit::{AuditAnchorKey, is_signed_by};
-use pv_db::audit_anchor::AuditAnchorStore;
+use pv_db::audit_anchor::{AuditAnchorStore, AuditState};
 use pv_db::{DatabaseConfig, DbError, open_connection};
 use pv_keystore::{Database, KeyError, SecretStore, SystemStore, resolve};
 use pv_trpc::ServerConfig;
@@ -83,12 +83,16 @@ impl Installation {
         let path = self.database_path();
         let data = InstalledData(&path);
         let secrets = resolve(&path, store, &data)?;
-        data.audit_state(&secrets.anchor_secret)?
-            .convert_legacy(|sealed| store.open_electron(sealed).map_err(|err| err.to_string()))
-            .map_err(KeyError::AuditStateUnreadable)?;
+        let audit_state = AuditState::read(data.dir(), |sealed| {
+            store.open_electron(sealed).map_err(|err| err.to_string())
+        })
+        .map_err(|detail| KeyError::AuditStateUnreadable {
+            detail,
+            is_upgraded: data.is_upgraded(&secrets.database_key),
+        })?;
         config.encryption_key = Some(secrets.database_key);
         config.audit_anchor_key = Some(secrets.anchor_secret);
-        config.audit_state_dir = path.parent().map(Path::to_path_buf);
+        config.audit_state = Some(audit_state);
         Ok(())
     }
 }
@@ -104,9 +108,15 @@ impl InstalledData<'_> {
         DatabaseConfig::new(self.0.to_string_lossy()).with_encryption_key(key.map(str::to_string))
     }
 
-    fn audit_state(&self, secret: &str) -> Result<AuditAnchorStore, KeyError> {
-        let dir = self.0.parent().unwrap_or(Path::new(""));
-        AuditAnchorStore::new(dir, secret, &self.config(None)).map_err(unchecked)
+    fn dir(&self) -> &Path {
+        self.0.parent().unwrap_or(Path::new(""))
+    }
+
+    /// Whether an earlier start got as far as upgrading the database.
+    fn is_upgraded(&self, key: &str) -> bool {
+        self.0.exists()
+            && open_connection(&self.config(Some(key)))
+                .is_ok_and(|conn| pv_db::schema::is_current(&conn).unwrap_or(true))
     }
 }
 
@@ -124,7 +134,9 @@ impl Database for InstalledData<'_> {
             .map(|key| open_connection(&self.config(Some(key))))
             .transpose()
             .map_err(unchecked)?;
-        let anchor = AuditAnchorKey::from_source(secret).with_store(self.audit_state(secret)?);
+        let store =
+            AuditAnchorStore::new(self.dir(), secret, &self.config(None)).map_err(unchecked)?;
+        let anchor = AuditAnchorKey::from_source(secret).with_store(store);
         is_signed_by(conn.as_ref(), &anchor).map_err(unchecked)
     }
 }
@@ -298,20 +310,39 @@ mod tests {
         set_up(&start(&installation, &FakeStore::default()).unwrap());
         assert!(is_history_trusted(&start(&installation, &own).unwrap()));
 
-        // With neither, nothing opens and no new secret is made.
+        // They stay in the store, so the files of Electron are not needed again.
+        fs::remove_file(folder.0.join("data/.dbkey.enc")).unwrap();
         fs::remove_file(folder.0.join("data/.anchorkey.enc")).unwrap();
+        assert!(is_history_trusted(&start(&installation, &own).unwrap()));
+
+        // With no right secret, nothing opens and no new one is made.
+        own.0.borrow_mut().remove("electron-audit-anchor-key");
         let before = own.0.borrow().clone();
         assert!(start(&installation, &own).is_err());
         assert_eq!(*own.0.borrow(), before);
     }
 
-    #[test]
-    fn the_audit_state_of_an_old_electron_opens_or_says_how_to() {
-        let (folder, installation) = Folder::new();
-        let store = FakeStore::default();
-        let state = start(&installation, &store).unwrap();
+    const STATE: &str = pv_db::audit_anchor::STATE_FILE;
+
+    impl Folder {
+        fn state(&self) -> Vec<u8> {
+            fs::read(self.0.join("data").join(STATE)).unwrap()
+        }
+    }
+
+    fn run(state: &AppState, sql: &str) {
+        let result = state.db.with_conn(|conn| {
+            conn.execute_batch(sql)?;
+            Ok::<_, DbError>(())
+        });
+        result.unwrap();
+    }
+
+    /// A business of Electron before 1.16, with one migration pending. Returns its state file.
+    fn old_business(folder: &Folder, installation: &Installation, store: &FakeStore) -> Vec<u8> {
+        let state = start(installation, store).unwrap();
         set_up(&state);
-        let head = state
+        let (tenant, counter, head_hash) = state
             .db
             .with_conn(|conn| {
                 let head = conn.query_row(
@@ -328,29 +359,114 @@ mod tests {
                 Ok::<_, DbError>(head)
             })
             .unwrap();
-        drop(state);
-
-        let name = pv_db::audit_anchor::STATE_FILE;
-        folder.put(name, &[0xff; 40]);
-        let refused = start(&installation, &store).err().unwrap();
-        assert!(refused.contains("before 1.16"), "{refused}");
-        assert_eq!(
-            fs::read(folder.0.join("data").join(name)).unwrap(),
-            [0xff; 40]
+        run(
+            &state,
+            "ALTER TABLE cash_sessions DROP cashier_closing_note;
+             ALTER TABLE cash_sessions DROP cashier_closing_note_at;
+             DELETE FROM __drizzle_migrations
+             WHERE rowid = (SELECT max(rowid) FROM __drizzle_migrations)",
         );
-
-        let (tenant, counter, head_hash) = head;
-        let state = json!({ "version": 1, "tenants": { tenant: {
+        let legacy = json!({ "version": 1, "tenants": { tenant: {
             "version": 2, "pending": [],
             "confirmed": { "counter": counter, "headHash": head_hash }
         } } });
-        folder.put(name, &sealed(&state.to_string()));
-        assert!(is_history_trusted(&start(&installation, &store).unwrap()));
-        assert!(
-            fs::read(folder.0.join("data").join(name))
+        let file = sealed(&legacy.to_string());
+        folder.put(STATE, &file);
+        file
+    }
+
+    #[test]
+    fn an_old_audit_state_changes_only_after_the_upgrade() {
+        let (folder, installation) = Folder::new();
+        let store = FakeStore::default();
+        let file = old_business(&folder, &installation, &store);
+        let data = folder.0.join("data");
+        let mut config = ServerConfig::from_env();
+        installation.select(&mut config).unwrap();
+        config.upstream_fastify_url = None;
+        config.exclusive_database = true;
+        installation.unlock_with(&store, &mut config).unwrap();
+        let old_app =
+            DatabaseConfig::new(&config.db_path).with_encryption_key(config.encryption_key.clone());
+
+        // The old app is still open.
+        let other = open_connection(&old_app).unwrap();
+        let refused = start(&installation, &store).err().unwrap();
+        assert!(refused.contains("another program"), "{refused}");
+        assert_eq!(folder.state(), file);
+
+        // It wrote between the reading of the state and the opening of the database.
+        let newer = sealed(r#"{"version":1,"tenants":{}}"#);
+        folder.put(STATE, &newer);
+        drop(other);
+        assert!(matches!(AppState::open(config).err(), Some(DbError::InUse)));
+        assert_eq!(folder.state(), newer);
+        folder.put(STATE, &file);
+
+        // The copy cannot be made.
+        let _ = fs::remove_dir_all(data.join("pre-migration"));
+        folder.put("pre-migration", b"in the way");
+        let refused = start(&installation, &store).err().unwrap();
+        assert!(refused.contains("copy"), "{refused}");
+        assert_eq!(folder.state(), file);
+        fs::remove_file(data.join("pre-migration")).unwrap();
+
+        // The migration fails.
+        let change = |sql: &str| {
+            open_connection(&old_app)
                 .unwrap()
-                .starts_with(b"PVA1")
-        );
+                .execute_batch(sql)
+                .unwrap()
+        };
+        change("ALTER TABLE cash_sessions ADD cashier_closing_note_at text");
+        let refused = start(&installation, &store).err().unwrap();
+        assert!(refused.contains("0127"), "{refused}");
+        assert_eq!(folder.state(), file);
+        change("ALTER TABLE cash_sessions DROP cashier_closing_note_at");
+
+        // It ends after the upgrade and before the state is written.
+        let blocked = data.join(format!("{STATE}.tmp"));
+        fs::create_dir(&blocked).unwrap();
+        assert!(start(&installation, &store).is_err());
+        assert_eq!(folder.state(), file);
+        assert!(pv_db::schema::is_current(&open_connection(&old_app).unwrap()).unwrap());
+        fs::remove_dir(&blocked).unwrap();
+
+        assert!(is_history_trusted(&start(&installation, &store).unwrap()));
+        assert!(folder.state().starts_with(b"PVA1"));
+        assert!(is_history_trusted(&start(&installation, &store).unwrap()));
+    }
+
+    #[test]
+    fn an_old_audit_state_that_does_not_open_says_whether_going_back_works() {
+        let (folder, installation) = Folder::new();
+        let store = FakeStore::default();
+        old_business(&folder, &installation, &store);
+        let unreadable = [0xff; 40];
+        folder.put(STATE, &unreadable);
+        let mut config = ServerConfig::from_env();
+        installation.select(&mut config).unwrap();
+        for expected in [false, true] {
+            let refused = installation.unlock_with(&store, &mut config).err();
+            assert!(
+                matches!(refused, Some(KeyError::AuditStateUnreadable { is_upgraded, .. })
+                    if is_upgraded == expected)
+            );
+            assert_eq!(folder.state(), unreadable);
+            // The next round has an upgraded database.
+            fs::remove_file(folder.0.join("data").join(STATE)).unwrap();
+            let secrets = resolve(
+                &installation.database_path(),
+                &store,
+                &InstalledData(&installation.database_path()),
+            )
+            .unwrap();
+            let mut plain = config.clone();
+            plain.encryption_key = Some(secrets.database_key);
+            plain.upstream_fastify_url = None;
+            drop(AppState::open(plain).unwrap());
+            folder.put(STATE, &unreadable);
+        }
     }
 
     #[test]
