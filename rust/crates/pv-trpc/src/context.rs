@@ -683,6 +683,7 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "sales.changeTable"
         | "sales.discardDraft"
         | "sales.completeDraft" => Some(("sales", "saleId")),
+        "sales.splitDraft" => Some(("sales", "sourceSaleId")),
         "sales.create"
         | "restaurantServices.openCheck"
         | "restaurantServices.addRound"

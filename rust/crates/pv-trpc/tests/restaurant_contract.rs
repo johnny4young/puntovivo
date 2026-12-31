@@ -982,3 +982,205 @@ async fn sales_change_table_moves_service_relocates_kds_and_enforces_invariants(
         "Mesa VIP 5"
     );
 }
+
+#[tokio::test]
+async fn restaurant_split_draft_equal_shared_line_and_regroup_preserve_money_and_kds() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES ('tbl-sp', 't', 's', 'Mesa Salon 3', 6, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+           VALUES
+             ('p-nachos', 't', 'Nachos Compartidos', 'NAC-1', 30000, 10000, 1, 1),
+             ('p-taco', 't', 'Tacos al Pastor', 'TAC-1', 25000, 8000, 1, 1),
+             ('p-jugo', 't', 'Jugo Natural', 'JUG-1', 10000, 3000, 1, 1);
+         INSERT INTO sales (id, tenant_id, sale_number, cash_session_id, created_by, subtotal, tax_amount, discount_amount, service_charge_amount, total, payment_method, status, table_id, suspended_at, suspended_by, suspended_label, currency_code)
+           VALUES ('sale-sp1', 't', 'V-000100', 'cs', 'u', 65000, 0, 0, 0, 65000, 'cash', 'draft', 'tbl-sp', '2026-12-30T12:00:00.000Z', 'u', 'Mesa Salon 3', 'COP');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, quantity, unit_price, total, tax_amount, product_name_snapshot)
+           VALUES
+             ('si-nachos', 'sale-sp1', 'p-nachos', 'un', 1, 30000, 30000, 0, 'Nachos Compartidos'),
+             ('si-taco', 'sale-sp1', 'p-taco', 'un', 1, 25000, 25000, 0, 'Tacos al Pastor'),
+             ('si-jugo', 'sale-sp1', 'p-jugo', 'un', 1, 10000, 10000, 0, 'Jugo Natural');
+         INSERT INTO restaurant_services (id, tenant_id, site_id, table_id, status, guest_count, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('svc-sp1', 't', 's', 'tbl-sp', 'open', 3, 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_diners (id, tenant_id, service_id, label, seat_number, is_active, created_at, updated_at)
+           VALUES
+             ('din-1', 't', 'svc-sp1', 'Ana', 1, 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z'),
+             ('din-2', 't', 'svc-sp1', 'Luis', 2, 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_checks (id, tenant_id, service_id, sale_id, label, status, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('chk-sp1', 't', 'svc-sp1', 'sale-sp1', 'Mesa Salon 3', 'open', 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_rounds (id, tenant_id, check_id, sequence, label, status, submitted_by, submitted_at, created_at)
+           VALUES ('rnd-sp1', 't', 'chk-sp1', 1, 'Ronda 1', 'submitted', 'u', '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_check_lines (id, tenant_id, check_id, sale_item_id, round_id, diner_id, created_at)
+           VALUES
+             ('cl-nachos', 't', 'chk-sp1', 'si-nachos', 'rnd-sp1', NULL, '2026-12-30T12:00:00.000Z'),
+             ('cl-taco', 't', 'chk-sp1', 'si-taco', 'rnd-sp1', 'din-1', '2026-12-30T12:00:00.000Z'),
+             ('cl-jugo', 't', 'chk-sp1', 'si-jugo', 'rnd-sp1', 'din-2', '2026-12-30T12:00:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // 1) sales.splitDraft moves si-jugo onto a second check (manager/admin only; cashier forbidden).
+    let (st, _) = call_mutation(
+        &app,
+        &cashier,
+        "sales.splitDraft",
+        &json!({
+            "sourceSaleId": "sale-sp1",
+            "saleItemIds": ["si-jugo"],
+            "tableId": null,
+        }),
+        "sp-cashier-forbid",
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    let (st, sd) = call_mutation(
+        &app,
+        &admin,
+        "sales.splitDraft",
+        &json!({
+            "sourceSaleId": "sale-sp1",
+            "saleItemIds": ["si-jugo"],
+            "tableId": null,
+            "label": "Cuenta Jugo",
+        }),
+        "sp-draft-ok",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "splitDraft: {sd}");
+    assert_eq!(sd["result"]["data"]["source"]["total"], 55000.0);
+    assert_eq!(sd["result"]["data"]["created"]["total"], 10000.0);
+    assert_eq!(sd["result"]["data"]["created"]["tableId"], "tbl-sp");
+
+    // Read current table state to get open check versions.
+    let (st, ts) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-sp" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let checks_arr = ts["result"]["data"]["checks"].as_array().unwrap();
+    assert_eq!(checks_arr.len(), 2);
+    let chk1_id = checks_arr[0]["id"].as_str().unwrap().to_string();
+    let chk1_ver = checks_arr[0]["version"].as_i64().unwrap();
+    let chk2_id = checks_arr[1]["id"].as_str().unwrap().to_string();
+    let chk2_ver = checks_arr[1]["version"].as_i64().unwrap();
+
+    // 2) restaurantServices.splitSharedLine (available to cashier) splits Nachos (30,000) across both checks.
+    let (st, sh) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.splitSharedLine",
+        &json!({
+            "tableId": "tbl-sp",
+            "checks": [
+                { "checkId": chk1_id, "version": chk1_ver },
+                { "checkId": chk2_id, "version": chk2_ver },
+            ],
+            "saleItemId": "si-nachos",
+            "targetCheckIds": [chk1_id, chk2_id],
+        }),
+        "sp-shared-ok",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "splitSharedLine: {sh}");
+    let sh_checks = sh["result"]["data"]["checks"].as_array().unwrap();
+    let sh_sum: f64 = sh_checks.iter().map(|c| c["total"].as_f64().unwrap()).sum();
+    assert_eq!(sh_sum, 65000.0);
+
+    // 3) restaurantServices.regroupChecks (manager/admin only) merges everything back into chk1, cancelling chk2.
+    let (st, ts2) = call_query(
+        &app,
+        &admin,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-sp" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let c2_arr = ts2["result"]["data"]["checks"].as_array().unwrap();
+    let views: Vec<Value> = c2_arr
+        .iter()
+        .map(|c| json!({ "checkId": c["id"], "version": c["version"] }))
+        .collect();
+    let all_item_ids: Vec<String> = c2_arr
+        .iter()
+        .flat_map(|c| {
+            c["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| l["saleItemId"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
+    let (st, rg) = call_mutation(
+        &app,
+        &admin,
+        "restaurantServices.regroupChecks",
+        &json!({
+            "tableId": "tbl-sp",
+            "checks": views,
+            "plan": {
+                "kind": "accounts",
+                "accounts": [
+                    { "checkId": chk1_id, "saleItemIds": all_item_ids },
+                ],
+            },
+        }),
+        "sp-regroup-merge",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "regroupChecks: {rg}");
+    assert_eq!(rg["result"]["data"]["checks"].as_array().unwrap().len(), 1);
+    assert_eq!(rg["result"]["data"]["checks"][0]["total"], 65000.0);
+    assert_eq!(
+        rg["result"]["data"]["cancelledCheckIds"]
+            .as_array()
+            .unwrap(),
+        &[json!(chk2_id)]
+    );
+
+    // 4) restaurantServices.splitEqual (available to cashier) splits the single 65,000 check into 3 equal COP checks (exact conservation!).
+    let (st, ts3) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-sp" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let merged_ver = ts3["result"]["data"]["checks"][0]["version"]
+        .as_i64()
+        .unwrap();
+    let (st, eq_res) = call_mutation(
+        &app,
+        &cashier,
+        "restaurantServices.splitEqual",
+        &json!({
+            "tableId": "tbl-sp",
+            "checkId": chk1_id,
+            "expectedCheckVersion": merged_ver,
+            "parts": 3,
+        }),
+        "sp-equal-3",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "splitEqual: {eq_res}");
+    let eq_checks = eq_res["result"]["data"]["checks"].as_array().unwrap();
+    assert_eq!(eq_checks.len(), 3);
+    let eq_sum: f64 = eq_checks.iter().map(|c| c["total"].as_f64().unwrap()).sum();
+    assert_eq!(eq_sum, 65000.0);
+    // Whole-peso COP conservation (no fractional pesos!).
+    for c in eq_checks {
+        let tot = c["total"].as_f64().unwrap();
+        assert_eq!(
+            tot.fract(),
+            0.0,
+            "COP split check must be whole peso: {tot}"
+        );
+    }
+}

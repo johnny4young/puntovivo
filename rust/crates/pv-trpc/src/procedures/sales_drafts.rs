@@ -13,6 +13,7 @@ use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::js_string_len;
 use pv_db::kds::KdsError;
 use pv_db::now_iso_utc;
+use pv_db::restaurant_split::{SplitDraftArgs, split_draft_tx};
 use pv_db::sales_draft_lifecycle::{
     CompleteDraftInput, CompleteDraftPaymentInput, DiscardDraftInput, DraftLifecycleError,
     complete_retail_draft_tx, discard_retail_draft_tx, is_complete_draft_fast_path_eligible,
@@ -1890,6 +1891,192 @@ pub async fn change_table(
             }
             Err(err) => settle_failed_sale_command(&db, &tenant_id, "sales.changeTable", &cmd, err),
         }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// sales.splitDraft
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawSplitDraftInput {
+    source_sale_id: String,
+    sale_item_ids: Vec<String>,
+    table_id: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+}
+
+pub async fn split_draft(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.splitDraft", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let Some(raw_for_hash) = raw_input else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Source sale ID is required",
+        )
+        .with_zod_field_error("sourceSaleId", "Source sale ID is required")));
+    };
+    if let Some(obj) = raw_for_hash.as_object() {
+        if !obj.contains_key("tableId") {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "tableId is required",
+            )
+            .with_zod_field_error("tableId", "Required")));
+        }
+        if obj.get("label") == Some(&Value::Null) {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "label must be a string",
+            )
+            .with_zod_field_error("label", "Expected string, received null")));
+        }
+    }
+    let parsed: RawSplitDraftInput = match serde_json::from_value(raw_for_hash.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid sales.splitDraft input: {err}"),
+            )));
+        }
+    };
+    if parsed.source_sale_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Source sale ID is required",
+        )
+        .with_zod_field_error("sourceSaleId", "Source sale ID is required")));
+    }
+    if parsed.sale_item_ids.is_empty() || parsed.sale_item_ids.len() > 200 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "At least one sale item must be selected (max 200)",
+        )
+        .with_zod_field_error("saleItemIds", "Must contain between 1 and 200 items")));
+    }
+    if parsed.sale_item_ids.iter().any(String::is_empty) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Sale item IDs must not be empty",
+        )
+        .with_zod_field_error("saleItemIds", "Sale item IDs must not be empty")));
+    }
+    if let Some(ref tid) = parsed.table_id
+        && tid.is_empty()
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Table ID must not be empty",
+        )
+        .with_zod_field_error("tableId", "String must contain at least 1 character(s)")));
+    }
+    let trimmed_label = parsed
+        .label
+        .as_deref()
+        .map(str::trim)
+        .map(ToString::to_string);
+    if let Some(ref lbl) = trimmed_label
+        && js_string_len(lbl) > 80
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Label must be at most 80 characters",
+        )
+        .with_zod_field_error("label", "Label must be at most 80 characters")));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let ctx_clone = ctx.clone();
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let cmd = match begin_critical_command(
+            &db,
+            &ctx_clone,
+            &user,
+            &tenant_id,
+            "sales.splitDraft",
+            &raw_for_hash,
+        ) {
+            Ok(CriticalCommandGate::Cached(cached)) => {
+                return replay_sale_command(&db, &tenant_id, cached);
+            }
+            Ok(CriticalCommandGate::Proceed(c)) => c,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "sales.splitDraft",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let split_args = SplitDraftArgs {
+            tenant_id: &tenant_id,
+            actor_id: &user.id,
+            source_sale_id: &parsed.source_sale_id,
+            sale_item_ids: &parsed.sale_item_ids,
+            table_id: parsed.table_id.as_deref(),
+            label: trimmed_label.as_deref(),
+            operation_id: &cmd.envelope.operation_id,
+        };
+        let outcome = match db
+            .with_conn(|conn| split_draft_tx(conn, anchor.as_ref(), &split_args, &idem_guard))
+        {
+            Ok(o) => o,
+            Err(err) => {
+                let trpc_err = crate::procedures::restaurant_services::map_split_err(err);
+                return settle_failed_sale_command(
+                    &db,
+                    &tenant_id,
+                    "sales.splitDraft",
+                    &cmd,
+                    trpc_err,
+                );
+            }
+        };
+
+        let source_val = match hydrate_sale_response(&db, &tenant_id, &outcome.source_sale_id) {
+            Ok(v) => v,
+            Err(err) => {
+                return settle_failed_sale_command(&db, &tenant_id, "sales.splitDraft", &cmd, err);
+            }
+        };
+        let created_val = match hydrate_sale_response(&db, &tenant_id, &outcome.new_sale_id) {
+            Ok(v) => v,
+            Err(err) => {
+                return settle_failed_sale_command(&db, &tenant_id, "sales.splitDraft", &cmd, err);
+            }
+        };
+        let combined = json!({ "source": source_val, "created": created_val });
+        finish_critical_command_ok(&db, &tenant_id, "sales.splitDraft", &cmd, &combined, &[]);
+        ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(combined)))
     })
     .await;
 

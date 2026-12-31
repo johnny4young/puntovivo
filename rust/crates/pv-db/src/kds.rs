@@ -2174,7 +2174,7 @@ fn load_kitchen_sale_in_tx(
     })
 }
 
-fn adopt_legacy_kitchen_sale_in_tx(
+pub fn adopt_legacy_kitchen_sale_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,
@@ -2393,6 +2393,155 @@ pub fn reconcile_kitchen_sale_relocation_in_tx(
                 tenant_id,
                 actor_id,
                 action: "kds.order.relocated",
+                resource_type: "kds_order",
+                resource_id: &order_id,
+                before: Some(&before_audit),
+                after: Some(&after_audit),
+                metadata: Some(&meta),
+                operation_id: None,
+                id: None,
+                created_at: None,
+            },
+        )?;
+    }
+
+    Ok(changed_line_ids)
+}
+
+/// Voids active kitchen lines currently owned by `sale_id` (e.g. a cancelled
+/// draft after regrouping), appending `voided` events, outbox rows, and audit
+/// entries inside the caller's write transaction.
+pub fn reconcile_kitchen_sale_void_in_tx(
+    tx: &Transaction<'_>,
+    anchor: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    site_id: &str,
+    actor_id: &str,
+    sale_id: &str,
+    void_reason: &str,
+) -> Result<Vec<String>, KdsError> {
+    adopt_legacy_kitchen_sale_in_tx(tx, tenant_id, site_id, sale_id)?;
+    let limit = (KDS_MAX_LINES + 1) as i64;
+    let affected: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, order_id
+             FROM kds_order_lines
+             WHERE tenant_id = ?1 AND current_sale_id = ?2
+             LIMIT ?3",
+        )?;
+        stmt.query_map(params![tenant_id, sale_id, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if affected.is_empty() {
+        return Ok(Vec::new());
+    }
+    if affected.len() > KDS_MAX_LINES {
+        return Err(KdsError::Conflict {
+            error_code: "KDS_ORDER_LIMIT_EXCEEDED",
+            message: "Kitchen sale reconciliation exceeds its bound",
+        });
+    }
+    let sale = load_kitchen_sale_in_tx(tx, tenant_id, site_id, sale_id)?;
+    let mut order_ids: Vec<String> = Vec::new();
+    let mut ids_by_order: HashMap<String, HashSet<String>> = HashMap::new();
+    for (line_id, order_id) in affected {
+        if !ids_by_order.contains_key(&order_id) {
+            order_ids.push(order_id.clone());
+        }
+        ids_by_order.entry(order_id).or_default().insert(line_id);
+    }
+
+    let mut changed_line_ids: Vec<String> = Vec::new();
+    for order_id in order_ids {
+        let Some(ids) = ids_by_order.get(&order_id) else {
+            continue;
+        };
+        let order =
+            read_kds_order(tx, tenant_id, site_id, &order_id)?.ok_or(KdsError::NotFound {
+                error_code: "KDS_ORDER_NOT_FOUND",
+                message: "KDS order not found",
+            })?;
+        let before = load_kitchen_order_lines(tx, &order)?;
+        let mut changes: Vec<Value> = Vec::new();
+        let mut next_lines: Vec<KdsOrderLineRow> = Vec::with_capacity(before.len());
+        let now = now_iso_utc();
+        for line in before {
+            if !ids.contains(&line.id) || line.status == "voided" {
+                next_lines.push(line);
+                continue;
+            }
+            changes.push(json!({
+                "id": line.id,
+                "fromSaleId": line.current_sale_id,
+                "fromTableId": line.current_table_id,
+                "version": line.version,
+            }));
+            let next_ver = line.version + 1;
+            let updated = tx.execute(
+                "UPDATE kds_order_lines
+                 SET status = 'voided', voided_at = ?1, void_reason = ?2,
+                     version = ?3, updated_at = ?1
+                 WHERE id = ?4 AND tenant_id = ?5 AND order_id = ?6 AND version = ?7",
+                params![
+                    now,
+                    void_reason,
+                    next_ver,
+                    line.id,
+                    line.tenant_id,
+                    line.order_id,
+                    line.version,
+                ],
+            )?;
+            if updated != 1 {
+                return Err(stale_version(
+                    "Kitchen line changed before the action committed",
+                ));
+            }
+            let mut voided = line;
+            voided.status = "voided".to_string();
+            voided.version = next_ver;
+            voided.updated_at = now.clone();
+            next_lines.push(voided);
+        }
+        if changes.is_empty() {
+            continue;
+        }
+        let voided_ids: Vec<String> = changes
+            .iter()
+            .filter_map(|c| c.get("id").and_then(Value::as_str).map(String::from))
+            .collect();
+        let state_patch = compute_kitchen_order_state(&next_lines, actor_id);
+        let facts = json!({
+            "changes": changes,
+            "saleId": sale_id,
+            "tableId": sale.table_id,
+            "reason": void_reason,
+        });
+        let after = append_kitchen_event(
+            tx,
+            &order,
+            "voided",
+            Some(actor_id),
+            &facts,
+            Some(state_patch),
+        )?;
+        changed_line_ids.extend(voided_ids.iter().cloned());
+        let before_audit = json!({ "version": order.version, "status": order.status });
+        let after_audit = json!({ "version": after.version, "status": after.status });
+        let meta = json!({
+            "lineIds": voided_ids,
+            "saleId": sale_id,
+            "reason": void_reason,
+        });
+        write_audit_log_in_tx(
+            tx,
+            anchor,
+            &WriteAuditLogArgs {
+                tenant_id,
+                actor_id,
+                action: "kds.order.voided",
                 resource_type: "kds_order",
                 resource_id: &order_id,
                 before: Some(&before_audit),

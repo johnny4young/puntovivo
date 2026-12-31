@@ -72,6 +72,7 @@ pub mod reservations;
 pub mod restaurant_modifiers;
 pub mod restaurant_services;
 pub mod restaurant_settings;
+pub mod restaurant_split;
 pub mod restaurant_tables;
 pub mod sales;
 pub mod sales_create;

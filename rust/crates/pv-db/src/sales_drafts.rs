@@ -2368,7 +2368,7 @@ fn move_restaurant_check_in_tx(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ensure_restaurant_check_for_suspended_sale_in_tx(
+pub(crate) fn ensure_restaurant_check_for_suspended_sale_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,
