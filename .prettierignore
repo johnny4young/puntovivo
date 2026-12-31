@@ -1,2 +1,5 @@
 # db:generate writes these in canonical form; reformatting would churn the snapshot.
 packages/server/src/db/migrations/meta/
+
+# scripts/generate-rust-currency-formats.mjs writes one style per line.
+rust/crates/pv-db/src/currency_formats.json

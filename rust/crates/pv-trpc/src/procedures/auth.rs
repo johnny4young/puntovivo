@@ -13,8 +13,9 @@ use pv_db::auth::{
     resolve_password_change_state, rotate_refresh_family, update_user_password_hash,
 };
 use pv_db::auth_recovery::{
-    ChangePasswordError, RegisterDeviceError, RegisterDeviceParams, SwitchStaffError,
-    change_password_tx, find_switch_staff_target, logout_user_tx, register_device_tx,
+    ChangePasswordError, HashedRecoveryCodeEntry, RECOVERY_CODE_BATCH_SIZE, RegisterDeviceError,
+    RegisterDeviceParams, SwitchStaffError, change_password_tx, find_switch_staff_target,
+    generate_recovery_code_batch, logout_user_tx, normalize_recovery_code, register_device_tx,
     switch_staff_tx,
 };
 use pv_db::authority::{
@@ -22,6 +23,10 @@ use pv_db::authority::{
 };
 use pv_db::health::current_schema_version;
 use pv_db::idempotency::TxIdempotencyGuard;
+use pv_db::installation::{
+    CompleteInstallationParams, InstallationSetupController, InstallationSetupError,
+};
+use pv_db::modules::VERTICAL_PRESET_IDS;
 use pv_db::password_policy::resolve_password_policy;
 use pv_db::users::{PASSWORD_MAX_LENGTH, assert_password_meets_policy};
 use pv_db::{Connection, DbError, epoch_ms_to_iso_utc, js_string_len, now_epoch_ms, now_iso_utc};
@@ -41,8 +46,9 @@ use crate::security::{
     ACCESS_TOKEN_TTL_SECS, AuthTokenPayload, REFRESH_TOKEN_TTL_SECS, SessionCsrfIdentity,
     argon2_slot, create_session_csrf_token, dummy_password_hash_blocking,
     dummy_staff_pin_hash_blocking, format_clear_csrf_cookie, format_clear_refresh_cookie,
-    format_csrf_set_cookie, format_refresh_set_cookie, hash_password_blocking, is_valid_staff_pin,
-    needs_rehash, sign_jwt, staff_pin_credential, verify_password_blocking,
+    format_csrf_set_cookie, format_refresh_set_cookie, hash_password_blocking,
+    hash_password_with_slot, is_valid_csrf_token, is_valid_staff_pin, needs_rehash, sign_jwt,
+    staff_pin_credential, verify_password_blocking,
 };
 
 const REFRESH_RATE_LIMIT_MAX: u32 = 30;
@@ -1508,6 +1514,360 @@ pub async fn switchable_cashiers(state: &AppState, ctx: &RequestContext) -> Proc
 
     match res {
         Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// auth.setupStatus & auth.completeSetup
+// ============================================================================
+
+fn is_local_setup_origin(origin: Option<&str>) -> bool {
+    let Some(raw) = origin else {
+        return false;
+    };
+    if raw == "puntovivo-app://app" {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_ok = matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    host_ok && parsed.origin().ascii_serialization() == raw
+}
+
+fn assert_installation_setup_access(ctx: &RequestContext) -> Result<(), TrpcError> {
+    if !ctx.peer_is_loopback || !is_local_setup_origin(ctx.origin.as_deref()) {
+        return Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Create the installation owner from this computer, not a remote HTTP connection",
+        )
+        .with_error_code("SETUP_LOCAL_ACCESS_REQUIRED"));
+    }
+    let csrf_ok = match (ctx.csrf_cookie.as_deref(), ctx.csrf_header.as_deref()) {
+        (Some(cookie), Some(hdr))
+            if is_valid_csrf_token(cookie)
+                && is_valid_csrf_token(hdr)
+                && cookie.len() == hdr.len() =>
+        {
+            use subtle::ConstantTimeEq as _;
+            bool::from(cookie.as_bytes().ct_eq(hdr.as_bytes()))
+        }
+        _ => false,
+    };
+    if !csrf_ok {
+        return Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Reload the installation page before submitting again",
+        )
+        .with_error_code("SETUP_CSRF_REQUIRED"));
+    }
+    Ok(())
+}
+
+pub async fn setup_status(state: &AppState, _ctx: &RequestContext) -> ProcedureOutcome {
+    let db = state.db.clone();
+    let setup = state.installation_setup.clone();
+    let has_upstream = state.proxy.is_some();
+    let res = tokio::task::spawn_blocking(move || -> Result<Option<ProcedureOutput>, TrpcError> {
+        // In hybrid proxy mode, Fastify owns the launcher-retrieved setup token while setup is pending.
+        if has_upstream && !db.with_conn(|conn| InstallationSetupController::is_settled(conn))? {
+            return Ok(None);
+        }
+        let status = db.with_conn(|conn| setup.get_status(conn))?;
+        let val = serde_json::to_value(status)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(Some(ProcedureOutput::ok(val)))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(Some(out))) => ProcedureOutcome::Handled(Ok(out)),
+        Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+        Ok(Err(err)) => ProcedureOutcome::Handled(Err(err)),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawCompleteSetupInput {
+    token: String,
+    owner_name: String,
+    email: String,
+    password: String,
+    business_name: String,
+    site_name: String,
+    country_code: String,
+    preset_id: String,
+}
+
+fn map_setup_err(err: InstallationSetupError) -> TrpcError {
+    match err {
+        InstallationSetupError::AlreadyCompleted => TrpcError::new(
+            TrpcCode::Conflict,
+            "Installation setup is not available; sign in with the existing owner",
+        )
+        .with_error_code("SETUP_ALREADY_COMPLETED"),
+        InstallationSetupError::TokenInvalid => TrpcError::new(
+            TrpcCode::Unauthorized,
+            "The installation code is invalid or no longer available",
+        )
+        .with_error_code("SETUP_TOKEN_INVALID"),
+        InstallationSetupError::Busy => TrpcError::new(
+            TrpcCode::TooManyRequests,
+            "Installation setup is busy; retry shortly",
+        )
+        .with_error_code("SETUP_BUSY"),
+        InstallationSetupError::CountryInvalid => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Select a country from the installation catalog",
+        )
+        .with_error_code("SETUP_COUNTRY_INVALID"),
+        InstallationSetupError::Db(e) => TrpcError::from(e),
+    }
+}
+
+fn is_valid_setup_email(email: &str) -> bool {
+    if email.len() < 3 || email.len() > 254 || email.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+    {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) && labels
+        .last()
+        .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+pub async fn complete_setup(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    // In hybrid proxy mode, Fastify owns the installation capability token;
+    // `edge.rs` already enforced the loopback/proxy boundary before dispatch.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
+
+    if let Err(err) = check_procedure_rate_limit(
+        &state.config.db_path,
+        "auth.completeSetup",
+        &format!("ip={}", ctx.client_ip),
+        10,
+        60_000,
+    ) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+    if let Err(err) = assert_installation_setup_access(ctx) {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let parsed: RawCompleteSetupInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(i) => i,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid completeSetup input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Input is required",
+            )));
+        }
+    };
+
+    let token_hex = parsed.token.trim().to_ascii_lowercase();
+    if token_hex.len() != 64 || !token_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid installation token",
+        )
+        .with_zod_field_error("token", "Invalid installation token")));
+    }
+    let owner_name = parsed.owner_name.trim().to_string();
+    let business_name = parsed.business_name.trim().to_string();
+    let site_name = parsed.site_name.trim().to_string();
+    let email = parsed.email.trim().to_lowercase();
+    if owner_name.is_empty() || js_string_len(&owner_name) > 120 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid owner name",
+        )
+        .with_zod_field_error("ownerName", "Invalid owner name")));
+    }
+    if business_name.is_empty() || js_string_len(&business_name) > 120 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid business name",
+        )
+        .with_zod_field_error("businessName", "Invalid business name")));
+    }
+    if site_name.is_empty() || js_string_len(&site_name) > 120 {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid site name",
+        )
+        .with_zod_field_error("siteName", "Invalid site name")));
+    }
+    if !is_valid_setup_email(&email) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid email address",
+        )
+        .with_zod_field_error("email", "Invalid email address")));
+    }
+    let pwd_len = js_string_len(&parsed.password);
+    if !(PASSWORD_MIN_LENGTH_FLOOR..=PASSWORD_MAX_LENGTH).contains(&pwd_len) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Password does not meet length requirements",
+        )
+        .with_zod_field_error("password", "Password does not meet length requirements")));
+    }
+    if parsed.country_code.len() != 2
+        || !parsed.country_code.bytes().all(|b| b.is_ascii_uppercase())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid countryCode",
+        )
+        .with_zod_field_error("countryCode", "Invalid countryCode")));
+    }
+    if !VERTICAL_PRESET_IDS.contains(&parsed.preset_id.as_str()) {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid presetId",
+        )
+        .with_zod_field_error("presetId", "Invalid presetId")));
+    }
+
+    let db = state.db.clone();
+    let setup = state.installation_setup.clone();
+    let country_for_check = parsed.country_code.clone();
+    let begin_res = tokio::task::spawn_blocking(move || {
+        db.with_conn(|conn| setup.begin_complete(conn, &token_hex, &country_for_check))
+    })
+    .await;
+    let mut hashing_guard = match begin_res {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(err)) => return ProcedureOutcome::Handled(Err(map_setup_err(err))),
+        Err(e) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                format!("task join: {e}"),
+            )));
+        }
+    };
+
+    let recovery_codes = generate_recovery_code_batch(RECOVERY_CODE_BATCH_SIZE);
+    let password_plain = parsed.password;
+    let codes_for_hash = recovery_codes.clone();
+    let hash_res = async {
+        let permit = argon2_slot().await;
+        tokio::task::spawn_blocking(
+            move || -> Result<(String, Vec<HashedRecoveryCodeEntry>), String> {
+                let password_hash = hash_password_with_slot(&permit, &password_plain)?;
+                let mut entries = Vec::with_capacity(codes_for_hash.len());
+                for code in &codes_for_hash {
+                    let normalized = normalize_recovery_code(code);
+                    let code_hash = hash_password_with_slot(&permit, &normalized)?;
+                    entries.push(HashedRecoveryCodeEntry {
+                        id: pv_db::nanoid_21(),
+                        code_hash,
+                    });
+                }
+                Ok((password_hash, entries))
+            },
+        )
+        .await
+        .map_err(|e| format!("task join: {e}"))?
+    }
+    .await;
+
+    let (password_hash, recovery_entries) = match hash_res {
+        Ok(pair) => pair,
+        Err(msg) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::InternalServerError,
+                msg,
+            )));
+        }
+    };
+
+    let db = state.db.clone();
+    let setup = state.installation_setup.clone();
+    let anchor = state.audit_anchor.clone();
+    let country_code = parsed.country_code;
+    let preset_id = parsed.preset_id;
+    let tx_res = tokio::task::spawn_blocking(move || {
+        let result = db.with_immediate_tx(|tx| {
+            setup.complete_in_tx(
+                tx,
+                anchor.as_ref(),
+                &CompleteInstallationParams {
+                    owner_name: &owner_name,
+                    email: &email,
+                    password_hash: &password_hash,
+                    business_name: &business_name,
+                    site_name: &site_name,
+                    country_code: &country_code,
+                    preset_id: &preset_id,
+                    recovery_entries: &recovery_entries,
+                },
+            )
+        });
+        if result.is_ok() {
+            hashing_guard.mark_completed();
+        }
+        drop(hashing_guard);
+        result
+    })
+    .await;
+
+    match tx_res {
+        Ok(Ok(())) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
+            "created": true,
+            "recoveryCodes": recovery_codes,
+        })))),
+        Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_setup_err(err))),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

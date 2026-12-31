@@ -36,7 +36,7 @@ use crate::{DbError, nanoid_21, now_iso_utc};
 const EPSILON: f64 = 1e-9;
 const QUANTITY_EPSILON: f64 = 1e-6;
 const DAY_MS: f64 = 86_400_000.0;
-const LOT_COST_ADJUSTMENT_REFERENCE_PREFIX: &str = "lot-cost-adjustment:";
+pub(crate) const LOT_COST_ADJUSTMENT_REFERENCE_PREFIX: &str = "lot-cost-adjustment:";
 
 pub const DEFAULT_EXPIRY_DISCOUNT_TIERS: &[(i64, i64)] = &[(7, 30), (15, 20), (30, 10)];
 const TIER_MAX_DAYS_LIMIT: i64 = 365;
@@ -480,19 +480,19 @@ fn merge_receipt_status(
     "active"
 }
 
-struct StoredLotRow {
-    id: String,
-    site_id: String,
-    product_id: String,
-    lot_number: String,
-    expires_at: Option<String>,
-    on_hand: f64,
-    unit_cost: f64,
-    carrying_value_cents: Option<i64>,
-    valuation_quantity: Option<f64>,
-    valuation_version: i64,
-    status: String,
-    sync_version: Option<i64>,
+pub(crate) struct StoredLotRow {
+    pub(crate) id: String,
+    pub(crate) site_id: String,
+    pub(crate) product_id: String,
+    pub(crate) lot_number: String,
+    pub(crate) expires_at: Option<String>,
+    pub(crate) on_hand: f64,
+    pub(crate) unit_cost: f64,
+    pub(crate) carrying_value_cents: Option<i64>,
+    pub(crate) valuation_quantity: Option<f64>,
+    pub(crate) valuation_version: i64,
+    pub(crate) status: String,
+    pub(crate) sync_version: Option<i64>,
 }
 
 fn read_lot_by_scope(
@@ -2056,8 +2056,8 @@ fn is_lot_used_in(
     Ok(found.is_some())
 }
 
-fn get_untouched_lot_blocked_reason(
-    tx: &Transaction<'_>,
+pub(crate) fn get_untouched_lot_blocked_reason(
+    tx: &Connection,
     tenant_id: &str,
     lot: &StoredLotRow,
 ) -> Result<Option<&'static str>, DbError> {

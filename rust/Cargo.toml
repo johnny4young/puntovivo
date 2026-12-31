@@ -30,6 +30,7 @@ http-body-util = "0.1"
 icu_properties = "2"
 jsonwebtoken = "9"
 percent-encoding = "2"
+qrcode = { version = "0.15", default-features = false }
 rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 rfd = { version = "0.17", default-features = false, features = ["gtk3"] }

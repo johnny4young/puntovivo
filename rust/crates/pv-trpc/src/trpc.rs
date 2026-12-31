@@ -50,6 +50,8 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("auth.generateRecoveryCode", ProcedureKind::Mutation),
     ("auth.confirmRecoveryCodes", ProcedureKind::Mutation),
     ("auth.recoverWithCode", ProcedureKind::Mutation),
+    ("auth.setupStatus", ProcedureKind::Query),
+    ("auth.completeSetup", ProcedureKind::Mutation),
     ("sites.list", ProcedureKind::Query),
     ("sites.create", ProcedureKind::Mutation),
     ("sites.update", ProcedureKind::Mutation),
@@ -142,6 +144,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.void", ProcedureKind::Mutation),
     ("sales.summary", ProcedureKind::Query),
     ("sales.findByReceipt", ProcedureKind::Query),
+    ("sales.quotePromotions", ProcedureKind::Query),
     ("sales.listDrafts", ProcedureKind::Query),
     ("sales.electronicInvoiceAvailability", ProcedureKind::Query),
     ("sales.returnableToday", ProcedureKind::Query),
@@ -162,6 +165,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("companies.upsert", ProcedureKind::Mutation),
     ("companies.setLogo", ProcedureKind::Mutation),
     ("companies.updatePriceIncludesTax", ProcedureKind::Mutation),
+    ("companies.updateTelemetryOptIn", ProcedureKind::Mutation),
     ("discountSettings.get", ProcedureKind::Query),
     ("discountSettings.update", ProcedureKind::Mutation),
     ("surfaces.list", ProcedureKind::Query),
@@ -364,6 +368,19 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("inventory.adjustStock", ProcedureKind::Mutation),
     ("inventory.createMovement", ProcedureKind::Mutation),
     ("inventory.recordEntry", ProcedureKind::Mutation),
+    ("inventory.listCountSessions", ProcedureKind::Query),
+    ("inventory.getCountSession", ProcedureKind::Query),
+    ("inventory.listCountableProducts", ProcedureKind::Query),
+    (
+        "inventory.listReplenishmentSuggestions",
+        ProcedureKind::Query,
+    ),
+    ("inventory.resolveMovementSource", ProcedureKind::Query),
+    ("inventory.createCountSession", ProcedureKind::Mutation),
+    ("inventory.saveCountSession", ProcedureKind::Mutation),
+    ("inventory.submitCountSession", ProcedureKind::Mutation),
+    ("inventory.approveCountSession", ProcedureKind::Mutation),
+    ("inventory.rejectCountSession", ProcedureKind::Mutation),
     ("transfers.destinations", ProcedureKind::Query),
     ("transfers.list", ProcedureKind::Query),
     ("transfers.getById", ProcedureKind::Query),
@@ -372,11 +389,24 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("transfers.void", ProcedureKind::Mutation),
     ("reports.cash.reconciliation", ProcedureKind::Query),
     ("reports.receivables.negativeBalances", ProcedureKind::Query),
+    ("reports.dayClose.preview", ProcedureKind::Query),
     ("reports.dayClose.checklist", ProcedureKind::Query),
     ("reports.dayClose.signoff", ProcedureKind::Query),
     ("reports.dayClose.signoffMetadata", ProcedureKind::Query),
+    ("reports.dayClose.signOff", ProcedureKind::Mutation),
     ("reports.fiscal.listIntents", ProcedureKind::Query),
     ("reports.fiscal.list", ProcedureKind::Query),
+    ("reports.fiscal.getXml", ProcedureKind::Query),
+    ("reports.fiscal.getByCufe", ProcedureKind::Query),
+    ("reports.fiscal.retryDocument", ProcedureKind::Mutation),
+    ("reports.fiscal.retryIntent", ProcedureKind::Mutation),
+    ("reports.diagnostics.preview", ProcedureKind::Query),
+    ("reports.diagnostics.export", ProcedureKind::Query),
+    ("reports.accounting.settings", ProcedureKind::Query),
+    ("reports.accounting.updateAccounts", ProcedureKind::Mutation),
+    ("reports.accounting.rememberSite", ProcedureKind::Mutation),
+    ("reports.accounting.vouchers", ProcedureKind::Query),
+    ("reports.profit.margin", ProcedureKind::Query),
     ("auditLogs.verifyChain", ProcedureKind::Query),
     ("auditLogs.list", ProcedureKind::Query),
     ("auditLogs.sensitiveSummary", ProcedureKind::Query),
@@ -466,6 +496,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
         "receiptTemplates.variableAvailability",
         ProcedureKind::Query,
     ),
+    ("receiptTemplates.renderPreview", ProcedureKind::Query),
     ("setupReadiness.get", ProcedureKind::Query),
     ("setupReadiness.vertical", ProcedureKind::Query),
     ("setupReadiness.checkout", ProcedureKind::Query),
@@ -727,6 +758,7 @@ pub async fn handle_trpc(
 
     let mut response_cookies: Vec<HeaderValue> = Vec::new();
     let mut response_retry_after: Option<HeaderValue> = None;
+    let mut response_cache_control: Option<HeaderValue> = None;
     if let Some(c) = initial_csrf_cookie
         && let Ok(hv) = HeaderValue::from_str(&c)
     {
@@ -755,6 +787,13 @@ pub async fn handle_trpc(
 
         let input = inputs.get(idx).cloned().flatten();
         let is_command = ctx.command_envelope_header.is_some();
+        let is_setup_no_store = matches!(
+            proc_path.as_str(),
+            "auth.setupStatus" | "auth.completeSetup"
+        );
+        if is_setup_no_store {
+            response_cache_control = Some(HeaderValue::from_static("no-store"));
+        }
         match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
             ProcedureOutcome::Handled(Ok(out)) => {
                 response_cookies.extend(out.set_cookies);
@@ -798,24 +837,32 @@ pub async fn handle_trpc(
                     )
                     .await
                 {
-                    Ok((sub_items, sub_cookies, retry_after, sub_status)) => {
+                    Ok(forwarded) => {
                         if response_retry_after.is_none() {
-                            response_retry_after = retry_after;
+                            response_retry_after = forwarded.retry_after;
+                        }
+                        if let Some(cc) = forwarded.cache_control {
+                            let keep_no_store = response_cache_control
+                                .as_ref()
+                                .is_some_and(|cur| cur == "no-store");
+                            if !keep_no_store {
+                                response_cache_control = Some(cc);
+                            }
                         }
                         // Prepend Fastify sub-batch cookies so Rust-owned auth
                         // session/CSRF cookies (e.g. auth.login/refresh) stay authoritative.
-                        let mut merged_cookies = sub_cookies;
+                        let mut merged_cookies = forwarded.set_cookies;
                         merged_cookies.extend(response_cookies);
                         response_cookies = merged_cookies;
                         for (pos, &orig_idx) in fastify_indices.iter().enumerate() {
-                            let val = sub_items.get(pos).cloned().unwrap_or_else(|| {
+                            let val = forwarded.items.get(pos).cloned().unwrap_or_else(|| {
                                 TrpcError::new(
                                     TrpcCode::InternalServerError,
                                     "Missing upstream batch item",
                                 )
                                 .to_wire_json(Some(&paths[orig_idx]))
                             });
-                            let item_status = extract_item_status(&val, sub_status);
+                            let item_status = extract_item_status(&val, forwarded.status);
                             results[orig_idx] = Some((val, item_status));
                         }
                     }
@@ -866,7 +913,11 @@ pub async fn handle_trpc(
             .unwrap_or(Value::Null)
     };
 
-    json_response(status, body_value, response_cookies, response_retry_after)
+    let mut resp = json_response(status, body_value, response_cookies, response_retry_after);
+    if let Some(cc) = response_cache_control {
+        resp.headers_mut().insert(header::CACHE_CONTROL, cc);
+    }
+    resp
 }
 
 async fn dispatch_rust_procedure(
@@ -932,6 +983,8 @@ async fn dispatch_rust_procedure(
         "auth.recoverWithCode" => {
             procedures::auth_recovery::recover_with_code(state, ctx, input).await
         }
+        "auth.setupStatus" => procedures::auth::setup_status(state, ctx).await,
+        "auth.completeSetup" => procedures::auth::complete_setup(state, ctx, input).await,
         "sites.list" => procedures::bootstrap::sites_list(state, ctx, input).await,
         "sites.create" => procedures::sites::create(state, ctx, input).await,
         "sites.update" => procedures::sites::update(state, ctx, input).await,
@@ -1071,6 +1124,7 @@ async fn dispatch_rust_procedure(
         "sales.void" => procedures::sales::void_sale(state, ctx, input).await,
         "sales.summary" => procedures::sales::summary(state, ctx).await,
         "sales.findByReceipt" => procedures::sales::find_by_receipt(state, ctx, input).await,
+        "sales.quotePromotions" => procedures::sales::quote_promotions(state, ctx, input).await,
         "sales.listDrafts" => procedures::sales::sales_list_drafts(state, ctx, input).await,
         "sales.electronicInvoiceAvailability" => {
             procedures::sales::sales_electronic_invoice_availability(state, ctx).await
@@ -1100,6 +1154,9 @@ async fn dispatch_rust_procedure(
         "companies.setLogo" => procedures::companies::companies_set_logo(state, ctx, input).await,
         "companies.updatePriceIncludesTax" => {
             procedures::companies::companies_update_price_includes_tax(state, ctx, input).await
+        }
+        "companies.updateTelemetryOptIn" => {
+            procedures::companies::companies_update_telemetry_opt_in(state, ctx, input).await
         }
         "discountSettings.get" => procedures::companies::discount_settings_get(state, ctx).await,
         "discountSettings.update" => {
@@ -1476,6 +1533,37 @@ async fn dispatch_rust_procedure(
         "inventory.createMovement" => {
             procedures::inventory::inventory_create_movement(state, ctx, input).await
         }
+        "inventory.listCountSessions" => {
+            procedures::inventory_counts::list_count_sessions_handler(state, ctx, input).await
+        }
+        "inventory.getCountSession" => {
+            procedures::inventory_counts::get_count_session_handler(state, ctx, input).await
+        }
+        "inventory.listCountableProducts" => {
+            procedures::inventory_counts::list_countable_products_handler(state, ctx, input).await
+        }
+        "inventory.listReplenishmentSuggestions" => {
+            procedures::inventory_counts::list_replenishment_suggestions_handler(state, ctx, input)
+                .await
+        }
+        "inventory.resolveMovementSource" => {
+            procedures::inventory_counts::resolve_movement_source_handler(state, ctx, input).await
+        }
+        "inventory.createCountSession" => {
+            procedures::inventory_counts::create_count_session_handler(state, ctx, input).await
+        }
+        "inventory.saveCountSession" => {
+            procedures::inventory_counts::save_count_session_handler(state, ctx, input).await
+        }
+        "inventory.submitCountSession" => {
+            procedures::inventory_counts::submit_count_session_handler(state, ctx, input).await
+        }
+        "inventory.approveCountSession" => {
+            procedures::inventory_counts::approve_count_session_handler(state, ctx, input).await
+        }
+        "inventory.rejectCountSession" => {
+            procedures::inventory_counts::reject_count_session_handler(state, ctx, input).await
+        }
         "inventory.recordEntry" => {
             procedures::inventory::inventory_record_entry(state, ctx, input).await
         }
@@ -1491,6 +1579,9 @@ async fn dispatch_rust_procedure(
         "reports.receivables.negativeBalances" => {
             procedures::reports::receivables_negative_balances(state, ctx, input).await
         }
+        "reports.dayClose.preview" => {
+            procedures::reports_day_close::preview(state, ctx, input).await
+        }
         "reports.dayClose.checklist" => {
             procedures::reports::day_close_checklist(state, ctx, input).await
         }
@@ -1500,10 +1591,40 @@ async fn dispatch_rust_procedure(
         "reports.dayClose.signoffMetadata" => {
             procedures::reports::day_close_signoff_metadata(state, ctx, input).await
         }
+        "reports.dayClose.signOff" => {
+            procedures::reports_day_close::sign_off(state, ctx, input).await
+        }
         "reports.fiscal.listIntents" => {
             procedures::reports::fiscal_list_intents(state, ctx, input).await
         }
         "reports.fiscal.list" => procedures::reports::fiscal_list(state, ctx, input).await,
+        "reports.fiscal.getXml" => procedures::reports_fiscal::get_xml(state, ctx, input).await,
+        "reports.fiscal.getByCufe" => {
+            procedures::reports_fiscal::get_by_cufe(state, ctx, input).await
+        }
+        "reports.fiscal.retryDocument" => {
+            procedures::reports_fiscal::retry_document(state, ctx, input).await
+        }
+        "reports.fiscal.retryIntent" => {
+            procedures::reports_fiscal::retry_intent(state, ctx, input).await
+        }
+        "reports.diagnostics.preview" => {
+            procedures::reports_diagnostics::preview(state, ctx, input).await
+        }
+        "reports.diagnostics.export" => {
+            procedures::reports_diagnostics::export(state, ctx, input).await
+        }
+        "reports.accounting.settings" => procedures::reports_accounting::settings(state, ctx).await,
+        "reports.accounting.updateAccounts" => {
+            procedures::reports_accounting::update_accounts(state, ctx, input).await
+        }
+        "reports.accounting.rememberSite" => {
+            procedures::reports_accounting::remember_site(state, ctx, input).await
+        }
+        "reports.accounting.vouchers" => {
+            procedures::reports_accounting::vouchers(state, ctx, input).await
+        }
+        "reports.profit.margin" => procedures::reports_profit::margin(state, ctx, input).await,
         "auditLogs.verifyChain" => procedures::audit_logs::verify_chain(state, ctx).await,
         "auditLogs.list" => procedures::audit_logs::list(state, ctx, input).await,
         "auditLogs.sensitiveSummary" => {
@@ -1592,6 +1713,9 @@ async fn dispatch_rust_procedure(
         }
         "receiptTemplates.variableAvailability" => {
             procedures::receipt_templates::variable_availability(state, ctx).await
+        }
+        "receiptTemplates.renderPreview" => {
+            procedures::receipt_templates::render_preview(state, ctx, input).await
         }
         "setupReadiness.get" => procedures::setup_readiness::get(state, ctx).await,
         "setupReadiness.vertical" => procedures::setup_readiness::vertical(state, ctx).await,

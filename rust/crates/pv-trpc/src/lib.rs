@@ -13,6 +13,7 @@ pub mod trpc;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
@@ -21,6 +22,7 @@ use axum::middleware::{self, Next};
 use axum::routing::{any, get, post};
 use base64::Engine as _;
 use pv_db::audit::AuditAnchorKey;
+use pv_db::installation::InstallationSetupController;
 use pv_db::{DatabaseConfig, DbError, DbPool};
 use rand::RngCore;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -357,6 +359,7 @@ pub struct AppState {
     pub sse: SseHub,
     pub audit_anchor: Option<AuditAnchorKey>,
     pub rate_limiter: edge::RateLimiter,
+    pub installation_setup: Arc<InstallationSetupController>,
 }
 
 impl AppState {
@@ -368,6 +371,8 @@ impl AppState {
             .with_cache_size_kb(config.db_cache_size_kb)
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
         let db = DbPool::open(&db_cfg)?;
+        let installation_setup =
+            Arc::new(db.with_conn(|conn| InstallationSetupController::init(conn))?);
         let routes = RouteTable::wave1(&config.disabled_procedures);
         let proxy = config
             .upstream_fastify_url
@@ -385,7 +390,19 @@ impl AppState {
             sse: SseHub::new(),
             audit_anchor,
             rate_limiter: edge::RateLimiter::default(),
+            installation_setup,
         })
+    }
+
+    /// The code that completes setup here; behind Fastify only Fastify's own code works.
+    pub fn setup_token(&self) -> Option<String> {
+        if self.proxy.is_some() {
+            return None;
+        }
+        self.db
+            .with_conn(|conn| self.installation_setup.get_token(conn))
+            .ok()
+            .flatten()
     }
 }
 

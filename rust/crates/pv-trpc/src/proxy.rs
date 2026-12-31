@@ -39,6 +39,14 @@ pub struct FastifyProxy {
     authority_mode: String,
 }
 
+pub struct ForwardedSubBatch {
+    pub items: Vec<Value>,
+    pub set_cookies: Vec<HeaderValue>,
+    pub retry_after: Option<HeaderValue>,
+    pub cache_control: Option<HeaderValue>,
+    pub status: StatusCode,
+}
+
 impl FastifyProxy {
     pub fn new(upstream_base: impl Into<String>, authority_mode: impl Into<String>) -> Self {
         let base = upstream_base.into().trim_end_matches('/').to_string();
@@ -122,7 +130,7 @@ impl FastifyProxy {
 
     /// Forwards a sub-slice of a mixed tRPC batch to upstream Fastify and
     /// returns the decoded per-item JSON envelopes, any `Set-Cookie` headers,
-    /// an optional `Retry-After` header, and the HTTP status.
+    /// optional `Retry-After` / `Cache-Control` headers, and the HTTP status.
     pub async fn forward_trpc_subbatch(
         &self,
         method: &Method,
@@ -131,15 +139,7 @@ impl FastifyProxy {
         original_headers: &HeaderMap,
         client_ip: &str,
         is_batch: bool,
-    ) -> Result<
-        (
-            Vec<Value>,
-            Vec<HeaderValue>,
-            Option<HeaderValue>,
-            StatusCode,
-        ),
-        TrpcError,
-    > {
+    ) -> Result<ForwardedSubBatch, TrpcError> {
         let joined = paths.join(",");
         let mut target_url = format!("{}/api/trpc/{joined}", self.upstream_base);
         let req_method = match *method {
@@ -234,6 +234,10 @@ impl FastifyProxy {
             .headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
+        let cache_control = upstream_res
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok());
         let mut set_cookies = Vec::new();
         for val in upstream_res.headers().get_all(reqwest::header::SET_COOKIE) {
             if let Ok(hv) = HeaderValue::from_bytes(val.as_bytes()) {
@@ -266,7 +270,13 @@ impl FastifyProxy {
             vec![parsed]
         };
 
-        Ok((items, set_cookies, retry_after, status))
+        Ok(ForwardedSubBatch {
+            items,
+            set_cookies,
+            retry_after,
+            cache_control,
+            status,
+        })
     }
 }
 

@@ -18,6 +18,19 @@ pub fn round_money(value: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
+/// JS `value.toFixed(decimals)`: only an exact binary half rounds up, where `format!` rounds it to even.
+pub(crate) fn to_fixed(value: f64, decimals: usize) -> String {
+    let mut abs = value.abs();
+    let places = decimals.min(64) as i32;
+    let is_half =
+        (abs * 10_f64.powi(places)).fract() == 0.5 && (abs * 2_f64.powi(places + 1)).fract() == 0.0;
+    if is_half {
+        abs = abs.next_up();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    format!("{sign}{abs:.decimals$}")
+}
+
 const PRICE_OVERRIDE_EPSILON: f64 = 0.005;
 
 /// The slack absorbs IEEE-754 error at the boundary: `800 - 799.995` lands just below 0.005.

@@ -69,6 +69,8 @@ pub struct RequestContext {
     pub csrf_header: Option<String>,
     pub command_envelope_header: Option<String>,
     pub has_authorization_header: bool,
+    pub origin: Option<String>,
+    pub peer_is_loopback: bool,
 }
 
 pub fn first_header_trimmed(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -258,6 +260,13 @@ fn build_request_context_with_conn(
     let request_device_id = first_header_trimmed(headers, "x-device-id");
     let requested_site_id = first_header_trimmed(headers, "x-site-id");
     let has_authorization_header = headers.contains_key(axum::http::header::AUTHORIZATION);
+    let origin = first_header_trimmed(headers, "origin");
+    let peer_is_loopback = peer_addr.is_some_and(|addr| match addr.ip() {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    });
 
     let (user, created_at) = match (bearer, conn) {
         (Some(tok), Some(c)) => match verify_token_against_conn(c, jwt_secret, &tok, "access")? {
@@ -332,6 +341,8 @@ fn build_request_context_with_conn(
         csrf_header,
         command_envelope_header,
         has_authorization_header,
+        origin,
+        peer_is_loopback,
     })
 }
 
@@ -719,6 +730,13 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         "orders.getById" | "orders.void" | "orders.submitDraft" => Some(("orders", "id")),
         "purchases.createFromOrder" => Some(("orders", "orderId")),
         "inventory.getMovement" => Some(("inventory_movements", "id")),
+        "inventory.resolveMovementSource" => Some(("inventory_movements", "movementId")),
+        "inventory.getCountSession"
+        | "inventory.saveCountSession"
+        | "inventory.submitCountSession"
+        | "inventory.approveCountSession"
+        | "inventory.rejectCountSession" => Some(("inventory_count_sessions", "id")),
+        "sales.quotePromotions" => Some(("sales", "saleId")),
         "inventoryLots.adjustUntouchedUnitCost" | "inventoryLots.suggestDiscount" => {
             Some(("inventory_lots", "lotId"))
         }
@@ -769,7 +787,10 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "employeeShifts.attendance.export"
             | "employeeShifts.attendance.planActual.list"
             | "employeeShifts.attendance.costs"
+            | "inventory.listCountSessions"
             | "inventory.listMovements"
+            | "reports.accounting.vouchers"
+            | "reports.profit.margin"
             | "inventoryLots.activeSuggestions"
             | "inventoryLots.expiring"
             | "inventoryTransformations.list"

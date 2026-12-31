@@ -1,8 +1,9 @@
-//! Receipt template CRUD and variable-availability procedures:
-//! `receiptTemplates.{list,getById,create,update,delete,setDefault,duplicate,variableAvailability}`.
-//! (`receiptTemplates.renderPreview` stays on Fastify's ESC/POS + HTML renderer.)
+//! Receipt template CRUD, variable-availability, and live preview procedures:
+//! `receiptTemplates.{list,getById,create,update,delete,setDefault,duplicate,variableAvailability,renderPreview}`.
 
 use pv_db::js_string_len;
+use pv_db::locale::resolve_tenant_locale;
+use pv_db::receipt_renderer::{ReceiptRenderLabels, render_receipt_preview};
 use pv_db::receipt_templates::{
     RECEIPT_TEMPLATE_KINDS, ReceiptTemplateError, create_receipt_template_tx,
     delete_receipt_template_tx, duplicate_receipt_template_tx, get_receipt_template_by_id,
@@ -580,6 +581,225 @@ pub async fn variable_availability(state: &AppState, ctx: &RequestContext) -> Pr
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let out = db.with_conn(|conn| receipt_variable_availability(conn, &tenant_id))?;
         Ok(ProcedureOutput::ok(out))
+    })
+    .await;
+
+    match res {
+        Ok(inner) => ProcedureOutcome::Handled(inner),
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderPreviewInput {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    layout: Option<Value>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    labels: Option<ReceiptRenderLabels>,
+}
+
+fn validate_label_field(name: &str, value: &mut String, max_len: usize) -> Result<(), TrpcError> {
+    let trimmed = value.trim().to_string();
+    let len = trimmed.chars().count();
+    if len == 0 || len > max_len {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Invalid receipt label {name}: expected 1..={max_len} characters"),
+        ));
+    }
+    *value = trimmed;
+    Ok(())
+}
+
+fn validate_render_labels(labels: &mut ReceiptRenderLabels) -> Result<(), TrpcError> {
+    validate_label_field("documentTitle", &mut labels.document_title, 100)?;
+    validate_label_field("itemColumns.name", &mut labels.item_columns.name, 50)?;
+    validate_label_field("itemColumns.qty", &mut labels.item_columns.qty, 50)?;
+    validate_label_field(
+        "itemColumns.unitPrice",
+        &mut labels.item_columns.unit_price,
+        50,
+    )?;
+    validate_label_field(
+        "itemColumns.taxPercent",
+        &mut labels.item_columns.tax_percent,
+        50,
+    )?;
+    validate_label_field(
+        "itemColumns.discount",
+        &mut labels.item_columns.discount,
+        50,
+    )?;
+    validate_label_field("itemColumns.total", &mut labels.item_columns.total, 50)?;
+    validate_label_field(
+        "totalsLines.subtotal",
+        &mut labels.totals_lines.subtotal,
+        50,
+    )?;
+    validate_label_field(
+        "totalsLines.discount",
+        &mut labels.totals_lines.discount,
+        50,
+    )?;
+    validate_label_field(
+        "totalsLines.taxTotal",
+        &mut labels.totals_lines.tax_total,
+        50,
+    )?;
+    validate_label_field("totalsLines.taxIva", &mut labels.totals_lines.tax_iva, 50)?;
+    validate_label_field("totalsLines.taxInc", &mut labels.totals_lines.tax_inc, 50)?;
+    validate_label_field("totalsLines.tip", &mut labels.totals_lines.tip, 50)?;
+    validate_label_field(
+        "totalsLines.serviceCharge",
+        &mut labels.totals_lines.service_charge,
+        50,
+    )?;
+    validate_label_field(
+        "totalsLines.grandTotal",
+        &mut labels.totals_lines.grand_total,
+        50,
+    )?;
+    validate_label_field("tendersTable.method", &mut labels.tenders_table.method, 50)?;
+    validate_label_field(
+        "tendersTable.reference",
+        &mut labels.tenders_table.reference,
+        50,
+    )?;
+    validate_label_field("tendersTable.amount", &mut labels.tenders_table.amount, 50)?;
+    if let Some(ref mut received) = labels.tenders_table.received {
+        validate_label_field("tendersTable.received", received, 50)?;
+    }
+    validate_label_field("tendersTable.change", &mut labels.tenders_table.change, 50)?;
+    validate_label_field("tendersTable.points", &mut labels.tenders_table.points, 50)?;
+    validate_label_field(
+        "tendersTable.methods.cash",
+        &mut labels.tenders_table.methods.cash,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.card",
+        &mut labels.tenders_table.methods.card,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.transfer",
+        &mut labels.tenders_table.methods.transfer,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.credit",
+        &mut labels.tenders_table.methods.credit,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.loyalty",
+        &mut labels.tenders_table.methods.loyalty,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.storeCredit",
+        &mut labels.tenders_table.methods.store_credit,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.other",
+        &mut labels.tenders_table.methods.other,
+        50,
+    )?;
+    Ok(())
+}
+
+pub async fn render_preview(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "receiptTemplates.renderPreview") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    let mut parsed: RenderPreviewInput = match raw_input {
+        Some(v) => match serde_json::from_value(v) {
+            Ok(p) => p,
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    format!("Invalid renderPreview input: {e}"),
+                )));
+            }
+        },
+        None => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "renderPreview requires either an inline layout or a template id",
+            )));
+        }
+    };
+    if let Some(ref k) = parsed.kind
+        && !RECEIPT_TEMPLATE_KINDS.contains(&k.as_str())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid template kind",
+        )));
+    }
+    if let Some(ref layout) = parsed.layout
+        && let Err(msg) = validate_receipt_layout(layout)
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(TrpcCode::BadRequest, msg)));
+    }
+    if let Some(ref mut labels) = parsed.labels
+        && let Err(err) = validate_render_labels(labels)
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
+
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let (layout, kind) = if let Some(inline_layout) = parsed.layout {
+            (
+                inline_layout,
+                parsed.kind.unwrap_or_else(|| "sale".to_string()),
+            )
+        } else {
+            let Some(ref tid) = parsed.id else {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "renderPreview requires either an inline layout or a template id",
+                ));
+            };
+            if tid.is_empty() {
+                return Err(TrpcError::new(
+                    TrpcCode::BadRequest,
+                    "renderPreview requires either an inline layout or a template id",
+                ));
+            }
+            let persisted = db
+                .with_conn(|conn| get_receipt_template_by_id(conn, &tenant_id, tid))?
+                .ok_or_else(|| {
+                    TrpcError::new(TrpcCode::NotFound, "Receipt template not found")
+                        .with_error_code("RECEIPT_TEMPLATE_NOT_FOUND")
+                        .with_details(json!({ "templateId": tid }))
+                })?;
+            (persisted.layout, parsed.kind.unwrap_or(persisted.kind))
+        };
+
+        let locale = db.with_conn(|conn| resolve_tenant_locale(conn, &tenant_id))?;
+        let labels = parsed.labels.unwrap_or_default();
+        let rendered = render_receipt_preview(&layout, &kind, &locale, &labels);
+        Ok(ProcedureOutput::ok(json!({
+            "kind": kind,
+            "html": rendered.html,
+            "escposByteLength": rendered.escpos.len(),
+        })))
     })
     .await;
 
