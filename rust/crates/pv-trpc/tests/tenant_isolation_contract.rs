@@ -20,6 +20,7 @@ INSERT INTO users (id, tenant_id, email, name, password_hash, role)
 INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, tracks_lots, currency_code)
   VALUES ('{P}med', '{T}', '{P}Medicine', '{P}SKU', 1000, 500, 1, 1, 'COP'),
          ('{P}blister', '{T}', '{P}Blister', '{P}SKU-B', 100, 50, 1, 1, 'COP');
+UPDATE products SET embedding = '[1]', embedding_model = '{P}model' WHERE id = '{P}med';
 INSERT INTO pharmacy_product_profiles (product_id, tenant_id, active_ingredient, generic_name, concentration,
     dosage_form, presentation, doses_per_pack, sanitary_registration, sanitary_registration_normalized, classification)
   VALUES ('{P}med', '{T}', 'Amoxicilina', 'Amoxicilina', '500 mg', 'Tableta', 'Caja', 30, 'R1', 'R1', 'prescription'),
@@ -113,7 +114,7 @@ const FOREIGN: &str = "foreign-";
 
 fn config_with_two_tenants(dir: &std::path::Path, upstream: String) -> ServerConfig {
     let conn = seeded_shop();
-    let settings = r#"{"modules":{"companion":true,"operations-center":true,"events-api":true,"delivery":true}}"#;
+    let settings = r#"{"modules":{"companion":true,"operations-center":true,"events-api":true,"delivery":true,"semantic-search":true},"ai":{"enabled":true,"providerId":"ollama"}}"#;
     conn.execute_batch(&format!(
         "INSERT INTO tenants (id, name, slug, default_currency_code) VALUES ('foreign', 'foreign-Tenant', 'foreign', 'COP');
          INSERT INTO companies (id, tenant_id, name) VALUES ('foreign-co', 'foreign', 'foreign-Company');
@@ -157,10 +158,12 @@ fn foreign_rows(conn: &Connection) -> Vec<(String, Vec<Vec<SqlValue>>)> {
         .unwrap();
     tables
         .into_iter()
-        .map(|table| {
+        .map(|table| (table, "tenant_id"))
+        .chain([("tenants".to_string(), "id")])
+        .map(|(table, owner)| {
             let mut stmt = conn
                 .prepare(&format!(
-                    "SELECT * FROM \"{table}\" WHERE tenant_id = 'foreign' ORDER BY 1, 2"
+                    "SELECT * FROM \"{table}\" WHERE \"{owner}\" = 'foreign' ORDER BY 1, 2"
                 ))
                 .unwrap();
             let width = stmt.column_count();
@@ -202,11 +205,8 @@ async fn reads_never_return_records_of_another_tenant() {
             json!({ "countryCode": "CL", "tipoDte": "33" }),
             true,
         ),
-        (
-            "products.semanticSearch",
-            json!({ "query": "Medicine" }),
-            false,
-        ),
+        // `semanticSearch` reads no product in Rust; this is what does.
+        ("products.embeddingHealth", Value::Null, true),
         ("payments.peekOutbox", json!({}), true),
         ("payments.reconciliation", json!({}), true),
         ("payments.listProposals", json!({}), true),
@@ -328,6 +328,13 @@ async fn writes_by_id_never_touch_records_of_another_tenant() {
     let dir = tempfile::tempdir().unwrap();
     let config = config_with_two_tenants(dir.path(), mock_upstream().await);
     let conn = Connection::open(&config.db_path).unwrap();
+    let standalone = build_router(
+        AppState::open(ServerConfig {
+            upstream_fastify_url: None,
+            ..config.clone()
+        })
+        .unwrap(),
+    );
     let app = build_router(AppState::open(config).unwrap());
     let admin = login_with_device(&app, "own-adm@t.co").await;
 
@@ -382,6 +389,7 @@ async fn writes_by_id_never_touch_records_of_another_tenant() {
             "peripherals.retryHardwareOutbox",
             json!({ "id": "foreign-job" }),
         ),
+        ("fiscalSettings.updateCo", json!({ "enabled": false })),
         ("fiscalSettings.updateCl", json!({ "enabled": false })),
         ("fiscalSettings.updateMx", json!({ "enabled": false })),
         ("payments.retryOutbox", json!({ "outboxId": "foreign-po" })),
@@ -435,6 +443,14 @@ async fn writes_by_id_never_touch_records_of_another_tenant() {
             json!({ "siteId": "s", "id": "foreign-cancel", "expectedVersion": 1, "reason": reason }),
         ),
         (
+            "inventoryLots.receive",
+            json!({ "siteId": "s", "productId": "foreign-med", "lotNumber": "L9", "quantity": 1, "unitCost": 1 }),
+        ),
+        (
+            "inventoryLots.receive",
+            json!({ "siteId": "foreign-s", "productId": "own-med", "lotNumber": "L9", "quantity": 1, "unitCost": 1 }),
+        ),
+        (
             "pharmacy.revokeAuthorization",
             json!({ "id": "foreign-auth", "reason": reason }),
         ),
@@ -486,11 +502,20 @@ async fn writes_by_id_never_touch_records_of_another_tenant() {
     let mut before = foreign_rows(&conn);
     assert!(before.iter().filter(|(_, rows)| !rows.is_empty()).count() > 30);
     let (mut crossed, mut unexpected) = (Vec::new(), Vec::new());
-    for (path, input) in &writes {
-        let (status, body) = call_mutation(&app, &admin, path, input, Some(path)).await;
+    for (n, (path, input)) in writes.iter().enumerate() {
+        // With an upstream, Fastify does this one.
+        let app = match *path {
+            "fiscalSettings.updateCo" => &standalone,
+            _ => &app,
+        };
+        let operation = format!("{path}-{n}");
+        let (status, body) = call_mutation(app, &admin, path, input, Some(&operation)).await;
         // Anything but "not found" would mean the input stopped the call before the lookup.
         let expected = match *path {
-            "ownerPush.unsubscribe" | "fiscalSettings.updateCl" | "fiscalSettings.updateMx" => 200,
+            "ownerPush.unsubscribe"
+            | "fiscalSettings.updateCo"
+            | "fiscalSettings.updateCl"
+            | "fiscalSettings.updateMx" => 200,
             _ => 404,
         };
         if status != expected || body.to_string().contains("forwarded") {
