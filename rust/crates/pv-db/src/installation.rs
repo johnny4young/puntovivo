@@ -358,17 +358,15 @@ impl InstallationSetupController {
 
         // Seed initial unconfirmed recovery codes.
         tx.execute(
-            "UPDATE user_recovery_codes
-             SET revoked_at = ?1
-             WHERE tenant_id = ?2 AND user_id = ?3 AND used_at IS NULL AND revoked_at IS NULL",
-            params![now, tenant_id, owner_id],
+            "DELETE FROM account_recovery_codes WHERE user_id = ?1 AND tenant_id = ?2",
+            params![owner_id, tenant_id],
         )?;
         for entry in params.recovery_entries {
             tx.execute(
-                "INSERT INTO user_recovery_codes
-                 (id, tenant_id, user_id, kind, code_hash, expires_at, used_at, revoked_at, created_at, confirmed_at)
-                 VALUES (?1, ?2, ?3, 'owner_batch', ?4, NULL, NULL, NULL, ?5, NULL)",
-                params![nanoid_21(), tenant_id, owner_id, entry.code_hash, now],
+                "INSERT INTO account_recovery_codes
+                 (id, user_id, tenant_id, code_hash, kind, created_at, confirmed_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, 'standard', ?5, NULL, NULL)",
+                params![entry.id, owner_id, tenant_id, entry.code_hash, now],
             )?;
         }
 
