@@ -108,6 +108,8 @@ pub mod transfers;
 pub mod upload;
 pub mod users;
 pub mod whats_new;
+pub mod workforce_payroll;
+pub mod workforce_payroll_calc;
 
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};

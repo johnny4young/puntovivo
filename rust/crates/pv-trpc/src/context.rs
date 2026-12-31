@@ -816,16 +816,17 @@ fn is_optional_site_filter_path(path: &str) -> bool {
 }
 
 fn is_business_wide_procedure(path: &str) -> bool {
-    matches!(
-        path,
-        "companion.snapshot"
-            | "operations.morningRecap"
-            | "payments.listProposals"
-            | "payments.methodBreakdown"
-            | "payments.peekOutbox"
-            | "payments.reconciliation"
-            | "payments.reviewProposal"
-    )
+    path.starts_with("workforce.payroll.")
+        || matches!(
+            path,
+            "companion.snapshot"
+                | "operations.morningRecap"
+                | "payments.listProposals"
+                | "payments.methodBreakdown"
+                | "payments.peekOutbox"
+                | "payments.reconciliation"
+                | "payments.reviewProposal"
+        )
 }
 
 /// Centralized paired-terminal site confinement mirroring `confineToPairedSite`

@@ -79,6 +79,7 @@ pub mod users;
 pub mod whats_new;
 pub mod workforce_availability;
 pub mod workforce_contracts;
+pub mod workforce_payroll;
 pub mod workforce_schedule_plans;
 pub mod workforce_shift_swaps;
 pub mod workforce_time_off;

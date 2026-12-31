@@ -576,6 +576,36 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ),
     ("workforce.schedulePlans.discard", ProcedureKind::Mutation),
     ("workforce.schedulePlans.publish", ProcedureKind::Mutation),
+    ("workforce.payroll.policy.status", ProcedureKind::Query),
+    (
+        "workforce.payroll.policy.setAnnualOverride",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.payroll.profiles.list", ProcedureKind::Query),
+    ("workforce.payroll.profiles.get", ProcedureKind::Query),
+    ("workforce.payroll.profiles.events", ProcedureKind::Query),
+    ("workforce.payroll.profiles.create", ProcedureKind::Mutation),
+    ("workforce.payroll.profiles.end", ProcedureKind::Mutation),
+    (
+        "workforce.payroll.profiles.replace",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.payroll.profiles.void", ProcedureKind::Mutation),
+    ("workforce.payroll.periods.list", ProcedureKind::Query),
+    ("workforce.payroll.periods.get", ProcedureKind::Query),
+    ("workforce.payroll.periods.create", ProcedureKind::Mutation),
+    ("workforce.payroll.periods.close", ProcedureKind::Mutation),
+    ("workforce.payroll.runs.list", ProcedureKind::Query),
+    ("workforce.payroll.runs.get", ProcedureKind::Query),
+    ("workforce.payroll.runs.revision", ProcedureKind::Query),
+    ("workforce.payroll.runs.preparation", ProcedureKind::Query),
+    ("workforce.payroll.runs.create", ProcedureKind::Mutation),
+    (
+        "workforce.payroll.runs.recalculate",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.payroll.runs.review", ProcedureKind::Mutation),
+    ("workforce.payroll.runs.approve", ProcedureKind::Mutation),
     ("operations.acknowledgeAlert", ProcedureKind::Mutation),
     ("operations.retryAlertDelivery", ProcedureKind::Mutation),
     ("ownerPush.status", ProcedureKind::Query),
@@ -1883,6 +1913,69 @@ async fn dispatch_rust_procedure(
         }
         "workforce.schedulePlans.publish" => {
             procedures::workforce_schedule_plans::publish(state, ctx, input).await
+        }
+        "workforce.payroll.policy.status" => {
+            procedures::workforce_payroll::policy_status(state, ctx).await
+        }
+        "workforce.payroll.policy.setAnnualOverride" => {
+            procedures::workforce_payroll::policy_set_annual_override(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.list" => {
+            procedures::workforce_payroll::profiles_list(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.get" => {
+            procedures::workforce_payroll::profiles_get(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.events" => {
+            procedures::workforce_payroll::profiles_events(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.create" => {
+            procedures::workforce_payroll::profiles_create(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.end" => {
+            procedures::workforce_payroll::profiles_end(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.replace" => {
+            procedures::workforce_payroll::profiles_replace(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.void" => {
+            procedures::workforce_payroll::profiles_void(state, ctx, input).await
+        }
+        "workforce.payroll.periods.list" => {
+            procedures::workforce_payroll::periods_list(state, ctx, input).await
+        }
+        "workforce.payroll.periods.get" => {
+            procedures::workforce_payroll::periods_get(state, ctx, input).await
+        }
+        "workforce.payroll.periods.create" => {
+            procedures::workforce_payroll::periods_create(state, ctx, input).await
+        }
+        "workforce.payroll.periods.close" => {
+            procedures::workforce_payroll::periods_close(state, ctx, input).await
+        }
+        "workforce.payroll.runs.list" => {
+            procedures::workforce_payroll::runs_list(state, ctx, input).await
+        }
+        "workforce.payroll.runs.get" => {
+            procedures::workforce_payroll::runs_get(state, ctx, input).await
+        }
+        "workforce.payroll.runs.revision" => {
+            procedures::workforce_payroll::runs_revision(state, ctx, input).await
+        }
+        "workforce.payroll.runs.preparation" => {
+            procedures::workforce_payroll::runs_preparation(state, ctx, input).await
+        }
+        "workforce.payroll.runs.create" => {
+            procedures::workforce_payroll::runs_create(state, ctx, input).await
+        }
+        "workforce.payroll.runs.recalculate" => {
+            procedures::workforce_payroll::runs_recalculate(state, ctx, input).await
+        }
+        "workforce.payroll.runs.review" => {
+            procedures::workforce_payroll::runs_review(state, ctx, input).await
+        }
+        "workforce.payroll.runs.approve" => {
+            procedures::workforce_payroll::runs_approve(state, ctx, input).await
         }
         "ownerPush.status" => procedures::owner_push::status(state, ctx, input).await,
         "ownerPush.subscribe" => procedures::owner_push::subscribe(state, ctx, input).await,
