@@ -1206,6 +1206,19 @@ async fn restaurant_split_draft_equal_shared_line_and_regroup_preserve_money_and
             "COP split check must be whole peso: {tot}"
         );
     }
+
+    // Fastify links only the regroup entry to its operation.
+    let linked: String = Connection::open(&shop.config.db_path)
+        .unwrap()
+        .query_row(
+            "SELECT group_concat(action) FROM audit_logs
+             WHERE operation_id IS NOT NULL
+               AND (action LIKE 'restaurant%' OR action = 'sale.splitDraft')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(linked, "restaurant.checks.regrouped");
 }
 
 #[tokio::test]
@@ -1407,6 +1420,111 @@ async fn restaurant_open_check_add_round_modifier_bom_kds_and_reservation_seatin
         .unwrap();
     assert_eq!(cheese_on_hand, 9.5);
     assert_eq!(res_status, "seated");
+
+    // The parked draft matches the row, audit entry and sync payload Fastify writes.
+    let (label, receipt_version): (String, Option<i64>) = verify_conn
+        .query_row(
+            "SELECT suspended_label, receipt_identity_snapshot_version FROM sales",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(label, "Mesa Patio 7");
+    assert_eq!(receipt_version, None);
+    let audits_with_operation: i64 = verify_conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs
+             WHERE action IN ('sale.park', 'restaurant_check.round_added')
+               AND operation_id IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits_with_operation, 0);
+    let created_payload: String = verify_conn
+        .query_row(
+            "SELECT payload FROM sync_outbox WHERE entity_type = 'sales' AND operation = 'create'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let created_payload: Value = serde_json::from_str(&created_payload).unwrap();
+    assert_eq!(created_payload["paymentStatus"], "pending");
+    assert!(created_payload["cashSessionId"].is_string());
+}
+
+#[tokio::test]
+async fn restaurant_orders_leave_tax_overrides_and_invalid_input_to_fastify() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES ('tbl-tax', 't', 's', 'Mesa 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tax_rate, tax_kind, tracks_stock, is_active)
+           VALUES ('p-inc', 't', 'Almuerzo', 'ALM-1', 10800, 4000, 8, 'inc', 0, 1);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+           VALUES ('uxp-inc', 'p-inc', 'un', 1, 10800, 1);",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+    let conn = Connection::open(&shop.config.db_path).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    let reservations = "SELECT COUNT(*) FROM idempotency_keys";
+    let sales = "SELECT COUNT(*) FROM sales";
+    let item = |tax_rate: Value| {
+        json!({
+            "productId": "p-inc", "unitId": "un", "quantity": 1,
+            "unitPrice": 10800, "taxRate": tax_rate,
+        })
+    };
+    let order = |label: &str, tax_rate: Value| {
+        json!({
+            "tableId": "tbl-tax", "guestCount": 2, "checkLabel": label,
+            "items": [item(tax_rate)],
+        })
+    };
+    // No upstream is configured, so a delegated call ends in the proxy's own 404.
+    let is_delegated = |st: StatusCode, body: &Value| {
+        st == StatusCode::NOT_FOUND && body.to_string().contains("No procedure found")
+    };
+    let open = "restaurantServices.openCheck";
+    let reserved = count(reservations);
+    for (case, input) in [
+        ("rate override", order("A", json!(0))),
+        ("label over 80 characters", order(&"a".repeat(81), json!(8))),
+    ] {
+        let (st, body) = call_mutation(&app, &cashier, open, &input, case).await;
+        assert!(is_delegated(st, &body), "{case}: {body}");
+        assert_eq!(count(reservations), reserved, "{case}");
+        assert_eq!(count(sales), 0, "{case}");
+    }
+
+    // The web client always sends the catalog rate; accents count as one character each.
+    let input = order(&"\u{f3}".repeat(80), json!(8));
+    let (st, opened) = call_mutation(&app, &cashier, open, &input, "catalog rate").await;
+    assert_eq!(st, StatusCode::OK, "catalog rate: {opened}");
+    assert_eq!(opened["result"]["data"]["taxAmount"], 800.0);
+
+    let check_id: String = conn
+        .query_row("SELECT id FROM restaurant_checks", [], |r| r.get(0))
+        .unwrap();
+    let round = |tax_rate: Value| {
+        json!({
+            "tableId": "tbl-tax", "checkId": check_id, "expectedCheckVersion": 1,
+            "items": [item(tax_rate)],
+        })
+    };
+    let add = "restaurantServices.addRound";
+    let (st, body) = call_mutation(&app, &cashier, add, &round(json!(0)), "round rate").await;
+    assert!(is_delegated(st, &body), "round rate: {body}");
+
+    // Mexico cannot represent INC, so Fastify has to reject the line.
+    conn.execute(
+        "INSERT INTO tenant_locale_settings (tenant_id, country_code) VALUES ('t', 'MX')",
+        [],
+    )
+    .unwrap();
+    let (st, body) = call_mutation(&app, &cashier, add, &round(json!(8)), "round mx").await;
+    assert!(is_delegated(st, &body), "round mx: {body}");
+    assert_eq!(count("SELECT COUNT(*) FROM sale_items"), 1);
 }
 
 #[tokio::test]

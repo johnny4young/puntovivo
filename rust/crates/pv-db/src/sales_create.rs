@@ -367,6 +367,39 @@ pub fn is_retail_fast_path_input(input: &CreateSaleInput) -> bool {
     true
 }
 
+/// Mexico and Chile cannot represent every tax mix; Fastify rejects those sales.
+/// `ids_json` is a JSON array of product ids.
+pub(crate) fn has_unrepresentable_tax_mix(
+    conn: &Connection,
+    tenant_id: &str,
+    ids_json: &str,
+) -> Result<bool, DbError> {
+    if !matches!(
+        resolve_tenant_locale(conn, tenant_id)?
+            .country_code
+            .as_str(),
+        "MX" | "CL"
+    ) {
+        return Ok(false);
+    }
+    let unrepresentable: Option<String> = conn
+        .query_row(
+            "SELECT p.id FROM products p
+             LEFT JOIN product_tax_components c
+               ON c.tenant_id = p.tenant_id AND c.product_id = p.id
+             WHERE p.tenant_id = ?1
+               AND p.id IN (SELECT value FROM json_each(?2))
+               AND COALESCE(c.tax_rate, p.tax_rate) > 0
+             GROUP BY p.id
+             HAVING COUNT(*) > 1 OR SUM(COALESCE(c.tax_kind, p.tax_kind) <> 'iva') > 0
+             LIMIT 1",
+            params![tenant_id, ids_json],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(unrepresentable.is_some())
+}
+
 /// Checks tenant settings & product metadata BEFORE reserving the idempotency
 /// key so vertical/complex checkouts fall back cleanly to Fastify with zero
 /// side effects.
@@ -454,31 +487,8 @@ pub fn is_retail_fast_path_eligible(
         return Ok(false);
     }
 
-    // Mexico and Chile cannot represent every tax mix; Fastify rejects those sales.
-    if matches!(
-        resolve_tenant_locale(conn, tenant_id)?
-            .country_code
-            .as_str(),
-        "MX" | "CL"
-    ) {
-        let unrepresentable: Option<String> = conn
-            .query_row(
-                "SELECT p.id FROM products p
-                 LEFT JOIN product_tax_components c
-                   ON c.tenant_id = p.tenant_id AND c.product_id = p.id
-                 WHERE p.tenant_id = ?1
-                   AND p.id IN (SELECT value FROM json_each(?2))
-                   AND COALESCE(c.tax_rate, p.tax_rate) > 0
-                 GROUP BY p.id
-                 HAVING COUNT(*) > 1 OR SUM(COALESCE(c.tax_kind, p.tax_kind) <> 'iva') > 0
-                 LIMIT 1",
-                params![tenant_id, ids_json],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if unrepresentable.is_some() {
-            return Ok(false);
-        }
+    if has_unrepresentable_tax_mix(conn, tenant_id, &ids_json)? {
+        return Ok(false);
     }
 
     let has_pharmacy: Option<String> = conn

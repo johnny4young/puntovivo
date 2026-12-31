@@ -30,15 +30,16 @@ use crate::restaurant_services::{
     RESTAURANT_MAX_OPEN_ROUNDS,
 };
 use crate::sales_create::{
-    CreateSaleError, apply_inventory_balance_and_valuation_in_tx, resolve_header_snapshots,
-    resolve_tenant_currency_code, resolve_tier_unit_price, round_quantity_12, split_line_tax,
-    validate_fraction_policy,
+    CreateSaleError, apply_inventory_balance_and_valuation_in_tx, has_unrepresentable_tax_mix,
+    resolve_header_snapshots, resolve_tenant_currency_code, resolve_tier_unit_price,
+    round_quantity_12, split_line_tax, validate_fraction_policy,
 };
 use crate::sales_read::COMMAND_RESULT_REF_KEY;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 const QUANTITY_EPSILON: f64 = 1e-9;
+const TAX_RATE_EPSILON: f64 = 1e-9;
 const RESTAURANT_COURSE_KEYS: &[&str] = &["starter", "main", "dessert", "drink", "other"];
 
 #[derive(Debug)]
@@ -205,7 +206,7 @@ pub struct OrderModifierInput {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrderItemInput {
     pub product_id: String,
     pub unit_id: String,
@@ -329,6 +330,30 @@ pub fn is_restaurant_order_fast_path_eligible(
         .collect();
     if product_ids.is_empty() {
         return Ok(true);
+    }
+    // Fastify validates a rate that differs from the catalog; an equal one changes nothing.
+    for item in items {
+        let Some(requested) = item.tax_rate else {
+            continue;
+        };
+        let catalog: Option<f64> = conn
+            .query_row(
+                "SELECT COALESCE(
+                    (SELECT SUM(c.tax_rate) FROM product_tax_components c
+                     WHERE c.tenant_id = p.tenant_id AND c.product_id = p.id),
+                    p.tax_rate, 0)
+                 FROM products p WHERE p.tenant_id = ?1 AND p.id = ?2 LIMIT 1",
+                params![tenant_id, item.product_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if catalog.is_none_or(|rate| (rate - requested).abs() > TAX_RATE_EPSILON) {
+            return Ok(false);
+        }
+    }
+    let ids_json = serde_json::to_string(&product_ids).unwrap_or_else(|_| "[]".into());
+    if has_unrepresentable_tax_mix(conn, tenant_id, &ids_json)? {
+        return Ok(false);
     }
     let ph = (0..product_ids.len())
         .map(|i| format!("?{}", i + 2))
@@ -1395,12 +1420,17 @@ fn resolve_order_lines(
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if defs.is_empty() {
-            let rate = raw.tax_rate.unwrap_or(prod_tax_rate);
             let key = match &prod_vat_rate_id {
                 Some(vid) => format!("vat:{vid}"),
-                None => format!("legacy:{prod_tax_kind}:{rate:.6}"),
+                None => format!("legacy:{prod_tax_kind}:{prod_tax_rate:.6}"),
             };
-            defs.push((key, prod_vat_rate_id, prod_tax_kind.clone(), rate, 0));
+            defs.push((
+                key,
+                prod_vat_rate_id,
+                prod_tax_kind.clone(),
+                prod_tax_rate,
+                0,
+            ));
         }
         let total_tax_rate: f64 = defs.iter().map(|d| d.3).sum();
         let primary_tax_kind = defs[0].2.clone();
@@ -1531,10 +1561,6 @@ pub fn open_restaurant_check_tx(
     args: &OpenCheckArgs<'_>,
     idem_guard: &TxIdempotencyGuard<'_>,
 ) -> Result<OpenCheckOutcome, RestaurantOrderError> {
-    if !is_restaurant_order_fast_path_eligible(conn, args.tenant_id, args.table_id, args.items)? {
-        return Err(RestaurantOrderError::FallbackToFastify);
-    }
-
     // Pre-tx lookups (table site, active cash session, sequential, locale, header snapshots, items).
     let has_site = args.caller_site_id.is_some();
     let site_filter = args.caller_site_id.unwrap_or("");
@@ -1624,6 +1650,10 @@ pub fn open_restaurant_check_tx(
     let sale_id = nanoid_21();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A printer or product change since the caller's check still belongs to Fastify.
+    if !is_restaurant_order_fast_path_eligible(&tx, args.tenant_id, args.table_id, args.items)? {
+        return Err(RestaurantOrderError::FallbackToFastify);
+    }
 
     if !is_module_active_for_tenant(&tx, args.tenant_id, "dine-in")? {
         return Err(RestaurantOrderError::Forbidden {
@@ -1777,22 +1807,12 @@ pub fn open_restaurant_check_tx(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let suspended_label = check_label_clean
-        .clone()
-        .unwrap_or_else(|| table_name.clone());
 
     // Insert suspended draft sale row.
     tx.execute(
         "INSERT INTO sales (
             id, tenant_id, sale_number, customer_id, price_tier,
             customer_name_snapshot, site_name_snapshot, cashier_name_snapshot,
-            receipt_identity_snapshot_version, company_name_snapshot,
-            company_tax_id_snapshot, company_address_snapshot,
-            company_phone_snapshot, company_email_snapshot,
-            customer_tax_id_snapshot, receipt_presentation_snapshot_version,
-            receipt_template_id_snapshot, receipt_template_kind_snapshot,
-            receipt_template_name_snapshot, receipt_template_layout_snapshot,
-            receipt_logo_url_snapshot, receipt_locale_snapshot,
             subtotal, tax_amount, discount_amount, total, rounding_adjustment,
             currency_code, exchange_rate_at_sale, settle_currency_code,
             payment_method, payment_status, status, cash_session_id, table_id,
@@ -1801,18 +1821,11 @@ pub fn open_restaurant_check_tx(
          ) VALUES (
             ?1, ?2, ?3, NULL, ?4,
             ?5, ?6, ?7,
-            1, ?8,
-            ?9, ?10,
-            ?11, ?12,
-            ?13, 1,
-            ?14, ?15,
-            ?16, ?17,
-            ?18, ?19,
-            ?20, ?21, 0, ?22, 0,
-            ?23, 1, NULL,
-            'cash', 'pending', 'draft', ?24, ?25,
-            ?26, ?27, ?28,
-            ?27, 'pending', 1, ?26, ?26
+            ?8, ?9, 0, ?10, 0,
+            ?11, 1, NULL,
+            'cash', 'pending', 'draft', ?12, ?13,
+            ?14, ?15, ?16,
+            ?15, 'pending', 1, ?14, ?14
          )",
         params![
             sale_id,
@@ -1822,18 +1835,6 @@ pub fn open_restaurant_check_tx(
             snapshots.customer_name,
             snapshots.site_name,
             snapshots.cashier_name,
-            snapshots.company_name,
-            snapshots.company_tax_id,
-            snapshots.company_address,
-            snapshots.company_phone,
-            snapshots.company_email,
-            snapshots.customer_tax_id,
-            snapshots.template_id,
-            snapshots.template_kind,
-            snapshots.template_name,
-            snapshots.template_layout_json,
-            snapshots.company_logo_url,
-            snapshots.receipt_locale,
             subtotal,
             tax_amount,
             total,
@@ -1842,7 +1843,7 @@ pub fn open_restaurant_check_tx(
             table_id,
             now,
             args.actor_id,
-            suspended_label,
+            table_name,
         ],
     )?;
 
@@ -2444,7 +2445,7 @@ pub fn open_restaurant_check_tx(
             before: None,
             after: Some(&park_after),
             metadata: Some(&park_meta),
-            operation_id: Some(args.operation_id),
+            operation_id: None,
             id: None,
             created_at: None,
         },
@@ -2456,10 +2457,9 @@ pub fn open_restaurant_check_tx(
         "id": sale_id,
         "saleNumber": sale_number,
         "total": total,
-        "status": "draft",
-        "tableId": table_id,
         "siteId": table_site_id,
-        "syncVersion": 1,
+        "cashSessionId": active_session_id,
+        "paymentStatus": "pending",
     });
     enqueue_sync_in_tx(
         &tx,
@@ -2514,10 +2514,6 @@ pub fn add_restaurant_round_tx(
     args: &AddRoundArgs<'_>,
     idem_guard: &TxIdempotencyGuard<'_>,
 ) -> Result<AddRoundResult, RestaurantOrderError> {
-    if !is_restaurant_order_fast_path_eligible(conn, args.tenant_id, args.table_id, args.items)? {
-        return Err(RestaurantOrderError::FallbackToFastify);
-    }
-
     let has_site = args.caller_site_id.is_some();
     let site_filter = args.caller_site_id.unwrap_or("");
     let pre_table: Option<(String, String, String)> = conn
@@ -2607,6 +2603,10 @@ pub fn add_restaurant_round_tx(
     let now = now_iso_utc();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A printer or product change since the caller's check still belongs to Fastify.
+    if !is_restaurant_order_fast_path_eligible(&tx, args.tenant_id, args.table_id, args.items)? {
+        return Err(RestaurantOrderError::FallbackToFastify);
+    }
     if !is_module_active_for_tenant(&tx, args.tenant_id, "dine-in")? {
         return Err(RestaurantOrderError::Forbidden {
             error_code: "MODULE_NOT_ACTIVATED",
@@ -3420,7 +3420,7 @@ pub fn add_restaurant_round_tx(
             before: Some(&before_audit),
             after: Some(&after_audit),
             metadata: Some(&meta_val),
-            operation_id: Some(args.operation_id),
+            operation_id: None,
             id: None,
             created_at: None,
         },

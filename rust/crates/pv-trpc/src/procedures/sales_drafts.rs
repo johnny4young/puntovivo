@@ -38,7 +38,7 @@ use crate::envelope::{
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::kds::map_kds_err;
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn map_sales_draft_err(err: SalesDraftError) -> TrpcError {
     match err {
@@ -1889,8 +1889,21 @@ struct RawSplitDraftInput {
     source_sale_id: String,
     sale_item_ids: Vec<String>,
     table_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     label: Option<String>,
+}
+
+impl RawSplitDraftInput {
+    fn is_valid(&self) -> bool {
+        !self.source_sale_id.is_empty()
+            && (1..=200).contains(&self.sale_item_ids.len())
+            && self.sale_item_ids.iter().all(|id| !id.is_empty())
+            && self.table_id.as_deref().is_none_or(|id| !id.is_empty())
+            && self
+                .label
+                .as_deref()
+                .is_none_or(|label| js_string_len(label.trim()) <= 80)
+    }
 }
 
 pub async fn split_draft(
@@ -1909,82 +1922,19 @@ pub async fn split_draft(
         )));
     }
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Source sale ID is required",
-        )
-        .with_zod_field_error("sourceSaleId", "Source sale ID is required")));
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let has_table_id = raw_for_hash.get("tableId").is_some();
+    let Some(parsed) = serde_json::from_value::<RawSplitDraftInput>(raw_for_hash.clone())
+        .ok()
+        .filter(|input| has_table_id && input.is_valid())
+    else {
+        return ProcedureOutcome::FallbackToFastify;
     };
-    if let Some(obj) = raw_for_hash.as_object() {
-        if !obj.contains_key("tableId") {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "tableId is required",
-            )
-            .with_zod_field_error("tableId", "Required")));
-        }
-        if obj.get("label") == Some(&Value::Null) {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "label must be a string",
-            )
-            .with_zod_field_error("label", "Expected string, received null")));
-        }
-    }
-    let parsed: RawSplitDraftInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid sales.splitDraft input: {err}"),
-            )));
-        }
-    };
-    if parsed.source_sale_id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Source sale ID is required",
-        )
-        .with_zod_field_error("sourceSaleId", "Source sale ID is required")));
-    }
-    if parsed.sale_item_ids.is_empty() || parsed.sale_item_ids.len() > 200 {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "At least one sale item must be selected (max 200)",
-        )
-        .with_zod_field_error("saleItemIds", "Must contain between 1 and 200 items")));
-    }
-    if parsed.sale_item_ids.iter().any(String::is_empty) {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Sale item IDs must not be empty",
-        )
-        .with_zod_field_error("saleItemIds", "Sale item IDs must not be empty")));
-    }
-    if let Some(ref tid) = parsed.table_id
-        && tid.is_empty()
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Table ID must not be empty",
-        )
-        .with_zod_field_error("tableId", "String must contain at least 1 character(s)")));
-    }
     let trimmed_label = parsed
         .label
         .as_deref()
-        .map(str::trim)
-        .map(ToString::to_string);
-    if let Some(ref lbl) = trimmed_label
-        && js_string_len(lbl) > 80
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Label must be at most 80 characters",
-        )
-        .with_zod_field_error("label", "Label must be at most 80 characters")));
-    }
+        .map(|label| label.trim().to_string());
 
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();

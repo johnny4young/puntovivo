@@ -4,11 +4,13 @@
 use std::collections::HashSet;
 
 use pv_db::idempotency::TxIdempotencyGuard;
+use pv_db::js_string_len;
 use pv_db::kds::KdsError;
 use pv_db::modules::is_module_active_for_tenant;
 use pv_db::restaurant_ordering::{
     AddRoundArgs, DinerInput, OpenCheckArgs, OrderItemInput, ReservationRefInput,
-    RestaurantOrderError, add_restaurant_round_tx, open_restaurant_check_tx,
+    RestaurantOrderError, add_restaurant_round_tx, is_restaurant_order_fast_path_eligible,
+    open_restaurant_check_tx,
 };
 use pv_db::restaurant_services::{
     DEFAULT_PRECHECK_TIP_PERCENT, PrecheckBuildArgs, RestaurantServiceError,
@@ -28,9 +30,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, abort_critical_command_for_fallback, begin_critical_command_async,
-    finish_critical_command_err_async, finish_critical_command_ok,
-    try_abort_critical_command_for_fallback,
+    CriticalCommandGate, begin_critical_command_async, finish_critical_command_err_async,
+    finish_critical_command_ok, try_abort_critical_command_for_fallback,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
@@ -320,116 +321,107 @@ struct AddRoundInput {
     items: Vec<OrderItemInput>,
 }
 
-fn validate_diners_and_items(
+fn parse_valid<T: serde::de::DeserializeOwned>(
+    raw: &Value,
+    is_valid: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    serde_json::from_value(raw.clone()).ok().filter(is_valid)
+}
+
+/// Mirrors Zod's `.trim().min(1).max(max)`.
+fn is_trimmed_within(value: &str, max: usize) -> bool {
+    (1..=max).contains(&js_string_len(value.trim()))
+}
+
+impl OpenCheckInput {
+    fn is_valid(&self) -> bool {
+        !self.table_id.is_empty()
+            && (1..=200).contains(&self.guest_count)
+            && (1..=3).contains(&self.price_tier)
+            && [&self.check_label, &self.round_label]
+                .into_iter()
+                .flatten()
+                .all(|label| is_trimmed_within(label, 80))
+            && self
+                .reservation
+                .as_ref()
+                .is_none_or(|r| is_trimmed_within(&r.id, 128) && r.expected_version >= 1)
+            && are_diners_and_items_valid(&self.diners, &self.items, Some(self.guest_count))
+    }
+}
+
+impl AddRoundInput {
+    fn is_valid(&self) -> bool {
+        !self.table_id.is_empty()
+            && !self.check_id.is_empty()
+            && self.expected_check_version >= 1
+            && self
+                .round_label
+                .as_deref()
+                .is_none_or(|label| is_trimmed_within(label, 80))
+            && are_diners_and_items_valid(&self.diners, &self.items, None)
+    }
+}
+
+fn are_diners_and_items_valid(
     diners: &[DinerInput],
     items: &[OrderItemInput],
-    max_guest_count: Option<i64>,
-) -> Result<(), TrpcError> {
-    if items.is_empty() || items.len() > 200 {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "At least one item is required (max 200)",
-        ));
-    }
-    if diners.len() > 200 {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Too many diners (max 200)",
-        ));
-    }
-    if let Some(gc) = max_guest_count
-        && (diners.len() as i64) > gc
+    guest_count: Option<i64>,
+) -> bool {
+    if !(1..=200).contains(&items.len())
+        || diners.len() > 200
+        || guest_count.is_some_and(|count| diners.len() as i64 > count)
     {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Diner count cannot exceed the guest count",
-        ));
+        return false;
     }
     let mut seen_clients: HashSet<&str> = HashSet::new();
     let mut seen_seats: HashSet<i64> = HashSet::new();
-    for d in diners {
-        let cid = d.client_id.trim();
-        if cid.is_empty() || cid.len() > 80 || !seen_clients.insert(cid) {
-            return Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Diner ids must be unique and non-empty",
-            ));
-        }
-        if let Some(ref lbl) = d.label {
-            let t = lbl.trim();
-            if t.is_empty() || t.len() > 80 {
-                return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid diner label"));
-            }
-        }
-        if let Some(sn) = d.seat_number {
-            if !(1..=200).contains(&sn) || !seen_seats.insert(sn) {
-                return Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    "Diner seat numbers must be unique and within 1..=200",
-                ));
-            }
-            if let Some(gc) = max_guest_count
-                && sn > gc
-            {
-                return Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    "Diner seats cannot exceed the guest count",
-                ));
-            }
-        }
-    }
-
-    for item in items {
-        if item.product_id.is_empty()
-            || item.unit_id.is_empty()
-            || !item.quantity.is_finite()
-            || item.quantity <= 0.0
-            || !item.unit_price.is_finite()
-            || item.unit_price < 0.0
-            || !matches!(
-                item.course_key.as_str(),
-                "starter" | "main" | "dessert" | "drink" | "other"
-            )
-            || item.modifiers.len() > 20
-        {
-            return Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Invalid order item fields",
-            ));
-        }
-        if let Some(ref dcid) = item.diner_client_id
-            && !seen_clients.contains(dcid.trim())
-        {
-            return Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Order line references an unknown diner",
-            ));
-        }
-        let mut seen_mod_names: HashSet<String> = HashSet::new();
-        for m in &item.modifiers {
-            let nm = m.name.trim();
-            if nm.is_empty()
-                || nm.len() > 80
-                || !(1..=20).contains(&m.quantity)
-                || !m.unit_price_delta.is_finite()
-                || m.unit_price_delta < 0.0
-                || m.unit_price_delta > 1_000_000_000.0
-                || m.catalog_id.is_some() != m.catalog_version.is_some()
-                || (m.group_id.is_some() && m.catalog_id.is_none())
-                || m.catalog_id
+    let diners_valid = diners.iter().all(|d| {
+        is_trimmed_within(&d.client_id, 80)
+            && seen_clients.insert(d.client_id.trim())
+            && d.label
+                .as_deref()
+                .is_none_or(|label| is_trimmed_within(label, 80))
+            && d.seat_number.is_none_or(|seat| {
+                (1..=guest_count.unwrap_or(200)).contains(&seat) && seen_seats.insert(seat)
+            })
+    });
+    diners_valid
+        && items.iter().all(|item| {
+            let mut seen_names: HashSet<String> = HashSet::new();
+            !item.product_id.is_empty()
+                && !item.unit_id.is_empty()
+                && item.quantity.is_finite()
+                && item.quantity > 0.0
+                && item.unit_price.is_finite()
+                && item.unit_price >= 0.0
+                && item
+                    .notes
                     .as_deref()
-                    .is_some_and(|s| s.trim().is_empty() || s.len() > 128)
-                || m.catalog_version.is_some_and(|v| v < 1)
-                || !seen_mod_names.insert(nm.to_lowercase())
-            {
-                return Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    "Invalid modifier fields or duplicate modifier names",
-                ));
-            }
-        }
-    }
-    Ok(())
+                    .is_none_or(|notes| js_string_len(notes.trim()) <= 280)
+                && matches!(
+                    item.course_key.as_str(),
+                    "starter" | "main" | "dessert" | "drink" | "other"
+                )
+                && item
+                    .diner_client_id
+                    .as_deref()
+                    .is_none_or(|id| seen_clients.contains(id.trim()))
+                && item.modifiers.len() <= 20
+                && item.modifiers.iter().all(|m| {
+                    is_trimmed_within(&m.name, 80)
+                        && (1..=20).contains(&m.quantity)
+                        && (0.0..=1_000_000_000.0).contains(&m.unit_price_delta)
+                        && m.catalog_id.is_some() == m.catalog_version.is_some()
+                        && (m.group_id.is_none() || m.catalog_id.is_some())
+                        && [&m.catalog_id, &m.group_id]
+                            .into_iter()
+                            .flatten()
+                            .all(|id| is_trimmed_within(id, 128))
+                        && m.catalog_version.is_none_or(|v| v >= 1)
+                        && seen_names.insert(m.name.trim().to_lowercase())
+                })
+        })
 }
 
 async fn require_dine_in_manager(
@@ -1021,6 +1013,22 @@ struct SplitEqualInput {
     parts: i64,
 }
 
+impl SplitEqualInput {
+    fn is_valid(&self) -> bool {
+        !self.table_id.is_empty()
+            && !self.check_id.is_empty()
+            && self.expected_check_version >= 1
+            && (2..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&self.parts)
+    }
+}
+
+fn are_check_versions_valid(checks: &[CheckVersionView]) -> bool {
+    (1..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&(checks.len() as i64))
+        && checks
+            .iter()
+            .all(|c| !c.check_id.is_empty() && c.version >= 1)
+}
+
 pub async fn split_equal(
     state: &AppState,
     ctx: &RequestContext,
@@ -1032,49 +1040,12 @@ pub async fn split_equal(
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Input is required",
-        )));
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) = parse_valid::<SplitEqualInput>(&raw_for_hash, SplitEqualInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
     };
-    let parsed: SplitEqualInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid restaurantServices.splitEqual input: {err}"),
-            )));
-        }
-    };
-    if parsed.table_id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "tableId is required",
-        )
-        .with_zod_field_error("tableId", "tableId is required")));
-    }
-    if parsed.check_id.is_empty() {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "checkId is required",
-        )
-        .with_zod_field_error("checkId", "checkId is required")));
-    }
-    if parsed.expected_check_version < 1 {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid expectedCheckVersion",
-        )
-        .with_zod_field_error("expectedCheckVersion", "Must be >= 1")));
-    }
-    if !(2..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&parsed.parts) {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid parts",
-        )
-        .with_zod_field_error("parts", "Must be between 2 and 100")));
-    }
 
     let cmd = match begin_critical_command_async(
         &state.db,
@@ -1164,6 +1135,21 @@ struct SplitSharedLineInput {
     target_check_ids: Vec<Option<String>>,
 }
 
+impl SplitSharedLineInput {
+    fn is_valid(&self) -> bool {
+        let mut seen_targets: HashSet<&str> = HashSet::new();
+        !self.table_id.is_empty()
+            && !self.sale_item_id.is_empty()
+            && are_check_versions_valid(&self.checks)
+            && (2..=10).contains(&self.target_check_ids.len())
+            && self
+                .target_check_ids
+                .iter()
+                .flatten()
+                .all(|id| !id.is_empty() && seen_targets.insert(id))
+    }
+}
+
 pub async fn split_shared_line(
     state: &AppState,
     ctx: &RequestContext,
@@ -1175,53 +1161,13 @@ pub async fn split_shared_line(
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Input is required",
-        )));
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) =
+        parse_valid::<SplitSharedLineInput>(&raw_for_hash, SplitSharedLineInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
     };
-    let parsed: SplitSharedLineInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid restaurantServices.splitSharedLine input: {err}"),
-            )));
-        }
-    };
-    if parsed.table_id.is_empty()
-        || parsed.sale_item_id.is_empty()
-        || parsed.checks.is_empty()
-        || (parsed.checks.len() as i64) > RESTAURANT_REGROUP_MAX_ACCOUNTS
-        || parsed
-            .checks
-            .iter()
-            .any(|c| c.check_id.is_empty() || c.version < 1)
-        || !(2..=10).contains(&parsed.target_check_ids.len())
-        || parsed
-            .target_check_ids
-            .iter()
-            .any(|id| id.as_deref().is_some_and(str::is_empty))
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid restaurantServices.splitSharedLine input",
-        )));
-    }
-    let mut seen_targets: HashSet<&str> = HashSet::new();
-    for tid in parsed.target_check_ids.iter().flatten() {
-        if !seen_targets.insert(tid.as_str()) {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "A check can only receive one share of the same dish",
-            )
-            .with_zod_field_error(
-                "targetCheckIds",
-                "A check can only receive one share of the same dish",
-            )));
-        }
-    }
 
     let cmd = match begin_critical_command_async(
         &state.db,
@@ -1324,6 +1270,28 @@ struct RegroupChecksInput {
     plan: RawRegroupPlan,
 }
 
+impl RegroupChecksInput {
+    fn is_valid(&self) -> bool {
+        if self.table_id.is_empty() || !are_check_versions_valid(&self.checks) {
+            return false;
+        }
+        let RawRegroupPlan::Accounts { accounts } = &self.plan else {
+            return true;
+        };
+        let mut seen_checks: HashSet<&str> = HashSet::new();
+        (1..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&(accounts.len() as i64))
+            && accounts.iter().all(|acc| {
+                let target_valid = match acc.check_id.as_deref() {
+                    Some(id) => !id.is_empty() && seen_checks.insert(id),
+                    None => !acc.sale_item_ids.is_empty(),
+                };
+                target_valid
+                    && acc.sale_item_ids.len() <= 1000
+                    && acc.sale_item_ids.iter().all(|id| !id.is_empty())
+            })
+    }
+}
+
 pub async fn regroup_checks(
     state: &AppState,
     ctx: &RequestContext,
@@ -1335,80 +1303,25 @@ pub async fn regroup_checks(
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Input is required",
-        )));
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) =
+        parse_valid::<RegroupChecksInput>(&raw_for_hash, RegroupChecksInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
     };
-    let parsed: RegroupChecksInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid restaurantServices.regroupChecks input: {err}"),
-            )));
-        }
-    };
-    if parsed.table_id.is_empty()
-        || parsed.checks.is_empty()
-        || (parsed.checks.len() as i64) > RESTAURANT_REGROUP_MAX_ACCOUNTS
-        || parsed
-            .checks
-            .iter()
-            .any(|c| c.check_id.is_empty() || c.version < 1)
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid restaurantServices.regroupChecks input",
-        )));
-    }
+
     let plan = match parsed.plan {
         RawRegroupPlan::ByDiner => RegroupPlan::ByDiner,
-        RawRegroupPlan::Accounts { accounts } => {
-            if accounts.is_empty() || (accounts.len() as i64) > RESTAURANT_REGROUP_MAX_ACCOUNTS {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    "Invalid plan.accounts",
-                )));
-            }
-            let mut seen_cids: HashSet<&str> = HashSet::new();
-            let mut targets = Vec::with_capacity(accounts.len());
-            for acc in &accounts {
-                if let Some(ref cid) = acc.check_id {
-                    if cid.is_empty() {
-                        return ProcedureOutcome::Handled(Err(TrpcError::new(
-                            TrpcCode::BadRequest,
-                            "checkId must not be empty",
-                        )));
-                    }
-                    if !seen_cids.insert(cid.as_str()) {
-                        return ProcedureOutcome::Handled(Err(TrpcError::new(
-                            TrpcCode::BadRequest,
-                            "A check can appear only once in the plan",
-                        )));
-                    }
-                } else if acc.sale_item_ids.is_empty() {
-                    return ProcedureOutcome::Handled(Err(TrpcError::new(
-                        TrpcCode::BadRequest,
-                        "A new check needs at least one line",
-                    )));
-                }
-                if acc.sale_item_ids.len() > 1000
-                    || acc.sale_item_ids.iter().any(|id| id.is_empty())
-                {
-                    return ProcedureOutcome::Handled(Err(TrpcError::new(
-                        TrpcCode::BadRequest,
-                        "Invalid saleItemIds in regroup plan",
-                    )));
-                }
-                targets.push(RegroupAccountTarget {
-                    check_id: acc.check_id.clone(),
-                    sale_item_ids: acc.sale_item_ids.clone(),
-                });
-            }
-            RegroupPlan::Accounts(targets)
-        }
+        RawRegroupPlan::Accounts { accounts } => RegroupPlan::Accounts(
+            accounts
+                .into_iter()
+                .map(|acc| RegroupAccountTarget {
+                    check_id: acc.check_id,
+                    sale_item_ids: acc.sale_item_ids,
+                })
+                .collect(),
+        ),
     };
 
     let cmd = match begin_critical_command_async(
@@ -1488,6 +1401,27 @@ pub async fn regroup_checks(
     }
 }
 
+/// Hands `input` back only when Rust can execute the whole order natively.
+async fn keep_if_order_eligible<T: Send + 'static>(
+    state: &AppState,
+    tenant_id: &str,
+    input: T,
+    order: fn(&T) -> (&String, &Vec<OrderItemInput>),
+) -> Result<Option<T>, TrpcError> {
+    let db = state.db.clone();
+    let tenant_id = tenant_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let (table_id, items) = order(&input);
+        let eligible = db.with_conn(|conn| {
+            is_restaurant_order_fast_path_eligible(conn, &tenant_id, table_id, items)
+        })?;
+        Ok(eligible.then_some(input))
+    })
+    .await
+    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))?
+    .map_err(|err: pv_db::DbError| TrpcError::from(err).for_command())
+}
+
 pub async fn open_check(
     state: &AppState,
     ctx: &RequestContext,
@@ -1499,47 +1433,23 @@ pub async fn open_check(
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Input is required",
-        )));
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) = parse_valid::<OpenCheckInput>(&raw_for_hash, OpenCheckInput::is_valid)
+    else {
+        return ProcedureOutcome::FallbackToFastify;
     };
-    let parsed: OpenCheckInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid restaurantServices.openCheck input: {err}"),
-            )));
-        }
+
+    // Decide the fallback before reserving, so forwarding never meets a live lease.
+    let parsed = match keep_if_order_eligible(state, &tenant_id, parsed, |input| {
+        (&input.table_id, &input.items)
+    })
+    .await
+    {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return ProcedureOutcome::FallbackToFastify,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    if parsed.table_id.is_empty()
-        || !(1..=200).contains(&parsed.guest_count)
-        || !matches!(parsed.price_tier, 1..=3)
-        || parsed
-            .check_label
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty() || s.trim().len() > 80)
-        || parsed
-            .round_label
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty() || s.trim().len() > 80)
-        || parsed
-            .reservation
-            .as_ref()
-            .is_some_and(|r| r.id.trim().is_empty() || r.expected_version < 1)
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid restaurantServices.openCheck input",
-        )));
-    }
-    if let Err(err) =
-        validate_diners_and_items(&parsed.diners, &parsed.items, Some(parsed.guest_count))
-    {
-        return ProcedureOutcome::Handled(Err(err));
-    }
 
     let cmd = match begin_critical_command_async(
         &state.db,
@@ -1640,13 +1550,15 @@ pub async fn open_check(
                 }
             }
             Err(RestaurantOrderError::FallbackToFastify) => {
-                abort_critical_command_for_fallback(
+                match try_abort_critical_command_for_fallback(
                     &db,
                     &tenant_id,
                     "restaurantServices.openCheck",
                     &cmd,
-                );
-                ProcedureOutcome::FallbackToFastify
+                ) {
+                    Ok(()) => ProcedureOutcome::FallbackToFastify,
+                    Err(err) => ProcedureOutcome::Handled(Err(err)),
+                }
             }
             Err(err) => {
                 let trpc_err = map_order_err(err);
@@ -1683,37 +1595,22 @@ pub async fn add_round(
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
 
-    let Some(raw_for_hash) = raw_input else {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Input is required",
-        )));
+    let raw_for_hash = raw_input.unwrap_or(Value::Null);
+    // Fastify owns the schema error, which it reports after reserving the envelope.
+    let Some(parsed) = parse_valid::<AddRoundInput>(&raw_for_hash, AddRoundInput::is_valid) else {
+        return ProcedureOutcome::FallbackToFastify;
     };
-    let parsed: AddRoundInput = match serde_json::from_value(raw_for_hash.clone()) {
-        Ok(i) => i,
-        Err(err) => {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                format!("Invalid restaurantServices.addRound input: {err}"),
-            )));
-        }
-    };
-    if parsed.table_id.is_empty()
-        || parsed.check_id.is_empty()
-        || parsed.expected_check_version < 1
-        || parsed
-            .round_label
-            .as_deref()
-            .is_some_and(|s| s.trim().is_empty() || s.trim().len() > 80)
+
+    // Decide the fallback before reserving, so forwarding never meets a live lease.
+    let parsed = match keep_if_order_eligible(state, &tenant_id, parsed, |input| {
+        (&input.table_id, &input.items)
+    })
+    .await
     {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invalid restaurantServices.addRound input",
-        )));
-    }
-    if let Err(err) = validate_diners_and_items(&parsed.diners, &parsed.items, None) {
-        return ProcedureOutcome::Handled(Err(err));
-    }
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return ProcedureOutcome::FallbackToFastify,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
 
     let cmd = match begin_critical_command_async(
         &state.db,
@@ -1772,13 +1669,15 @@ pub async fn add_round(
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
             Err(RestaurantOrderError::FallbackToFastify) => {
-                abort_critical_command_for_fallback(
+                match try_abort_critical_command_for_fallback(
                     &db,
                     &tenant_id,
                     "restaurantServices.addRound",
                     &cmd,
-                );
-                ProcedureOutcome::FallbackToFastify
+                ) {
+                    Ok(()) => ProcedureOutcome::FallbackToFastify,
+                    Err(err) => ProcedureOutcome::Handled(Err(err)),
+                }
             }
             Err(err) => {
                 let trpc_err = map_order_err(err);
