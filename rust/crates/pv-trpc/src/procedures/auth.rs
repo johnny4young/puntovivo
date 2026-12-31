@@ -1638,17 +1638,10 @@ pub async fn complete_setup(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    // In hybrid proxy mode, Fastify owns the installation capability token;
+    // `edge.rs` already enforced the loopback/proxy boundary before dispatch.
     if state.proxy.is_some() {
-        let db = state.db.clone();
-        let setup = state.installation_setup.clone();
-        let pending = tokio::task::spawn_blocking(move || db.with_conn(|c| setup.is_pending(c)))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(false);
-        if pending {
-            return ProcedureOutcome::FallbackToFastify;
-        }
+        return ProcedureOutcome::FallbackToFastify;
     }
 
     if let Err(err) = check_procedure_rate_limit(

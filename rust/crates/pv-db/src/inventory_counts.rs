@@ -2869,10 +2869,10 @@ fn apply_count_identities_in_tx(
                     "INSERT INTO inventory_lot_events
                      (id, tenant_id, site_id, product_id, lot_id, event_type, previous_status,
                       next_status, quantity_snapshot, reason, reference_type, reference_id,
-                      actor_id, occurred_at, sync_status, sync_version, created_at)
+                      actor_id, occurred_at, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'quarantine', ?6, 'quarantined', ?7,
                              'Rediscovered depleted stock requires inspection after a physical count',
-                             'inventory_count', ?8, ?9, ?10, 'pending', 1, ?10)",
+                             'inventory_count', ?8, ?9, ?10, ?10)",
                     params![
                         ev_id,
                         meta.tenant_id,

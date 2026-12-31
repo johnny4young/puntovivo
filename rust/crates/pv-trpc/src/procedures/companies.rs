@@ -527,6 +527,11 @@ pub async fn companies_update_telemetry_opt_in(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    // In hybrid proxy mode, Fastify keeps an in-memory telemetry opt-in cache
+    // (`clearTelemetryOptInCacheForTenant`), so forward while upstream is attached.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
     let (user, tenant_id) =
         match require_tenant(&state.db, ctx, "companies.updateTelemetryOptIn", None) {
             Ok(pair) => (pair.0.clone(), pair.1.to_string()),
