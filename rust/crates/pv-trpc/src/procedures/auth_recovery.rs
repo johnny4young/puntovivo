@@ -148,6 +148,7 @@ pub async fn update_account_recovery_policy(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
     if let Err(err) = check_procedure_rate_limit(
+        &state.config,
         state.db.db_path_fingerprint(),
         "auth.updateAccountRecoveryPolicy",
         &format!("user={}", user.id),
@@ -341,6 +342,7 @@ pub async fn generate_recovery_code(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
     if let Err(err) = check_procedure_rate_limit(
+        &state.config,
         state.db.db_path_fingerprint(),
         "auth.generateRecoveryCode",
         &format!("user={}", user.id),
