@@ -1,0 +1,36 @@
+[package]
+name = "pv-keystore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes.workspace = true
+aes-gcm.workspace = true
+cbc.workspace = true
+hex.workspace = true
+pbkdf2.workspace = true
+rand.workspace = true
+sha1.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+base64.workspace = true
+serde_json.workspace = true
+keyring = { workspace = true, features = ["windows-native"] }
+windows-dpapi.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { workspace = true, features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[dev-dependencies]
+base64.workspace = true
+serde_json.workspace = true

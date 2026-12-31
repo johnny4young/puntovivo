@@ -324,9 +324,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
       - name: Lint
-        run: cargo clippy --locked -p pv-db -p pv-trpc --all-targets -- -D warnings
+        run: cargo clippy --locked -p pv-db -p pv-keystore -p pv-trpc --all-targets -- -D warnings
       - name: Test
-        run: cargo test --locked -p pv-db -p pv-trpc
+        run: cargo test --locked -p pv-db -p pv-keystore -p pv-trpc
       - name: Test the desktop setup script
         run: node --test crates/pv-desktop/tests/setup_bridge.test.mjs
 
