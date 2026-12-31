@@ -16,7 +16,7 @@
     "EXTERNAL_ORDER_STATE_INVALID": "El pedido o sus precios cambiaron. Recargue y revíselo antes de continuar.",
     "EXTERNAL_ORDER_NOT_FOUND": "El pedido o conector no está disponible en esta sede.",
     "EXTERNAL_ORDER_KEY_UNAVAILABLE": "El almacenamiento cifrado de conectores no está disponible. Primero configure la clave de cifrado del servidor.",
-    "EXTERNAL_ORDER_ACCEPT_UNAVAILABLE": "Esta versión todavía no puede aceptar pedidos externos. El pedido sigue pendiente y no se descontó inventario.",
+    "EXTERNAL_ORDER_ACCEPT_UNAVAILABLE": "Esta versión no acepta pedidos externos.",
     "EXTERNAL_ORDER_TEMPORARILY_UNAVAILABLE": "Los pedidos externos no están disponibles temporalmente. Reintente la misma operación."
   }
 }

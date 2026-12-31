@@ -399,6 +399,21 @@ async fn external_orders_full_lifecycle_connectors_ingress_quote_accept_cancel_r
         "EXTERNAL_ORDER_STATE_INVALID"
     );
 
+    let accept_keys = || -> i64 {
+        shop.state()
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM idempotency_keys WHERE operation_kind = 'externalOrders.accept'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(pv_db::DbError::from)
+            })
+            .unwrap()
+    };
+    let keys_before = accept_keys();
+
     // Without an upstream nobody can return or void the sale: the order stays as it was, so the
     // accept below still finds version 1 and the full stock.
     let (st, body) = call_mutation(
@@ -420,6 +435,7 @@ async fn external_orders_full_lifecycle_connectors_ingress_quote_accept_cancel_r
         body["error"]["data"]["errorCode"],
         "EXTERNAL_ORDER_ACCEPT_UNAVAILABLE"
     );
+    assert_eq!(accept_keys(), keys_before);
 
     let (st, body) = call_mutation(
         &app,
@@ -478,23 +494,25 @@ async fn external_orders_full_lifecycle_connectors_ingress_quote_accept_cancel_r
         "draft sale stamped checkout_completed_at"
     );
 
-    // Replay same accept command envelope -> returns same sale
-    let (st, replay_body) = call_mutation(
-        &app,
-        &manager,
-        "externalOrders.accept",
-        &json!({
-            "siteId": "s",
-            "id": order_row_id,
-            "expectedVersion": 1,
-            "fingerprint": fingerprint,
-            "confirmedLocalPricing": true
-        }),
-        Some("ext-accept-ok"),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "accept replay: {replay_body}");
-    assert_eq!(replay_body["result"]["data"]["id"], sale_id);
+    // The same command returns the same sale, also once the upstream is gone.
+    for app in [&app, &shop.router()] {
+        let (st, replay_body) = call_mutation(
+            app,
+            &manager,
+            "externalOrders.accept",
+            &json!({
+                "siteId": "s",
+                "id": order_row_id,
+                "expectedVersion": 1,
+                "fingerprint": fingerprint,
+                "confirmedLocalPricing": true
+            }),
+            Some("ext-accept-ok"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "accept replay: {replay_body}");
+        assert_eq!(replay_body["result"]["data"]["id"], sale_id);
+    }
 
     // 8. Connector sends order.cancelled -> cancel_requested
     let cancel_body = json!({

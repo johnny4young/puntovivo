@@ -1590,6 +1590,12 @@ pub async fn print_receipt(
             })))),
             // The outbox worker runs in Fastify, so without it nothing would print a queued job.
             Err(hw_err) if state.proxy.is_none() => {
+                // `system-fallback` has no field for the cause, and the message can hold a host.
+                tracing::warn!(
+                    error_code = hw_err.kind,
+                    peripheral_id,
+                    "receipt printer failed; the caller prints instead"
+                );
                 let value = if leaves_paper_in_doubt(Some(&json!({ "errorCode": hw_err.kind }))) {
                     json!({
                         "status": "fallback",

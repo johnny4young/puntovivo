@@ -6,7 +6,7 @@ mod common;
 mod support;
 
 use std::net::SocketAddr;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Router;
 use axum::body::Body;
@@ -1121,6 +1121,20 @@ async fn changes_that_wake_fastify_workers_are_forwarded_to_it() {
     }
 }
 
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[tokio::test]
 async fn a_failed_print_or_kick_is_queued_only_when_an_upstream_can_retry_it() {
     // The USB channel always fails before it writes.
@@ -1144,11 +1158,23 @@ async fn a_failed_print_or_kick_is_queued_only_when_an_upstream_can_retry_it() {
     // The web prints from the browser only when it reads `system-fallback`.
     let app = shop.router();
     let admin = login_with_device(&app, "m@t.co").await;
+    let log = Log::default();
+    let writer = log.clone();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let (_, body) = call_mutation(&app, &admin, "peripherals.printReceipt", &print, None).await;
+    drop(guard);
     assert_eq!(
         body["result"]["data"],
         json!({ "status": "system-fallback" })
     );
+    // The response has no field for the cause, so the log keeps it.
+    let lines = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(lines.contains("DRIVER_NOT_IMPLEMENTED"), "{lines}");
+    assert!(lines.contains("usb-prn"), "{lines}");
     let (_, body) = call_mutation(
         &app,
         &admin,

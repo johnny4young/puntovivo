@@ -16,7 +16,7 @@
     "EXTERNAL_ORDER_STATE_INVALID": "The order or its prices changed. Reload and review it before continuing.",
     "EXTERNAL_ORDER_NOT_FOUND": "The order or connector is not available at this site.",
     "EXTERNAL_ORDER_KEY_UNAVAILABLE": "Encrypted connector storage is unavailable. Configure the server encryption key first.",
-    "EXTERNAL_ORDER_ACCEPT_UNAVAILABLE": "This version cannot accept external orders yet. The order stays pending and no stock was used.",
+    "EXTERNAL_ORDER_ACCEPT_UNAVAILABLE": "This version does not accept external orders.",
     "EXTERNAL_ORDER_TEMPORARILY_UNAVAILABLE": "External orders are temporarily unavailable. Retry the same operation."
   }
 }

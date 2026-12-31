@@ -173,6 +173,17 @@ fn is_processing_lease_expired(locked_at: &str, now_ms: i64) -> bool {
     now_ms - dt.timestamp_millis() >= IDEMPOTENCY_PROCESSING_LEASE_MS
 }
 
+/// Whether the command already committed, without reserving its key.
+pub fn has_committed_result(
+    conn: &Connection,
+    lookup: &IdempotencyLookup<'_>,
+    now_ms: i64,
+) -> Result<bool, DbError> {
+    let now_iso = epoch_ms_to_iso_utc(now_ms);
+    Ok(find_key_row(conn, lookup)?
+        .is_some_and(|row| row.status == "succeeded" && row.expires_at > now_iso))
+}
+
 /// Atomically reserves `(tenant_id, device_id, idempotency_key, operation_kind)`
 /// inside a `BEGIN IMMEDIATE` transaction.
 pub fn reserve_idempotency_key(
