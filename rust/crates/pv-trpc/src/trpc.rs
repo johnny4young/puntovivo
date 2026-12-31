@@ -147,6 +147,7 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("sales.returnableToday", ProcedureKind::Query),
     ("sales.getForReprint", ProcedureKind::Mutation),
     ("sales.carryOver", ProcedureKind::Mutation),
+    ("sales.changeTable", ProcedureKind::Mutation),
     ("sales.previewDiscard", ProcedureKind::Query),
     ("sales.resume", ProcedureKind::Mutation),
     ("sales.suspend", ProcedureKind::Mutation),
@@ -1068,6 +1069,7 @@ async fn dispatch_rust_procedure(
         "sales.returnableToday" => procedures::sales_drafts::returnable_today(state, ctx).await,
         "sales.getForReprint" => procedures::sales_drafts::get_for_reprint(state, ctx, input).await,
         "sales.carryOver" => procedures::sales_drafts::carry_over(state, ctx, input).await,
+        "sales.changeTable" => procedures::sales_drafts::change_table(state, ctx, input).await,
         "sales.previewDiscard" => {
             procedures::sales_drafts::preview_discard(state, ctx, input).await
         }

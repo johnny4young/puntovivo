@@ -2113,3 +2113,297 @@ pub fn resend_kds_order_tx(
     tx.commit()?;
     Ok(projected.into_iter().next().expect("order projects"))
 }
+
+struct KitchenSaleScopeInfo {
+    table_id: Option<String>,
+    table_label: Option<String>,
+}
+
+fn load_kitchen_sale_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    sale_id: &str,
+) -> Result<KitchenSaleScopeInfo, KdsError> {
+    struct RawRow {
+        cash_session_id: Option<String>,
+        session_site_id: Option<String>,
+        table_id: Option<String>,
+        table_name: Option<String>,
+        suspended_label: Option<String>,
+    }
+    let row: Option<RawRow> = tx
+        .query_row(
+            "SELECT s.cash_session_id, cs.site_id, s.table_id, t.name, s.suspended_label
+             FROM sales s
+             LEFT JOIN cash_sessions cs
+               ON cs.id = s.cash_session_id AND cs.tenant_id = ?1 AND cs.site_id = ?2
+             LEFT JOIN restaurant_tables t
+               ON t.id = s.table_id AND t.tenant_id = ?1 AND t.site_id = ?2
+             WHERE s.id = ?3 AND s.tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id, site_id, sale_id],
+            |r| {
+                Ok(RawRow {
+                    cash_session_id: r.get(0)?,
+                    session_site_id: r.get(1)?,
+                    table_id: r.get(2)?,
+                    table_name: r.get(3)?,
+                    suspended_label: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(sale) = row else {
+        return Err(snapshot_invalid(
+            "Sale scope cannot be verified for kitchen submission",
+        ));
+    };
+    if (sale.cash_session_id.is_some() && sale.session_site_id.as_deref() != Some(site_id))
+        || (sale.table_id.is_some() && sale.table_name.is_none())
+        || (sale.cash_session_id.is_none() && sale.table_id.is_none())
+    {
+        return Err(snapshot_invalid(
+            "Sale scope cannot be verified for kitchen submission",
+        ));
+    }
+    let table_label = sale.table_name.or(sale.suspended_label);
+    Ok(KitchenSaleScopeInfo {
+        table_id: sale.table_id,
+        table_label,
+    })
+}
+
+fn adopt_legacy_kitchen_sale_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    sale_id: &str,
+) -> Result<(), KdsError> {
+    let limit = (KDS_MAX_LINES + 1) as i64;
+    let rows: Vec<KdsOrderRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, tenant_id, site_id, sale_id, table_id, table_label, sale_number,
+                    station, station_name, dispatch_key, snapshot_version, version,
+                    items_json, notes, status, created_at, ready_at, ready_by_user_id, updated_at
+             FROM kds_orders
+             WHERE tenant_id = ?1 AND site_id = ?2 AND sale_id = ?3 AND snapshot_version = 1
+             LIMIT ?4",
+        )?;
+        stmt.query_map(
+            params![tenant_id, site_id, sale_id, limit],
+            parse_kds_order_row,
+        )?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if rows.len() > KDS_MAX_LINES {
+        return Err(KdsError::Conflict {
+            error_code: "KDS_ORDER_LIMIT_EXCEEDED",
+            message: "Too many legacy kitchen tickets for one sale",
+        });
+    }
+    for row in rows {
+        adopt_legacy_kitchen_order(tx, row)?;
+    }
+    Ok(())
+}
+
+/// Relocates active kitchen lines owned by `sale_id` to match the sale's current
+/// table and label inside an existing write transaction.
+///
+/// Mirrors `reconcileKitchenSaleInTransaction` (non-void relocation path) in
+/// `packages/server/src/application/kds/sale-lifecycle.ts`.
+pub fn reconcile_kitchen_sale_relocation_in_tx(
+    tx: &Transaction<'_>,
+    anchor: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    site_id: &str,
+    actor_id: &str,
+    sale_id: &str,
+) -> Result<Vec<String>, KdsError> {
+    adopt_legacy_kitchen_sale_in_tx(tx, tenant_id, site_id, sale_id)?;
+    let limit = (KDS_MAX_LINES + 1) as i64;
+    let source_ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT si.id
+             FROM sale_items si
+             INNER JOIN sales s ON s.id = si.sale_id AND s.tenant_id = ?1
+             WHERE si.sale_id = ?2
+             LIMIT ?3",
+        )?;
+        stmt.query_map(params![tenant_id, sale_id, limit], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let affected: Vec<(String, String)> = if source_ids.is_empty() {
+        let mut stmt = tx.prepare(
+            "SELECT id, order_id
+             FROM kds_order_lines
+             WHERE tenant_id = ?1 AND current_sale_id = ?2
+             LIMIT ?3",
+        )?;
+        stmt.query_map(params![tenant_id, sale_id, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    } else {
+        let placeholders = (0..source_ids.len())
+            .map(|i| format!("?{}", i + 4))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, order_id
+             FROM kds_order_lines
+             WHERE tenant_id = ?1
+               AND (current_sale_id = ?2 OR source_sale_item_id IN ({placeholders}))
+             LIMIT ?3"
+        );
+        let mut p_vals: Vec<rusqlite::types::Value> = Vec::with_capacity(source_ids.len() + 3);
+        p_vals.push(rusqlite::types::Value::Text(tenant_id.to_string()));
+        p_vals.push(rusqlite::types::Value::Text(sale_id.to_string()));
+        p_vals.push(rusqlite::types::Value::Integer(limit));
+        for sid in &source_ids {
+            p_vals.push(rusqlite::types::Value::Text(sid.clone()));
+        }
+        let mut stmt = tx.prepare(&sql)?;
+        stmt.query_map(rusqlite::params_from_iter(p_vals), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    if affected.is_empty() {
+        return Ok(Vec::new());
+    }
+    if source_ids.len() > KDS_MAX_LINES || affected.len() > KDS_MAX_LINES {
+        return Err(KdsError::Conflict {
+            error_code: "KDS_ORDER_LIMIT_EXCEEDED",
+            message: "Kitchen sale reconciliation exceeds its bound",
+        });
+    }
+
+    let sale = load_kitchen_sale_in_tx(tx, tenant_id, site_id, sale_id)?;
+    let mut order_ids: Vec<String> = Vec::new();
+    let mut ids_by_order: HashMap<String, HashSet<String>> = HashMap::new();
+    for (line_id, order_id) in affected {
+        if !ids_by_order.contains_key(&order_id) {
+            order_ids.push(order_id.clone());
+        }
+        ids_by_order.entry(order_id).or_default().insert(line_id);
+    }
+
+    let mut changed_line_ids: Vec<String> = Vec::new();
+    for order_id in order_ids {
+        let Some(ids) = ids_by_order.get(&order_id) else {
+            continue;
+        };
+        let order =
+            read_kds_order(tx, tenant_id, site_id, &order_id)?.ok_or(KdsError::NotFound {
+                error_code: "KDS_ORDER_NOT_FOUND",
+                message: "KDS order not found",
+            })?;
+        let before = load_kitchen_order_lines(tx, &order)?;
+        let mut changes: Vec<Value> = Vec::new();
+        let mut next_lines: Vec<KdsOrderLineRow> = Vec::with_capacity(before.len());
+        let now = now_iso_utc();
+        for line in before {
+            if !ids.contains(&line.id) || line.status == "voided" {
+                next_lines.push(line);
+                continue;
+            }
+            if line.current_sale_id == sale_id
+                && line.current_table_id == sale.table_id
+                && line.current_table_label == sale.table_label
+            {
+                next_lines.push(line);
+                continue;
+            }
+            changes.push(json!({
+                "id": line.id,
+                "fromSaleId": line.current_sale_id,
+                "fromTableId": line.current_table_id,
+                "version": line.version,
+            }));
+            let next_ver = line.version + 1;
+            let updated = tx.execute(
+                "UPDATE kds_order_lines
+                 SET current_sale_id = ?1, current_table_id = ?2, current_table_label = ?3,
+                     version = ?4, updated_at = ?5
+                 WHERE id = ?6 AND tenant_id = ?7 AND order_id = ?8 AND version = ?9",
+                params![
+                    sale_id,
+                    sale.table_id,
+                    sale.table_label,
+                    next_ver,
+                    now,
+                    line.id,
+                    line.tenant_id,
+                    line.order_id,
+                    line.version,
+                ],
+            )?;
+            if updated != 1 {
+                return Err(stale_version(
+                    "Kitchen line changed before the action committed",
+                ));
+            }
+            let mut moved = line;
+            moved.current_sale_id = sale_id.to_string();
+            moved.current_table_id = sale.table_id.clone();
+            moved.current_table_label = sale.table_label.clone();
+            moved.version = next_ver;
+            moved.updated_at = now.clone();
+            next_lines.push(moved);
+        }
+
+        if changes.is_empty() {
+            continue;
+        }
+        let moved_ids: Vec<String> = changes
+            .iter()
+            .filter_map(|c| c.get("id").and_then(Value::as_str).map(String::from))
+            .collect();
+        let state_patch = compute_kitchen_order_state(&next_lines, actor_id);
+        let facts = json!({
+            "changes": changes,
+            "saleId": sale_id,
+            "tableId": sale.table_id,
+            "reason": Value::Null,
+        });
+        let after = append_kitchen_event(
+            tx,
+            &order,
+            "relocated",
+            Some(actor_id),
+            &facts,
+            Some(state_patch),
+        )?;
+        changed_line_ids.extend(moved_ids.iter().cloned());
+        let before_audit = json!({ "version": order.version, "status": order.status });
+        let after_audit = json!({ "version": after.version, "status": after.status });
+        let meta = json!({
+            "lineIds": moved_ids,
+            "saleId": sale_id,
+            "reason": Value::Null,
+        });
+        write_audit_log_in_tx(
+            tx,
+            anchor,
+            &WriteAuditLogArgs {
+                tenant_id,
+                actor_id,
+                action: "kds.order.relocated",
+                resource_type: "kds_order",
+                resource_id: &order_id,
+                before: Some(&before_audit),
+                after: Some(&after_audit),
+                metadata: Some(&meta),
+                operation_id: None,
+                id: None,
+                created_at: None,
+            },
+        )?;
+    }
+
+    Ok(changed_line_ids)
+}

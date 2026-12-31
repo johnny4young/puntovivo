@@ -831,3 +831,137 @@ async fn restaurant_services_table_state_markers_and_precheck() {
     assert_eq!(st, StatusCode::OK, "bill set: {marked}");
     assert!(marked["result"]["data"]["billRequestedAt"].is_string());
 }
+
+#[tokio::test]
+async fn sales_change_table_moves_service_relocates_kds_and_enforces_invariants() {
+    let shop = Shop::new(
+        "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
+           VALUES
+             ('tbl-src', 't', 's', 'Mesa 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-dst', 't', 's', 'Mesa VIP 5', 6, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-tiny', 't', 's', 'Barra 2', 2, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-held', 't', 's', 'Mesa Reservada', 6, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO restaurant_reservations (id, tenant_id, site_id, table_id, guest_name, party_size, starts_at, ends_at, status, arrived_at, version, created_at, updated_at)
+           VALUES ('res-held', 't', 's', 'tbl-held', 'Familia Perez', 4, '2026-12-30T11:00:00.000Z', '2026-12-30T14:00:00.000Z', 'arrived', '2026-12-30T11:05:00.000Z', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
+           VALUES ('p-steak', 't', 'Churrasco 300g', 'STK-1', 48000, 18000, 1, 1);
+         INSERT INTO sales (id, tenant_id, sale_number, cash_session_id, created_by, subtotal, tax_amount, discount_amount, service_charge_amount, total, status, table_id, suspended_at, suspended_by, suspended_label, currency_code)
+           VALUES ('sale-mv1', 't', 'V-0042', 'cs', 'u', 48000, 0, 0, 0, 48000, 'draft', 'tbl-src', '2026-12-30T12:00:00.000Z', 'u', 'Mesa 1', 'COP');
+         INSERT INTO sale_items (id, sale_id, product_id, unit_id, quantity, unit_price, total, product_name_snapshot)
+           VALUES ('si-mv1', 'sale-mv1', 'p-steak', 'un', 1, 48000, 48000, 'Churrasco 300g');
+         INSERT INTO restaurant_services (id, tenant_id, site_id, table_id, status, guest_count, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('svc-mv1', 't', 's', 'tbl-src', 'open', 4, 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_checks (id, tenant_id, service_id, sale_id, label, status, opened_by, opened_at, version, created_at, updated_at)
+           VALUES ('chk-mv1', 't', 'svc-mv1', 'sale-mv1', 'Mesa 1', 'open', 'u', '2026-12-30T12:00:00.000Z', 1, '2026-12-30T12:00:00.000Z', '2026-12-30T12:00:00.000Z');
+         INSERT INTO restaurant_check_lines (id, tenant_id, check_id, sale_item_id, created_at)
+           VALUES ('cl-mv1', 't', 'chk-mv1', 'si-mv1', '2026-12-30T12:00:00.000Z');
+         INSERT INTO kds_orders (id, tenant_id, site_id, sale_id, table_id, table_label, sale_number, station, station_name, dispatch_key, snapshot_version, version, items_json, status, created_at, updated_at)
+           VALUES ('kds-mv1', 't', 's', 'sale-mv1', 'tbl-src', 'Mesa 1', 'V-0042', 'main', 'Cocina', 'dk-mv1', 2, 1, '[{\"saleItemId\":\"si-mv1\",\"productId\":\"p-steak\",\"productName\":\"Churrasco 300g\",\"quantity\":1,\"unitLabel\":null,\"notes\":null,\"roundId\":null,\"roundLabel\":null,\"courseKey\":null,\"dinerLabel\":null,\"modifiers\":[]}]', 'pending', '2026-12-30T12:01:00.000Z', '2026-12-30T12:01:00.000Z');
+         INSERT INTO kds_order_lines (id, tenant_id, order_id, source_sale_item_id, product_id, product_name, quantity, modifiers, current_sale_id, current_table_id, current_table_label, status, version, created_at, updated_at)
+           VALUES ('kl-mv1', 't', 'kds-mv1', 'si-mv1', 'p-steak', 'Churrasco 300g', 1, '[]', 'sale-mv1', 'tbl-src', 'Mesa 1', 'pending', 1, '2026-12-30T12:01:00.000Z', '2026-12-30T12:01:00.000Z');",
+    );
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // 1) Cashier cannot move tables (manager/admin only).
+    let (st, forb) = call_mutation(
+        &app,
+        &cashier,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-mv1", "tableId": "tbl-dst" }),
+        "ct-cashier-forbid",
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "cashier forbidden: {forb}");
+
+    // 2) Normalized restaurant check cannot be detached (tableId: null).
+    let (st, detach) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-mv1", "tableId": null }),
+        "ct-detach-fail",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "detach rejected: {detach}");
+    assert_eq!(
+        detach["error"]["data"]["errorCode"],
+        "RESTAURANT_SERVICE_TABLE_REQUIRED"
+    );
+
+    // 3) Target table with arrived reservation hold is rejected.
+    let (st, held) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-mv1", "tableId": "tbl-held" }),
+        "ct-held-fail",
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "held rejected: {held}");
+    assert_eq!(held["error"]["data"]["errorCode"], "RESERVATION_TABLE_HELD");
+
+    // 4) Target table with insufficient seat_count for guest_count=4 is rejected.
+    let (st, cap) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-mv1", "tableId": "tbl-tiny" }),
+        "ct-cap-fail",
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "capacity rejected: {cap}");
+    assert_eq!(
+        cap["error"]["data"]["errorCode"],
+        "RESTAURANT_SERVICE_CAPACITY_EXCEEDED"
+    );
+
+    // 5) Valid move updates sale, restaurant_services, and relocates KDS line + event.
+    let (st, moved) = call_mutation(
+        &app,
+        &admin,
+        "sales.changeTable",
+        &json!({ "saleId": "sale-mv1", "tableId": "tbl-dst" }),
+        "ct-move-ok",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "changeTable ok: {moved}");
+    assert_eq!(moved["result"]["data"]["tableId"], "tbl-dst");
+    assert_eq!(moved["result"]["data"]["suspendedLabel"], "Mesa VIP 5");
+
+    // Verify source table is now empty and destination table owns the service.
+    let (st, src_state) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-src" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(src_state["result"]["data"]["service"].is_null());
+
+    let (st, dst_state) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-dst" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(dst_state["result"]["data"]["service"]["id"], "svc-mv1");
+    assert_eq!(dst_state["result"]["data"]["service"]["version"], 2);
+
+    // Verify KDS board reflects the relocated table label and incremented version.
+    let (st, board) = call_query(&app, &cashier, "kds.list", &json!({ "siteId": "s" })).await;
+    assert_eq!(st, StatusCode::OK, "kds.list after move: {board}");
+    assert_eq!(board["result"]["data"]["items"][0]["version"], 2);
+    assert_eq!(
+        board["result"]["data"]["items"][0]["items"][0]["currentTableId"],
+        "tbl-dst"
+    );
+    assert_eq!(
+        board["result"]["data"]["items"][0]["items"][0]["currentTableLabel"],
+        "Mesa VIP 5"
+    );
+}

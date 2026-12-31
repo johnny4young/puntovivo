@@ -11,6 +11,7 @@ use pv_db::DbPool;
 use pv_db::auth::SiteSelectionError;
 use pv_db::idempotency::{TxIdempotencyGuard, update_operation_summary};
 use pv_db::js_string_len;
+use pv_db::kds::KdsError;
 use pv_db::now_iso_utc;
 use pv_db::sales_draft_lifecycle::{
     CompleteDraftInput, CompleteDraftPaymentInput, DiscardDraftInput, DraftLifecycleError,
@@ -18,8 +19,9 @@ use pv_db::sales_draft_lifecycle::{
     is_discard_draft_fast_path_eligible,
 };
 use pv_db::sales_drafts::{
-    SalesDraftError, carry_draft_over_tx, is_suspend_fast_path_eligible, list_returnable_today,
-    preview_draft_discard, reprint_sale_tx, resume_sale_tx, suspend_retail_sale_tx,
+    SalesDraftError, carry_draft_over_tx, change_sale_table_tx, is_suspend_fast_path_eligible,
+    list_returnable_today, preview_draft_discard, reprint_sale_tx, resume_sale_tx,
+    suspend_retail_sale_tx,
 };
 use pv_db::sales_read::{
     GetSaleRecordOutcome, get_sale_record, resolve_sale_result_ref,
@@ -114,6 +116,89 @@ fn map_sales_draft_err(err: SalesDraftError) -> TrpcError {
         SalesDraftError::KdsSnapshotInvalid { message } => {
             TrpcError::new(TrpcCode::Conflict, message).with_error_code("KDS_SNAPSHOT_INVALID")
         }
+        SalesDraftError::ChangeTableInvalidStatus {
+            actual_status,
+            suspended,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "Only suspended draft sales can be moved between tables",
+        )
+        .with_error_code("SALE_CHANGE_TABLE_INVALID_STATUS")
+        .with_details(json!({
+            "operation": "changeTable",
+            "actualStatus": actual_status,
+            "suspended": suspended,
+        })),
+        SalesDraftError::ModuleNotActivated { module_id } => TrpcError::new(
+            TrpcCode::Forbidden,
+            format!("Module '{module_id}' is not activated for this tenant"),
+        )
+        .with_error_code("MODULE_NOT_ACTIVATED")
+        .with_details(json!({ "moduleId": module_id })),
+        SalesDraftError::RestaurantTableNotFound { message, details } => {
+            TrpcError::new(TrpcCode::NotFound, message)
+                .with_error_code("RESTAURANT_TABLE_NOT_FOUND")
+                .with_details(details)
+        }
+        SalesDraftError::RestaurantServiceTableRequired => TrpcError::new(
+            TrpcCode::BadRequest,
+            "A normalized restaurant check cannot be detached from its physical table",
+        )
+        .with_error_code("RESTAURANT_SERVICE_TABLE_REQUIRED"),
+        SalesDraftError::ReservationTableHeld => TrpcError::new(
+            TrpcCode::Conflict,
+            "Reservation is unavailable or has changed; refresh and review its state",
+        )
+        .with_error_code("RESERVATION_TABLE_HELD"),
+        SalesDraftError::RestaurantServiceCapacityExceeded {
+            guest_count,
+            seat_count,
+        } => TrpcError::new(
+            TrpcCode::BadRequest,
+            "The current party does not fit at the target table",
+        )
+        .with_error_code("RESTAURANT_SERVICE_CAPACITY_EXCEEDED")
+        .with_details(json!({
+            "guestCount": guest_count,
+            "seatCount": seat_count,
+        })),
+        SalesDraftError::RestaurantServicePartyReassignmentRequired { details } => TrpcError::new(
+            TrpcCode::Conflict,
+            "A shared restaurant party cannot be split or merged implicitly between tables",
+        )
+        .with_error_code("RESTAURANT_SERVICE_PARTY_REASSIGNMENT_REQUIRED")
+        .with_details(details),
+        SalesDraftError::RestaurantServiceLimitReached { message, details } => {
+            TrpcError::new(TrpcCode::Conflict, message)
+                .with_error_code("RESTAURANT_SERVICE_LIMIT_REACHED")
+                .with_details(details)
+        }
+        SalesDraftError::Kds(kds_err) => match kds_err {
+            KdsError::BadRequest {
+                error_code,
+                message,
+            } => TrpcError::new(TrpcCode::BadRequest, message).with_error_code(error_code),
+            KdsError::Forbidden {
+                error_code,
+                message,
+                details,
+            } => {
+                let err = TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
+                match details {
+                    Some(d) => err.with_details(d),
+                    None => err,
+                }
+            }
+            KdsError::NotFound {
+                error_code,
+                message,
+            } => TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code),
+            KdsError::Conflict {
+                error_code,
+                message,
+            } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
+            KdsError::Db(e) => TrpcError::from(e),
+        },
         SalesDraftError::FallbackRequired => {
             TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
         }
@@ -1670,6 +1755,146 @@ pub async fn complete_draft(
             }
             outcome
         }
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
+    }
+}
+
+// ============================================================================
+// sales.changeTable
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawChangeTableInput {
+    sale_id: String,
+    table_id: Option<String>,
+}
+
+pub async fn change_table(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "sales.changeTable", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only managers and administrators can perform this action",
+        )));
+    }
+
+    let Some(raw_for_hash) = raw_input else {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Sale ID is required",
+        )
+        .with_zod_field_error("saleId", "Sale ID is required")));
+    };
+    if raw_for_hash
+        .as_object()
+        .is_none_or(|o| !o.contains_key("tableId"))
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "tableId is required",
+        )
+        .with_zod_field_error("tableId", "Required")));
+    }
+    let parsed: RawChangeTableInput = match serde_json::from_value(raw_for_hash.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid sales.changeTable input: {err}"),
+            )));
+        }
+    };
+    if parsed.sale_id.is_empty() {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Sale ID is required",
+        )
+        .with_zod_field_error("saleId", "Sale ID is required")));
+    }
+    if let Some(ref tid) = parsed.table_id
+        && tid.is_empty()
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Table ID must not be empty",
+        )
+        .with_zod_field_error("tableId", "String must contain at least 1 character(s)")));
+    }
+
+    let db = state.db.clone();
+    let anchor = state.audit_anchor.clone();
+    let ctx_clone = ctx.clone();
+
+    let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let cmd = match begin_critical_command(
+            &db,
+            &ctx_clone,
+            &user,
+            &tenant_id,
+            "sales.changeTable",
+            &raw_for_hash,
+        ) {
+            Ok(CriticalCommandGate::Cached(cached)) => {
+                return replay_sale_command(&db, &tenant_id, cached);
+            }
+            Ok(CriticalCommandGate::Proceed(c)) => c,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
+        let idem_guard = TxIdempotencyGuard {
+            device_id: &cmd.device_id,
+            identity: cmd.identity(),
+            idempotency_key: &cmd.envelope.idempotency_key,
+            operation_kind: "sales.changeTable",
+            reservation_id: &cmd.reservation_id,
+            request_hash: &cmd.request_hash,
+        };
+        let tx_res = db.with_conn(|conn| {
+            change_sale_table_tx(
+                conn,
+                anchor.as_ref(),
+                &tenant_id,
+                &user.id,
+                &parsed.sale_id,
+                parsed.table_id.as_deref(),
+                &cmd.envelope.operation_id,
+                &idem_guard,
+            )
+        });
+        if let Err(err) = tx_res {
+            let trpc_err = map_sales_draft_err(err);
+            return settle_failed_sale_command(
+                &db,
+                &tenant_id,
+                "sales.changeTable",
+                &cmd,
+                trpc_err,
+            );
+        }
+
+        match hydrate_sale_response(&db, &tenant_id, &parsed.sale_id) {
+            Ok(val) => {
+                finish_critical_command_ok(&db, &tenant_id, "sales.changeTable", &cmd, &val, &[]);
+                ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
+            }
+            Err(err) => settle_failed_sale_command(&db, &tenant_id, "sales.changeTable", &cmd, err),
+        }
+    })
+    .await;
+
+    match res {
+        Ok(outcome) => outcome,
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
