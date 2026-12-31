@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::companies::parse_tenant_settings;
 use crate::employee_shifts::EmployeeShiftCommandMeta;
 use crate::idempotency::{complete_command_in_tx, hash_canonical_input};
 use crate::labor_policy::{duration_seconds, parse_workforce_date, zoned_wall_time_to_iso};
@@ -242,7 +243,7 @@ pub fn read_tenant_payroll_annual_overrides(
     let Some(Some(raw)) = settings_raw else {
         return Ok(BTreeMap::new());
     };
-    let Ok(Value::Object(settings)) = serde_json::from_str::<Value>(&raw) else {
+    let Value::Object(settings) = parse_tenant_settings(Some(&raw))? else {
         return Ok(BTreeMap::new());
     };
     let Some(Value::Object(raw_overrides)) = settings.get("payrollAnnualOverrides") else {
@@ -309,7 +310,7 @@ pub fn set_tenant_payroll_annual_override_tx(
     };
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let actor_row: Option<(String, i64)> = tx
+    let actor_row: Option<(String, Option<bool>)> = tx
         .query_row(
             "SELECT role, is_active FROM users WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
             params![actor_id, tenant_id],
@@ -317,7 +318,7 @@ pub fn set_tenant_payroll_annual_override_tx(
         )
         .optional()?;
     match actor_row {
-        Some((role, active)) if active != 0 && role == "admin" => {}
+        Some((role, Some(true))) if role == "admin" => {}
         _ => {
             return Err(PayrollError::OverrideForbidden(
                 "Only an active administrator can confirm annual payroll parameters".to_string(),
@@ -357,11 +358,11 @@ pub fn set_tenant_payroll_annual_override_tx(
         return Err(PayrollError::domain(PayrollReason::State));
     }
 
-    let mut existing_settings: Map<String, Value> = existing_settings_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default();
+    let mut existing_settings: Map<String, Value> =
+        parse_tenant_settings(existing_settings_raw.as_deref())?
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
 
     let mut raw_overrides: Map<String, Value> = existing_settings
         .get("payrollAnnualOverrides")
@@ -728,9 +729,9 @@ pub fn list_payroll_profiles(
             Ok(PayrollEmployeeProfileListItem {
                 profile,
                 user_name: r.get(27)?,
-                user_active: r.get::<_, i64>(28)? != 0,
+                user_active: r.get::<_, Option<bool>>(28)? == Some(true),
                 site_name: r.get(29)?,
-                site_active: r.get::<_, i64>(30)? != 0,
+                site_active: r.get::<_, Option<bool>>(30)? == Some(true),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -778,9 +779,9 @@ pub fn get_payroll_profile(
                 Ok(PayrollEmployeeProfileListItem {
                     profile,
                     user_name: r.get(27)?,
-                    user_active: r.get::<_, i64>(28)? != 0,
+                    user_active: r.get::<_, Option<bool>>(28)? == Some(true),
                     site_name: r.get(29)?,
-                    site_active: r.get::<_, i64>(30)? != 0,
+                    site_active: r.get::<_, Option<bool>>(30)? == Some(true),
                 })
             },
         )
@@ -2842,7 +2843,7 @@ fn load_related_labels(
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, Option<bool>>(2)? == Some(true),
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -2869,7 +2870,7 @@ fn load_related_labels(
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, Option<bool>>(2)? == Some(true),
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -3757,7 +3758,7 @@ pub fn get_payroll_run_revision(
                 blockers: parse_string_vec_col(&blockers_raw, 13)?,
                 created_at: r.get(14)?,
                 user_name: r.get(15)?,
-                user_active: r.get::<_, i64>(16)? != 0,
+                user_active: r.get::<_, Option<bool>>(16)? == Some(true),
                 concepts: Vec::new(),
                 sources: Vec::new(),
             })

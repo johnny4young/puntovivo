@@ -1480,3 +1480,85 @@ async fn payroll_preparation_fails_closed_on_malformed_correction_breaks_json() 
         "malformed breaks_json must fail closed: {prep}"
     );
 }
+
+#[tokio::test]
+async fn annual_override_never_replaces_settings_it_cannot_read() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let admin = login_with_device(&app, "admin@t.co").await;
+    let conn = shop.open_db();
+    let payload = json!({
+        "year": 2027, "minimumMonthlyWage": 1_900_000, "transportAssistance": 270_000,
+        "note": "Decreto SMMLV 2027 oficial"
+    });
+    // JavaScript can store half an emoji, which SQLite accepts and serde refuses.
+    for (settings, expected) in [
+        (
+            Some(r#"{"label":"\ud83d"}"#),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (None, StatusCode::OK),
+    ] {
+        conn.execute(
+            "UPDATE tenants SET settings = ?1 WHERE id = 't'",
+            [settings],
+        )
+        .unwrap();
+        let (st, body) = call_mutation(
+            &app,
+            &admin,
+            "workforce.payroll.policy.setAnnualOverride",
+            &payload,
+            &format!("override-{expected}"),
+        )
+        .await;
+        assert_eq!(st, expected, "{body}");
+        let after: Option<String> = conn
+            .query_row("SELECT settings FROM tenants WHERE id = 't'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        if expected == StatusCode::OK {
+            assert!(after.unwrap().contains("1900000"));
+        } else {
+            assert_eq!(after.as_deref(), settings);
+        }
+    }
+}
+
+#[tokio::test]
+async fn profiles_list_an_employee_whose_active_flag_was_never_set() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let admin = login_with_device(&app, "admin@t.co").await;
+    let (st, body) = call_mutation(
+        &app,
+        &admin,
+        "workforce.payroll.profiles.create",
+        &json!({
+            "profile": sample_profile("worker-a", "s", "2026-01-01"),
+            "reason": "Reviewed private payroll transport evidence",
+        }),
+        "prof-null-active",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    shop.open_db()
+        .execute_batch(
+            "UPDATE users SET is_active = NULL WHERE id = 'worker-a';
+             UPDATE sites SET is_active = NULL WHERE id = 's';",
+        )
+        .unwrap();
+    let (st, body) = call_query(
+        &app,
+        &admin,
+        "workforce.payroll.profiles.list",
+        Some(&json!({ "limit": 10 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["result"]["data"]["items"][0]["userActive"], false,
+        "{body}"
+    );
+}

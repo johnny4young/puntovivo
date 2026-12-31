@@ -672,6 +672,11 @@ async fn pharmacy_full_workflow_all_31_procedures_and_audit_chain() {
     assert_eq!(st, StatusCode::OK, "{rec_detail}");
     assert_eq!(rec_detail["result"]["data"]["lotsTotal"], 2);
 
+    // A sale from before the product name snapshot still lists.
+    shop.open_db()
+        .execute("UPDATE sale_items SET product_name_snapshot = NULL", [])
+        .unwrap();
+
     // affectedSales: manager sees masked PII; admin sees full PII
     let (st, aff_mgr) = call_query(
         &app,
@@ -688,6 +693,7 @@ async fn pharmacy_full_workflow_all_31_procedures_and_audit_chain() {
         true
     );
     assert!(aff_mgr["result"]["data"]["items"][0]["customerName"].is_null());
+    assert!(aff_mgr["result"]["data"]["items"][0]["productName"].is_null());
 
     let (st, aff_adm) = call_query(
         &app,
@@ -1092,4 +1098,92 @@ fn empty_cum_code_falls_back_to_sanitary_registration_for_inactive_check() {
     )
     .unwrap();
     assert!(inactive.contains("med-empty-cum"));
+}
+
+#[tokio::test]
+async fn receiving_a_controlled_lot_records_the_effective_fne_authorization() {
+    let shop = Shop::new(pharmacy_fixture_sql());
+    let app = shop.router();
+    let admin = login_with_device(&app, "adm@t.co").await;
+    let receive = async |n: u32| {
+        let (st, body) = call_mutation(
+            &app,
+            &admin,
+            "inventoryLots.receive",
+            &json!({
+                "siteId": "s", "productId": "med-ctrl", "lotNumber": format!("L-CTRL-R{n}"),
+                "expiresAt": "2029-01-31", "quantity": 4, "unitCost": 50000
+            }),
+            Some((&uuid_for(200 + n), &format!("idem-receive-{n}"))),
+            Some("s"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    };
+    receive(1).await;
+
+    for (n, path, input) in [
+        (
+            210,
+            "pharmacy.createAuthorization",
+            json!({
+                "userId": "mgr", "siteId": "s", "countryCode": "CO",
+                "credentialType": "professional_card", "credential": "RETHUS-112233",
+                "validFrom": "2026-01-01", "validUntil": "2029-12-31"
+            }),
+        ),
+        (
+            211,
+            "pharmacy.createFneAuthorization",
+            json!({
+                "siteId": "s", "countryCode": "CO", "resolutionNumber": "RES-1",
+                "issuingAuthority": "Fondo Nacional de Estupefacientes",
+                "responsibleUserId": "mgr", "validFrom": "2026-01-01", "validUntil": "2029-12-31"
+            }),
+        ),
+    ] {
+        let (st, body) = call_mutation(
+            &app,
+            &admin,
+            path,
+            &input,
+            Some((&uuid_for(n), &format!("idem-{n}"))),
+            Some("s"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    }
+    receive(2).await;
+
+    let conn = shop.open_db();
+    let authorization: String = conn
+        .query_row("SELECT id FROM pharmacy_fne_authorizations", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let ledger: Vec<(String, f64, f64, Option<String>)> = conn
+        .prepare(
+            "SELECT movement_type, quantity_delta, balance_after, fne_authorization_id
+             FROM pharmacy_fne_ledger ORDER BY rowid",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        ledger,
+        [
+            ("opening_balance".to_string(), 8.0, 8.0, None),
+            ("receipt".to_string(), 4.0, 12.0, None),
+            ("receipt".to_string(), 4.0, 16.0, Some(authorization)),
+        ]
+    );
+
+    // An unset active flag reads as inactive.
+    conn.execute("UPDATE users SET is_active = NULL WHERE id = 'mgr'", [])
+        .unwrap();
+    let (st, body) = call_query(&app, &admin, "pharmacy.listAuthorizations", None, None).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["items"][0]["userIsActive"], false);
 }

@@ -2757,28 +2757,35 @@ pub fn list_pharmacy_generic_alternatives(
         });
     }
 
-    items.sort_by(|a, b| {
-        if a.comparison_mode == "same_presentation" && b.comparison_mode == "same_presentation" {
-            b.savings
-                .total_cmp(&a.savings)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.name.cmp(&b.name))
-        } else {
-            let a_rate = a.savings_per_dose.unwrap_or(a.savings);
-            let b_rate = b.savings_per_dose.unwrap_or(b.savings);
-            b_rate
-                .total_cmp(&a_rate)
-                .then_with(|| b.savings.total_cmp(&a.savings))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.name.cmp(&b.name))
-        }
-    });
+    sort_generic_alternatives(&mut items);
     items.truncate(limit);
 
     Ok(GenericAlternativesView {
         source_price: Some(source_price),
         items,
     })
+}
+
+/// TypeScript ranks two equal presentations by savings and any other pair by savings per dose.
+/// Mixed, that has cycles and `sort_by` may panic, so one unit applies to the whole list.
+fn sort_generic_alternatives(items: &mut [GenericAlternativeItemView]) {
+    let is_same_presentation = items
+        .iter()
+        .all(|item| item.comparison_mode == "same_presentation");
+    let rate = |item: &GenericAlternativeItemView| {
+        if is_same_presentation {
+            item.savings
+        } else {
+            item.savings_per_dose.unwrap_or(item.savings)
+        }
+    };
+    items.sort_by(|a, b| {
+        rate(b)
+            .total_cmp(&rate(a))
+            .then_with(|| b.savings.total_cmp(&a.savings))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
 }
 
 fn map_medicine_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MedicineRow> {
@@ -3997,6 +4004,69 @@ pub fn search_pharmacy_invima_catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn alternative(name: &str, savings: f64, per_dose: Option<f64>) -> GenericAlternativeItemView {
+        GenericAlternativeItemView {
+            product_id: name.to_string(),
+            name: name.to_string(),
+            sku: name.to_string(),
+            price: 0.0,
+            savings,
+            doses_per_pack: None,
+            price_per_dose: None,
+            source_doses_per_pack: None,
+            source_price_per_dose: None,
+            savings_per_dose: per_dose,
+            comparison_mode: if per_dose.is_some() {
+                "per_dose"
+            } else {
+                "same_presentation"
+            },
+            classification: "otc".to_string(),
+            generic_name: None,
+            manufacturer: None,
+            concentration: None,
+            presentation: None,
+            site_stock: 1.0,
+            next_lot: GenericAlternativeNextLot {
+                lot_number: "L".to_string(),
+                expires_at: None,
+            },
+        }
+    }
+
+    #[test]
+    fn mixed_generic_alternatives_have_one_total_order() {
+        let names = |mut items: Vec<GenericAlternativeItemView>| {
+            sort_generic_alternatives(&mut items);
+            items.into_iter().map(|item| item.name).collect::<Vec<_>>()
+        };
+        let same = |name: &str, savings: f64, per_dose: Option<f64>| GenericAlternativeItemView {
+            comparison_mode: "same_presentation",
+            ..alternative(name, savings, per_dose)
+        };
+        // One presentation: by savings, then by name.
+        assert_eq!(
+            names(vec![
+                same("b", 10.0, Some(9.0)),
+                same("A", 10.0, Some(1.0)),
+                same("c", 20.0, None),
+            ]),
+            ["c", "A", "b"]
+        );
+        // Pair by pair these form a cycle, so the order would depend on the input.
+        let cycle = |n: usize| {
+            [
+                same(&format!("x{n}"), 30.0, Some(1.0)),
+                same(&format!("y{n}"), 20.0, Some(3.0)),
+                alternative(&format!("z{n}"), 5.0, Some(2.0)),
+            ]
+        };
+        let sorted = names((0..100).flat_map(cycle).collect());
+        assert!(sorted[..100].iter().all(|name| name.starts_with('y')));
+        assert!(sorted[100..200].iter().all(|name| name.starts_with('z')));
+        assert!(sorted[200..].iter().all(|name| name.starts_with('x')));
+    }
 
     #[test]
     fn resolves_colombian_presentation_doses() {
