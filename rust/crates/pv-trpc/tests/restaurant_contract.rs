@@ -709,7 +709,9 @@ async fn kds_configuration_routing_and_ticket_transitions() {
 async fn restaurant_services_table_state_markers_and_precheck() {
     let shop = Shop::new(
         "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
-           VALUES ('tbl-a', 't', 's', 'Mesa Terraza 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+           VALUES
+             ('tbl-a', 't', 's', 'Mesa Terraza 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+             ('tbl-null-seats', 't', 's', 'Mesa Sin Cupo', NULL, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
          INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, is_active)
            VALUES ('p-pasta', 't', 'Pasta Alfredo', 'PAS-1', 35000, 12000, 1, 1);
          INSERT INTO sales (id, tenant_id, sale_number, cash_session_id, created_by, subtotal, tax_amount, discount_amount, service_charge_amount, total, status, table_id, suspended_at, currency_code)
@@ -734,7 +736,22 @@ async fn restaurant_services_table_state_markers_and_precheck() {
     let app = shop.router();
     let cashier = login_with_device(&app, "u@t.co").await;
 
-    // 1) getTableState returns full coherent projection.
+    // 1) getTableState returns full coherent projection (and handles nullable seat_count).
+    let (st, null_ts) = call_query(
+        &app,
+        &cashier,
+        "restaurantServices.getTableState",
+        &json!({ "tableId": "tbl-null-seats" }),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "getTableState null seat_count: {null_ts}"
+    );
+    assert!(null_ts["result"]["data"]["table"]["seatCount"].is_null());
+    assert!(null_ts["result"]["data"]["service"].is_null());
+
     let (st, ts) = call_query(
         &app,
         &cashier,

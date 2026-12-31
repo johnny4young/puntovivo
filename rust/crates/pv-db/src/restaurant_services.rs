@@ -65,7 +65,7 @@ pub struct TableProjectionSummary {
     pub id: String,
     pub site_id: String,
     pub name: String,
-    pub seat_count: i64,
+    pub seat_count: Option<i64>,
     pub is_active: bool,
 }
 
@@ -742,7 +742,7 @@ pub fn get_table_state(
                 quantity: r.get(10)?,
                 total: r.get(11)?,
                 notes: r.get(12)?,
-                restaurant_modifier_amount: r.get(13)?,
+                restaurant_modifier_amount: r.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?
@@ -1390,10 +1390,10 @@ pub fn build_restaurant_precheck(
                     table_id: r.get(4)?,
                     cash_session_id: r.get(5)?,
                     cash_session_site_id: r.get(6)?,
-                    subtotal: r.get(7)?,
-                    tax_amount: r.get(8)?,
-                    discount_amount: r.get(9)?,
-                    service_charge_amount: r.get(10)?,
+                    subtotal: r.get::<_, Option<f64>>(7)?.unwrap_or(0.0),
+                    tax_amount: r.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                    discount_amount: r.get::<_, Option<f64>>(9)?.unwrap_or(0.0),
+                    service_charge_amount: r.get::<_, Option<f64>>(10)?.unwrap_or(0.0),
                     currency_code: r.get(11)?,
                 })
             },
