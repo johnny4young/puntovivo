@@ -444,7 +444,8 @@ const nothingToCook = (demand: ReadonlyMap<string, DishDemand>): boolean =>
   demand.size > 0 && [...demand.values()].every(value => value === 'dropped');
 
 export type QueuedComandaAction =
-  { action: 'print' | 'cancel' } | { action: 'rebuild'; document: ReceiptDocument };
+  | { action: 'print' | 'cancel' }
+  | { action: 'rebuild'; document: ReceiptDocument };
 
 /**
  * What a queued comanda must do now, since its lines may have been voided while it waited.

@@ -20,7 +20,10 @@ import { isRailCandidateTender } from './helpers.js';
 import type { PaymentOutboxRow, SalePaymentRow } from './types.js';
 
 type PaymentMismatchType =
-  'missing_provider_reference' | 'provider_issue' | 'amount_mismatch' | 'orphan_provider_row';
+  | 'missing_provider_reference'
+  | 'provider_issue'
+  | 'amount_mismatch'
+  | 'orphan_provider_row';
 
 export interface PaymentReconciliationInput {
   limit: number;

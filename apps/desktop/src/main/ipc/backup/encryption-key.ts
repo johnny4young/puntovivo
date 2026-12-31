@@ -12,7 +12,8 @@ const keyRevealLog = createModuleLogger('backup');
 export type BackupKeyRevealErrorCode = 'audit_unavailable' | 'key_unavailable';
 
 export type BackupKeyRevealResult =
-  { success: true; key: string } | { success: false; error: BackupKeyRevealErrorCode };
+  | { success: true; key: string }
+  | { success: false; error: BackupKeyRevealErrorCode };
 
 /**
  * reveal this install's backup encryption key so the

@@ -208,7 +208,10 @@ export function enqueueCustomerValueRedemptions(
   };
   const enqueueRows = <T extends { id: string }>(
     entityType:
-      'loyalty_accounts' | 'loyalty_movements' | 'store_credit_accounts' | 'store_credit_movements',
+      | 'loyalty_accounts'
+      | 'loyalty_movements'
+      | 'store_credit_accounts'
+      | 'store_credit_movements',
     operation: 'create' | 'update',
     rows: readonly T[]
   ) => {

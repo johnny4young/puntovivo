@@ -1,5 +1,10 @@
 export type AutoUpdateState =
-  'unavailable' | 'idle' | 'checking' | 'available' | 'downloaded' | 'error';
+  | 'unavailable'
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloaded'
+  | 'error';
 
 /**
  * How an available update is delivered to the user:

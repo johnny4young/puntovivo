@@ -42,7 +42,7 @@ the last one. The runtime migrator never reads snapshots: it reads
   an empty schema and recreate every table. It writes through an
   underscore-prefixed temporary file and an atomic rename.
 - `latest_snapshot.json` is marked `linguist-generated` and ignored by
-  Prettier, because the wrapper is its only writer.
+  Oxfmt, because the wrapper is its only writer.
 
 ### Rejected alternatives
 

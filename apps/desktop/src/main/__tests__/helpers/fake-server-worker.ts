@@ -9,7 +9,8 @@ import type { WorkerStartOptions } from '../../server-host/contract.ts';
 
 /** How one launched worker answers `start`. */
 export type FakeStart =
-  { url: string; gate?: Promise<void> } | { fail: Error; gate?: Promise<void> };
+  | { url: string; gate?: Promise<void> }
+  | { fail: Error; gate?: Promise<void> };
 
 export interface FakeWorker {
   readonly payload: WorkerStartOptions | null;

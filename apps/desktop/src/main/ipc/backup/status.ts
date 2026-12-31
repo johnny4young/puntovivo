@@ -9,7 +9,8 @@ const backupStatusLog = createModuleLogger('desktop-backup-protection');
 const BACKUP_PROTECTION_STATUS_UNAVAILABLE = 'Backup protection status unavailable';
 
 export type BackupProtectionStatusResult =
-  { success: true; status: BackupProtectionStatus } | { success: false; error: string };
+  | { success: true; status: BackupProtectionStatus }
+  | { success: false; error: string };
 
 export function handleGetBackupProtectionStatus(deps: BackupIpcDeps): BackupProtectionStatusResult {
   desktopSession.requireOneOfRoles(['admin']);

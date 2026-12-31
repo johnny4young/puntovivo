@@ -65,7 +65,10 @@ export interface TiebreakInput {
 }
 
 export type TiebreakDegradationReason =
-  'ai-disabled' | 'ai-budget-exceeded' | 'ai-provider-error' | 'ai-not-decisive';
+  | 'ai-disabled'
+  | 'ai-budget-exceeded'
+  | 'ai-provider-error'
+  | 'ai-not-decisive';
 
 export type TiebreakResult =
   | {

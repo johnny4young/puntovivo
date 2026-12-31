@@ -31,7 +31,8 @@ export interface LegacyAuditAnchorTenantEnvelope {
 }
 
 export type AuditAnchorStoredTenantEnvelope =
-  AuditAnchorTenantEnvelope | LegacyAuditAnchorTenantEnvelope;
+  | AuditAnchorTenantEnvelope
+  | LegacyAuditAnchorTenantEnvelope;
 
 /** Synchronous because audit rows are written inside better-sqlite3 transactions. */
 export interface AuditAnchorStore {

@@ -164,7 +164,12 @@ describe('DIAN reconciler, contingency retransmission, circuit breaker & retryDo
   async function seedQueuedDoc(opts?: {
     docStatus?: 'pending' | 'sent' | 'contingency' | 'accepted' | 'rejected';
     outboxStatus?:
-      'queued' | 'awaiting_confirmation' | 'contingency' | 'accepted' | 'retrying' | 'dead_letter';
+      | 'queued'
+      | 'awaiting_confirmation'
+      | 'contingency'
+      | 'accepted'
+      | 'retrying'
+      | 'dead_letter';
     providerResponse?: Record<string, unknown> | null;
     nextRetryAt?: string | null;
     cufe?: string;

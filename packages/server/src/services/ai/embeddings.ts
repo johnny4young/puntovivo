@@ -64,7 +64,10 @@ const DEFAULT_SEARCH_LIMIT = 25;
 const SIMILARITY_FLOOR = 0.3;
 
 export type EmbeddingCapability =
-  'semanticSearch' | 'catalogEmbeddings' | 'invoiceLineMatch' | 'voiceProductMatch';
+  | 'semanticSearch'
+  | 'catalogEmbeddings'
+  | 'invoiceLineMatch'
+  | 'voiceProductMatch';
 
 export interface EmbeddingInvocationContext {
   db: DatabaseInstance;

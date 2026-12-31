@@ -17,7 +17,9 @@ import type { AuthMethod } from '../security/authTokens.js';
 import type { UserRole } from '@puntovivo/shared/roles';
 
 export type SiteSelectionError =
-  'DEVICE_PAIRED_SITE_MISMATCH' | 'SITE_HEADER_REQUIRED' | 'SITE_INVALID';
+  | 'DEVICE_PAIRED_SITE_MISMATCH'
+  | 'SITE_HEADER_REQUIRED'
+  | 'SITE_INVALID';
 
 export interface Context {
   req: FastifyRequest;

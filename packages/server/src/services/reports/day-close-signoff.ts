@@ -38,7 +38,8 @@ import { computeComprehensiveDayCloseReport } from './comprehensive-day-close.js
 import { buildDayClosePdfFilename, renderDayClosePdf } from './day-close-pdf.js';
 
 export type DayCloseSignatureInput =
-  { method: 'pin'; pin: string } | { method: 'drawn'; path: string };
+  | { method: 'pin'; pin: string }
+  | { method: 'drawn'; path: string };
 
 interface SignDayCloseInput {
   tenantId: string;

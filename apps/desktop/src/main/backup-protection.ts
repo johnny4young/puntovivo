@@ -8,7 +8,10 @@
  */
 
 export type BackupProtectionKeyStorage =
-  'environment' | 'os_keychain' | 'basic_text' | 'unavailable';
+  | 'environment'
+  | 'os_keychain'
+  | 'basic_text'
+  | 'unavailable';
 
 export type BackupProtectionProvider =
   | 'environment'
@@ -32,7 +35,12 @@ export interface BackupProtectionStatus {
 }
 
 export type SafeStorageBackend =
-  'basic_text' | 'gnome_libsecret' | 'kwallet' | 'kwallet5' | 'kwallet6' | 'unknown';
+  | 'basic_text'
+  | 'gnome_libsecret'
+  | 'kwallet'
+  | 'kwallet5'
+  | 'kwallet6'
+  | 'unknown';
 
 interface ResolveBackupProtectionStatusOptions {
   prepared: boolean;

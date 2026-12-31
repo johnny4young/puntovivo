@@ -12,7 +12,8 @@ const rotationLog = createModuleLogger('backup');
 export type DbKeyRotationErrorCode = 'unsupported' | 'rotation_pending' | 'rotation_failed';
 
 export type DbKeyRotationResult =
-  { success: true } | { success: false; error: DbKeyRotationErrorCode };
+  | { success: true }
+  | { success: false; error: DbKeyRotationErrorCode };
 
 /**
  * Rotate this install's SQLCipher key. Admin-only; the renderer

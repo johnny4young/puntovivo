@@ -54,7 +54,11 @@ interface BackupCloudVaultConfigInput {
 }
 
 type BackupRestoreDrillTable =
-  'products' | 'customers' | 'sales' | 'inventory_movements' | 'audit_logs';
+  | 'products'
+  | 'customers'
+  | 'sales'
+  | 'inventory_movements'
+  | 'audit_logs';
 
 interface BackupRestoreDrillReport {
   outcome: 'passed';

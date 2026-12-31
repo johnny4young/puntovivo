@@ -220,8 +220,11 @@ describe('sales transactional command result references', () => {
 
   it('completes and replays legacy cash commands with a real JWT generation exactly once', async () => {
     const key = envelope();
-    const sessionVersion = getDatabase().select().from(users).where(eq(users.id, userId)).get()!
-      .sessionVersion;
+    const sessionVersion = getDatabase()
+      .select()
+      .from(users)
+      .where(eq(users.id, userId))
+      .get()!.sessionVersion;
     const input = { type: 'paid_in' as const, amount: 7, note: 'Legacy JWT regression' };
     const first = await appRouter
       .createCaller(context(key, sessionVersion))

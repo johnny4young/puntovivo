@@ -481,7 +481,8 @@ function readAuditChainStats(
     FROM audit_logs
     WHERE tenant_id = ${tenantId}
   `) as
-    { totalCount: number; chainedCount: number; unchainedAfterAdoption: number | null } | undefined;
+    | { totalCount: number; chainedCount: number; unchainedAfterAdoption: number | null }
+    | undefined;
   return {
     totalCount: row?.totalCount ?? 0,
     chainedCount: row?.chainedCount ?? 0,

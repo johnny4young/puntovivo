@@ -12,7 +12,12 @@
 import type { PaymentRailId } from '../../db/schema.js';
 
 export type PaymentRailMethod =
-  'card' | 'bank_transfer' | 'wallet' | 'cash_reference' | 'terminal_card' | 'qr';
+  | 'card'
+  | 'bank_transfer'
+  | 'wallet'
+  | 'cash_reference'
+  | 'terminal_card'
+  | 'qr';
 
 export interface PaymentRailCapabilities {
   readonly methods: readonly PaymentRailMethod[];

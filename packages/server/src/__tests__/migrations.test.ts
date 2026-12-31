@@ -1915,12 +1915,14 @@ describe('Versioned Drizzle migrations', () => {
     const currencyCount =
       (
         liveDb.$client.prepare('SELECT COUNT(*) AS count FROM currency_catalog').get() as
-          { count: number } | undefined
+          | { count: number }
+          | undefined
       )?.count ?? 0;
     const countryCount =
       (
         liveDb.$client.prepare('SELECT COUNT(*) AS count FROM country_catalog').get() as
-          { count: number } | undefined
+          | { count: number }
+          | undefined
       )?.count ?? 0;
     // `dian_identification_types` renamed to
     // `fiscal_identification_types` in migration 0038. The catalog now

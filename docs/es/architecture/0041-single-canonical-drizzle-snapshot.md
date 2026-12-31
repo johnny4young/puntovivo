@@ -42,7 +42,7 @@ el último. El migrador en tiempo de ejecución nunca lee snapshots: lee
   y volvería a crear todas las tablas. Escribe con un archivo temporal que
   empieza por guion bajo y un rename atómico.
 - `latest_snapshot.json` está marcado como `linguist-generated` e ignorado por
-  Prettier, porque el wrapper es su único escritor.
+  Oxfmt, porque el wrapper es su único escritor.
 
 ### Alternativas descartadas
 

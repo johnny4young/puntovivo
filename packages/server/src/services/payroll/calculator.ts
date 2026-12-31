@@ -248,7 +248,8 @@ export interface CompleteColombiaPrePayrollResult {
 
 /** Explicit union prevents consumers from treating blocked zero fields as payable money. */
 export type ColombiaPrePayrollResult =
-  BlockedColombiaPrePayrollResult | CompleteColombiaPrePayrollResult;
+  | BlockedColombiaPrePayrollResult
+  | CompleteColombiaPrePayrollResult;
 
 function blocked(
   policyVersion: string | null,

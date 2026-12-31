@@ -15,10 +15,12 @@ import { writeAuditLog } from '../audit-logs.js';
 import { assertPasswordMeetsPolicy, resolvePasswordPolicySync } from '../password-policy.js';
 
 export type LocalOwnerRecoveryStatus =
-  { available: false } | { available: true; passwordPolicy: PasswordPolicy };
+  | { available: false }
+  | { available: true; passwordPolicy: PasswordPolicy };
 
 export type OsAuthRecoveryStatus =
-  { enabled: false } | { enabled: true; passwordPolicy: PasswordPolicy };
+  | { enabled: false }
+  | { enabled: true; passwordPolicy: PasswordPolicy };
 
 /** Process-owned capability; only privileged launchers may call it, never HTTP handlers. */
 export interface LocalOwnerRecoveryController {

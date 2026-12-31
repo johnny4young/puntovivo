@@ -29,7 +29,8 @@ export type SyncEntityConfig =
 
 /** Inventory counts never leave the device; the conflict screens still look them up. */
 type ConfiguredSyncEntityType =
-  OutboundSyncEntityType | Extract<SyncEntityType, `inventory_count_${string}`>;
+  | OutboundSyncEntityType
+  | Extract<SyncEntityType, `inventory_count_${string}`>;
 
 export const syncEntityConfig = {
   category_x_provider: {
