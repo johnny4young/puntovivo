@@ -62,10 +62,20 @@ base de código de interfaz:
    dominios del backend. Cuando `pv-trpc` cubra toda la superficie HTTP/SSE, los
    workers en segundo plano y las operaciones embebidas del host que hoy expone
    el worker thread del servidor, el shell de escritorio pasará a Tauri v2
-   (WebView2 del sistema en Windows, WKWebView en macOS y WebKitGTK en Linux),
-   precedido por una versión puente que reselle los secretos de `safeStorage` de
-   Electron hacia el almacenamiento nativo de credenciales del sistema operativo
-   (DPAPI en Windows, Keychain en macOS y Secret Service en Linux).
+   (WebView2 del sistema en Windows, WKWebView en macOS y WebKitGTK en Linux).
+   `pv-desktop` guarda sus secretos en el almacén nativo de credenciales
+   (Keychain en macOS, Administrador de credenciales en Windows y Secret Service
+   en Linux). En macOS y Windows copia los que Electron selló con `safeStorage`
+   la primera vez que abre una instalación existente y deja los originales en su
+   lugar. Linux aún necesita una versión puente que los reselle; mientras tanto,
+   `pv-desktop` no inicia allí sobre una instalación de Electron. Volver a
+   Electron solo funciona si se cumplen tres condiciones: Electron creó el
+   negocio, una versión 1.11 o posterior dejó su secreto de auditoría en
+   `.anchorkey.enc` y la versión de Electron conoce las migraciones ya aplicadas.
+   `pv-desktop` no escribe sobres de `safeStorage`, así que Electron informa que
+   un negocio creado por `pv-desktop` está dañado y rechaza el historial de
+   auditoría de uno que nunca tuvo ese archivo. Los datos siguen intactos y
+   `pv-desktop` los sigue abriendo.
 
 ## Consecuencias
 
@@ -75,7 +85,12 @@ base de código de interfaz:
   en Fastify se dividen y reensamblan de forma transparente en `pv-trpc`.
 - **Fuente única de verdad para el esquema y las invariantes:** Las migraciones
   de Drizzle en `packages/server/src/db/migrations/` siguen siendo la definición
-  canónica del esquema durante la coexistencia. Los manejadores en Rust aplican
+  canónica del esquema durante la coexistencia. Sin un Fastify detrás, `pv-db`
+  aplica esos mismos archivos para crear o actualizar la base, con el archivo
+  para él solo, en una única transacción y después de una copia comprobada en
+  `pre-migration/`. Rechaza una base que migró una versión más nueva y, fuera de
+  desarrollo, una sin historial de migraciones, que solo Fastify puede adoptar.
+  Los manejadores en Rust aplican
   el mismo aislamiento multiinquilino (`tenant_id`), confinamiento de sede por
   dispositivo emparejado, verificación de contraseñas Argon2id (64 MiB),
   rotación de familias de tokens de actualización y atomicidad de escritura con

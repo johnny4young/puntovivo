@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/pv-db",
+    "crates/pv-keystore",
     "crates/pv-trpc",
     "crates/pv-desktop",
 ]
@@ -14,13 +15,16 @@ authors = ["johnny4young <asesordeprogramacion@gmail.com>"]
 rust-version = "1.88"
 
 [workspace.dependencies]
+aes = "0.8"
 aes-gcm = "0.10"
 argon2 = "0.5"
 axum = "0.8"
 base64 = "0.22"
 bytes = "1"
+cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = { version = "0.10", features = ["case-insensitive"] }
+fs4 = "1"
 futures-executor = "0.3"
 futures-util = "0.3"
 hex = "0.4"
@@ -29,6 +33,8 @@ http = "1"
 http-body-util = "0.1"
 icu_properties = "2"
 jsonwebtoken = "9"
+keyring = { version = "3.6", default-features = false }
+pbkdf2 = "0.12"
 percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false }
 rand = "0.8"
@@ -38,6 +44,7 @@ rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl",
 serde = { version = "1", features = ["derive"] }
 # Audit hashes cover JSON in insertion order, as JavaScript serializes it.
 serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2"
 tao = "0.34"
@@ -49,6 +56,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1"
 url = "2"
+windows-dpapi = "0.2"
 wry = "0.53"
 
 [workspace.lints.rust]

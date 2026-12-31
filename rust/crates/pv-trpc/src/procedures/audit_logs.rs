@@ -12,10 +12,10 @@ use pv_db::now_epoch_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::{AppState, ServerConfig};
 
 #[derive(Debug)]
 struct RateBucket {
@@ -28,7 +28,11 @@ fn verify_buckets() -> &'static Mutex<HashMap<String, RateBucket>> {
     BUCKETS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn is_rate_limit_bypassed() -> bool {
+/// Only a development runtime may ask for it, as for sign-in.
+fn is_rate_limit_bypassed(config: &ServerConfig) -> bool {
+    if !config.is_development {
+        return false;
+    }
     let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV")
         .or_else(|_| std::env::var("NODE_ENV"))
         .unwrap_or_default();
@@ -75,11 +79,12 @@ fn check_verify_rate_limit_in(
 }
 
 fn check_verify_rate_limit(
+    config: &ServerConfig,
     db_fingerprint: &str,
     tenant_id: &str,
     user_id: &str,
 ) -> Result<(), TrpcError> {
-    if is_rate_limit_bypassed() {
+    if is_rate_limit_bypassed(config) {
         return Ok(());
     }
     let key =
@@ -137,8 +142,12 @@ pub async fn verify_chain(state: &AppState, ctx: &RequestContext) -> ProcedureOu
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    if let Err(err) = check_verify_rate_limit(state.db.db_path_fingerprint(), &tenant_id, &user.id)
-    {
+    if let Err(err) = check_verify_rate_limit(
+        &state.config,
+        state.db.db_path_fingerprint(),
+        &tenant_id,
+        &user.id,
+    ) {
         return ProcedureOutcome::Handled(Err(err));
     }
 

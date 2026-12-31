@@ -7,7 +7,7 @@
 //! multi-tax arrays, returnable containers, and stock/cost-rebase updates)
 //! fail closed to `FallbackToFastify` so Fastify handles them with full parity.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -1158,16 +1158,12 @@ fn read_unit_assignments_payload(
         .collect::<Result<_, _>>()?)
 }
 
-/// The stored components with their product, or the single one a new rate or an older
-/// product implies, as Fastify sends them.
-fn read_tax_components_payload(
+fn read_stored_tax_components(
     conn: &Connection,
     tenant_id: &str,
     product_id: &str,
-    replaced: bool,
-    (vat_rate_id, tax_kind, tax_rate): (Option<&str>, &str, f64),
 ) -> Result<Vec<Value>, DbError> {
-    let rows: Vec<Value> = conn
+    Ok(conn
         .prepare(
             "SELECT component_key, vat_rate_id, tax_kind, tax_rate, position
              FROM product_tax_components
@@ -1183,7 +1179,19 @@ fn read_tax_components_payload(
                 "position": r.get::<_, i64>(4)?,
             }))
         })?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, _>>()?)
+}
+
+/// The stored components with their product, or the single one a new rate or an older
+/// product implies, as Fastify sends them.
+fn read_tax_components_payload(
+    conn: &Connection,
+    tenant_id: &str,
+    product_id: &str,
+    replaced: bool,
+    (vat_rate_id, tax_kind, tax_rate): (Option<&str>, &str, f64),
+) -> Result<Vec<Value>, DbError> {
+    let rows = read_stored_tax_components(conn, tenant_id, product_id)?;
     if !replaced && !rows.is_empty() {
         return Ok(rows);
     }
@@ -1194,6 +1202,75 @@ fn read_tax_components_payload(
         "taxRate": tax_rate,
         "position": 0,
     })])
+}
+
+/// Queues the stored product with the fields a barcode edit sends.
+pub(crate) fn enqueue_stored_product_update(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    product_id: &str,
+) -> Result<(), DbError> {
+    const NUMBERS: [&str; 14] = [
+        "price",
+        "price2",
+        "price3",
+        "cost",
+        "marginPercent1",
+        "marginPercent2",
+        "marginPercent3",
+        "marginAmount1",
+        "marginAmount2",
+        "marginAmount3",
+        "taxRate",
+        "fractionStep",
+        "fractionMinimum",
+        "syncVersion",
+    ];
+    let mut data = tx.query_row(
+        "SELECT price, price2, price3, cost,
+                margin_percent1, margin_percent2, margin_percent3,
+                margin_amount1, margin_amount2, margin_amount3,
+                tax_rate, fraction_step, fraction_minimum, sync_version,
+                updated_at, sync_status, version, tax_kind, vat_rate_id, sell_by_fraction,
+                tracks_stock, tracks_lots, tracks_serials, barcode
+         FROM products WHERE id = ?1 AND tenant_id = ?2",
+        params![product_id, tenant_id],
+        |r| {
+            let mut data = json!({
+                "id": product_id,
+                "updatedAt": r.get::<_, Option<String>>(14)?,
+                "syncStatus": r.get::<_, Option<String>>(15)?,
+                "version": r.get::<_, i64>(16)?,
+                "taxKind": r.get::<_, String>(17)?,
+                "vatRateId": r.get::<_, Option<String>>(18)?,
+                "sellByFraction": r.get::<_, bool>(19)?,
+                "tracksStock": r.get::<_, bool>(20)?,
+                "tracksLots": r.get::<_, bool>(21)?,
+                "tracksSerials": r.get::<_, bool>(22)?,
+                "barcode": r.get::<_, Option<String>>(23)?,
+            });
+            for (index, name) in NUMBERS.into_iter().enumerate() {
+                data[name] = json!(r.get::<_, Option<f64>>(index)?);
+            }
+            Ok(data)
+        },
+    )?;
+    data["unitAssignments"] = json!(read_unit_assignments_payload(tx, product_id)?);
+    data["taxComponents"] = json!(read_stored_tax_components(tx, tenant_id, product_id)?);
+    enqueue_sync_in_tx(
+        tx,
+        &EnqueueSyncArgs {
+            tenant_id,
+            entity_type: "products",
+            entity_id: product_id,
+            operation: "update",
+            data: &crate::audit::normalize_js_json(&data),
+            device_id: None,
+            idempotency_key: None,
+            operation_id: None,
+        },
+    )?;
+    Ok(())
 }
 
 pub fn update_product_fast_path_tx(

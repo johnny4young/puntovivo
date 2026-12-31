@@ -15,11 +15,9 @@ use subtle::ConstantTimeEq;
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::auth_recovery::{HashedRecoveryCodeEntry, record_password_changed_at_in_tx};
+use crate::migration_finish::record_finish_proof;
 use crate::modules::{MODULES_MANIFEST, resolve_preset_patch};
 use crate::{DbError, nanoid_21, now_iso_utc};
-
-const MIGRATION_0125: &str = "0125_unique_product_barcodes";
-const FINISH_ID_PREFIX: &str = "0125_unique_product_barcodes:finished:";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +157,23 @@ fn is_pending_in_db(conn: &Connection, marker_exists: bool) -> Result<bool, DbEr
 }
 
 impl InstallationSetupController {
+    /// For a process that must not create the first business: setup reads as not available.
+    pub fn closed() -> Self {
+        Self::with_token(false, None)
+    }
+
+    fn with_token(marker_exists: bool, token: Option<[u8; 32]>) -> Self {
+        Self {
+            inner: Mutex::new(ControllerInner {
+                marker_exists,
+                token,
+                hashing: false,
+                attempts: 0,
+                window_started_at: Instant::now(),
+            }),
+        }
+    }
+
     pub fn init(conn: &Connection) -> Result<Self, DbError> {
         let marker_exists = marker_table_exists(conn)?;
         if marker_exists && has_business_identity(conn)? {
@@ -177,15 +192,7 @@ impl InstallationSetupController {
         } else {
             None
         };
-        Ok(Self {
-            inner: Mutex::new(ControllerInner {
-                marker_exists,
-                token,
-                hashing: false,
-                attempts: 0,
-                window_started_at: Instant::now(),
-            }),
-        })
+        Ok(Self::with_token(marker_exists, token))
     }
 
     pub fn is_pending(&self, conn: &Connection) -> Result<bool, DbError> {
@@ -539,7 +546,7 @@ impl InstallationSetupController {
             },
         )?;
 
-        record_migration_finish_proof_in_tx(tx, anchor_key, &tenant_id, &owner_id)?;
+        record_finish_proof(tx, anchor_key, &tenant_id, &owner_id)?;
         Ok(())
     }
 }
@@ -619,52 +626,5 @@ fn seed_customer_reference_catalogs_in_tx(
         }
     }
 
-    Ok(())
-}
-
-fn record_migration_finish_proof_in_tx(
-    tx: &Transaction<'_>,
-    anchor_key: Option<&AuditAnchorKey>,
-    tenant_id: &str,
-    actor_id: &str,
-) -> Result<(), DbError> {
-    let mut stmt = tx.prepare(
-        "SELECT id FROM audit_logs
-         WHERE tenant_id = ?1 AND substr(id, 1, ?2) = ?3
-         ORDER BY id ASC",
-    )?;
-    let tampered: Vec<String> = stmt
-        .query_map(
-            params![tenant_id, FINISH_ID_PREFIX.len() as i64, FINISH_ID_PREFIX],
-            |r| r.get(0),
-        )?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(stmt);
-
-    let mut meta = Map::new();
-    meta.insert("source".to_string(), json!("migration"));
-    meta.insert("migration".to_string(), json!(MIGRATION_0125));
-    if !tampered.is_empty() {
-        meta.insert("tamperedIds".to_string(), json!(tampered));
-    }
-    let meta_val = Value::Object(meta);
-    let proof_id = format!("{FINISH_ID_PREFIX}{tenant_id}:{}", nanoid_21());
-    write_audit_log_in_tx(
-        tx,
-        anchor_key,
-        &WriteAuditLogArgs {
-            tenant_id,
-            actor_id,
-            action: "data_migration.finished",
-            resource_type: "tenant",
-            resource_id: tenant_id,
-            before: None,
-            after: None,
-            metadata: Some(&meta_val),
-            operation_id: None,
-            id: Some(&proof_id),
-            created_at: None,
-        },
-    )?;
     Ok(())
 }

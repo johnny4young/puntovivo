@@ -4,6 +4,7 @@ pub mod context;
 pub mod edge;
 pub mod envelope;
 pub mod error;
+pub mod first_run;
 pub mod procedures;
 pub mod proxy;
 pub mod security;
@@ -22,7 +23,9 @@ use axum::middleware::{self, Next};
 use axum::routing::{any, get, post};
 use base64::Engine as _;
 use pv_db::audit::AuditAnchorKey;
+use pv_db::audit_anchor::{AuditAnchorStore, AuditState};
 use pv_db::installation::InstallationSetupController;
+use pv_db::schema::{self, StartOptions};
 use pv_db::{DatabaseConfig, DbError, DbPool};
 use rand::RngCore;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -41,6 +44,8 @@ pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     pub db_path: String,
     pub encryption_key: Option<String>,
+    /// Allows a database in clear text and the default path, which depends on the folder.
+    pub is_development: bool,
     pub busy_timeout_ms: u32,
     pub db_pool_size: usize,
     pub db_cache_size_kb: i32,
@@ -54,6 +59,10 @@ pub struct ServerConfig {
     pub disabled_procedures: HashSet<String>,
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
+    /// The state of the audit chain that a desktop installation keeps outside the database.
+    pub audit_state: Option<AuditState>,
+    /// Refuses to start while another program has the database open.
+    pub exclusive_database: bool,
     pub static_web_dir: Option<PathBuf>,
     pub global_rate_limit_max: u32,
 }
@@ -181,7 +190,56 @@ fn reaches(bound: IpAddr, target: IpAddr) -> bool {
     bound == target || (bound.is_unspecified() && target.is_loopback())
 }
 
+const DEFAULT_DB_PATH: &str = "packages/server/data/local.db";
+
+/// Mirrors `isExplicitDevelopmentOrTestRuntime`. Without markers, only a debug build counts,
+/// as `pnpm dev` does for Fastify.
+fn is_development_runtime(markers: [Option<String>; 2], is_debug_build: bool) -> bool {
+    let mut declared = markers.into_iter().flatten().peekable();
+    if declared.peek().is_none() {
+        return is_debug_build;
+    }
+    declared.all(|value| value == "development" || value == "test")
+}
+
 impl ServerConfig {
+    /// Whether this process, and not a Fastify upstream, answers for the database file.
+    fn owns_database(&self) -> bool {
+        self.upstream_fastify_url.is_none() && self.db_path != ":memory:"
+    }
+
+    /// Whether the first business can be created here. A hub client's belongs to its hub.
+    fn owns_first_run(&self) -> bool {
+        self.upstream_fastify_url.is_none() && self.authority_mode != "hub_client"
+    }
+
+    fn assert_safe_database(&self) -> Result<(), DbError> {
+        if self.is_development || !self.owns_database() {
+            return Ok(());
+        }
+        if self.db_path == DEFAULT_DB_PATH {
+            return Err(DbError::MissingDatabasePath(DEFAULT_DB_PATH));
+        }
+        if self.encryption_key.is_none() {
+            return Err(DbError::MissingEncryptionKey);
+        }
+        Ok(())
+    }
+
+    fn open_audit_anchor(
+        &self,
+        database: &DatabaseConfig,
+    ) -> Result<Option<AuditAnchorKey>, DbError> {
+        let Some(source) = self.audit_anchor_key.as_deref() else {
+            return Ok(None);
+        };
+        let key = AuditAnchorKey::from_source(source);
+        Ok(Some(match &self.audit_state {
+            Some(state) => key.with_store(AuditAnchorStore::open(state, source, database)?),
+            None => key,
+        }))
+    }
+
     /// The built web app, when this process serves it instead of forwarding to Fastify.
     pub fn web_app_dir(&self) -> Option<&std::path::Path> {
         self.static_web_dir
@@ -222,10 +280,16 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| std::env::var("DATABASE_URL").ok().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "packages/server/data/local.db".to_string());
+            .unwrap_or_else(|| DEFAULT_DB_PATH.to_string());
         let encryption_key = std::env::var("PUNTOVIVO_DB_KEY")
             .ok()
             .filter(|s| !s.is_empty());
+        let is_development = is_development_runtime(
+            ["NODE_ENV", "PUNTOVIVO_RUNTIME_ENV"].map(|name| {
+                std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+            }),
+            cfg!(debug_assertions),
+        );
         let busy_timeout_ms = std::env::var("PUNTOVIVO_SQLITE_BUSY_TIMEOUT_MS")
             .ok()
             .and_then(|s| s.parse().ok())
@@ -331,6 +395,7 @@ impl ServerConfig {
             bind_addr,
             db_path,
             encryption_key,
+            is_development,
             busy_timeout_ms,
             db_pool_size,
             db_cache_size_kb,
@@ -344,6 +409,8 @@ impl ServerConfig {
             disabled_procedures,
             internal_publish_token,
             audit_anchor_key,
+            audit_state: None,
+            exclusive_database: false,
             static_web_dir,
             global_rate_limit_max,
         }
@@ -364,24 +431,44 @@ pub struct AppState {
 
 impl AppState {
     pub fn open(config: ServerConfig) -> Result<Self, DbError> {
+        config.assert_safe_database()?;
         let db_cfg = DatabaseConfig::new(&config.db_path)
             .with_encryption_key(config.encryption_key.clone())
             .with_busy_timeout_ms(config.busy_timeout_ms)
             .with_pool_size(config.db_pool_size)
             .with_cache_size_kb(config.db_cache_size_kb)
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
+        let audit_anchor = config.open_audit_anchor(&db_cfg)?;
+        // Behind an upstream, Fastify migrates the shared file.
+        if config.owns_database() {
+            let report = schema::prepare(
+                &db_cfg,
+                StartOptions {
+                    app_version: &config.app_version,
+                    can_create: config.owns_first_run(),
+                    accepts_untracked: config.is_development,
+                    exclusive: config.exclusive_database,
+                    anchor_key: audit_anchor.as_ref(),
+                },
+            )?;
+            if let Some(backup) = &report.backup {
+                tracing::info!(migrations = report.migrated, backup = %backup.display(), "database upgraded");
+            }
+            if let Some(err) = &report.unfinished {
+                tracing::error!(error = %err, "pending migration work failed; the next start retries it");
+            }
+        }
         let db = DbPool::open(&db_cfg)?;
-        let installation_setup =
-            Arc::new(db.with_conn(|conn| InstallationSetupController::init(conn))?);
+        let installation_setup = Arc::new(if config.authority_mode == "hub_client" {
+            InstallationSetupController::closed()
+        } else {
+            db.with_conn(|conn| InstallationSetupController::init(conn))?
+        });
         let routes = RouteTable::wave1(&config.disabled_procedures);
         let proxy = config
             .upstream_fastify_url
             .as_ref()
             .map(|url| FastifyProxy::new(url.clone(), config.authority_mode.clone()));
-        let audit_anchor = config
-            .audit_anchor_key
-            .as_deref()
-            .map(AuditAnchorKey::from_source);
         Ok(Self {
             db,
             config,
@@ -394,15 +481,18 @@ impl AppState {
         })
     }
 
-    /// The code that completes setup here; behind Fastify only Fastify's own code works.
-    pub fn setup_token(&self) -> Option<String> {
-        if self.proxy.is_some() {
-            return None;
+    /// The code that completes setup here, if this process can create the first business.
+    pub fn setup_token(&self) -> Result<Option<String>, DbError> {
+        if !self.config.owns_first_run() {
+            return Ok(None);
         }
         self.db
             .with_conn(|conn| self.installation_setup.get_token(conn))
-            .ok()
-            .flatten()
+    }
+
+    /// Whether this process can create the first business.
+    pub fn awaits_first_run(&self) -> bool {
+        matches!(self.setup_token(), Ok(Some(_)))
     }
 }
 
@@ -497,6 +587,27 @@ mod tests {
     use http_body_util::BodyExt;
     use serde_json::{Value, json};
     use tower::ServiceExt;
+
+    #[test]
+    fn only_explicit_markers_or_a_debug_build_mean_development() {
+        let markers = |node: Option<&str>, runtime: Option<&str>| {
+            [node.map(str::to_string), runtime.map(str::to_string)]
+        };
+        for debug in [true, false] {
+            assert_eq!(is_development_runtime(markers(None, None), debug), debug);
+            for (node, runtime, expected) in [
+                (Some("development"), None, true),
+                (None, Some("test"), true),
+                (Some("development"), Some("production"), false),
+                (Some("production"), None, false),
+                (Some("staging"), None, false),
+                (Some(""), None, false),
+            ] {
+                let actual = is_development_runtime(markers(node, runtime), debug);
+                assert_eq!(actual, expected, "{node:?} {runtime:?}");
+            }
+        }
+    }
 
     fn seed_test_db(pool: &DbPool) -> String {
         let password_hash = security::hash_password_blocking("CashierPass1!").expect("hash");
@@ -807,6 +918,7 @@ mod tests {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             db_path: ":memory:".to_string(),
             encryption_key: None,
+            is_development: true,
             busy_timeout_ms: 5_000,
             db_pool_size: 1,
             db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
@@ -820,6 +932,8 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
             audit_anchor_key: Some("0123456789abcdef".repeat(4)),
+            audit_state: None,
+            exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };
@@ -1513,6 +1627,7 @@ mod tests {
             bind_addr: "127.0.0.1:0".parse().unwrap(),
             db_path: ":memory:".to_string(),
             encryption_key: None,
+            is_development: true,
             busy_timeout_ms: 5000,
             db_pool_size: 1,
             db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
@@ -1526,6 +1641,8 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: None,
             audit_anchor_key: None,
+            audit_state: None,
+            exclusive_database: false,
             static_web_dir: None,
             global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
         };

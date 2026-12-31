@@ -33,7 +33,6 @@ use pv_db::{Connection, DbError, epoch_ms_to_iso_utc, js_string_len, now_epoch_m
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::AppState;
 use crate::context::{RequestContext, require_protected, require_tenant, verify_token_against_db};
 use crate::envelope::{
     CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
@@ -50,6 +49,7 @@ use crate::security::{
     hash_password_with_slot, is_valid_csrf_token, is_valid_staff_pin, needs_rehash, sign_jwt,
     staff_pin_credential, verify_password_blocking,
 };
+use crate::{AppState, ServerConfig};
 
 const REFRESH_RATE_LIMIT_MAX: u32 = 30;
 const REFRESH_RATE_LIMIT_WINDOW_MS: i64 = 60_000;
@@ -85,8 +85,12 @@ fn is_e2e_rate_limit_bypass_from(
             .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
-/// Mirrors `isE2eBypassEnabled` in `trpc/middleware/procedureRateLimit.ts`.
-pub(crate) fn is_e2e_rate_limit_bypass() -> bool {
+/// Mirrors `isE2eBypassEnabled` in `trpc/middleware/procedureRateLimit.ts`. Only a development
+/// runtime may ask for it, so inherited variables never lift the limits of a release.
+pub(crate) fn is_e2e_rate_limit_bypass(config: &ServerConfig) -> bool {
+    if !config.is_development {
+        return false;
+    }
     let e2e = std::env::var("PUNTOVIVO_E2E").ok();
     let runtime_env = std::env::var("PUNTOVIVO_RUNTIME_ENV").ok();
     let node_env = std::env::var("NODE_ENV").ok();
@@ -134,13 +138,14 @@ fn hit_bucket(
 /// Process-local procedure rate-limit bucket mirroring `rateLimitFor` in
 /// `trpc/middleware/procedureRateLimit.ts`, isolated per database fingerprint.
 pub(crate) fn check_procedure_rate_limit(
+    config: &ServerConfig,
     db_fingerprint: &str,
     procedure: &str,
     dimension_key: &str,
     max: u32,
     window_ms: i64,
 ) -> Result<(), TrpcError> {
-    if is_e2e_rate_limit_bypass() {
+    if is_e2e_rate_limit_bypass(config) {
         return Ok(());
     }
     // One map per procedure, so a flood in one cannot displace the counters of another.
@@ -189,8 +194,8 @@ pub(crate) fn map_password_policy_err(err: pv_db::users::UserAdminError) -> Trpc
     }
 }
 
-fn check_refresh_rate_limit(ip: &str, now_ms: i64) -> Option<i64> {
-    if is_e2e_rate_limit_bypass() {
+fn check_refresh_rate_limit(config: &ServerConfig, ip: &str, now_ms: i64) -> Option<i64> {
+    if is_e2e_rate_limit_bypass(config) {
         return None;
     }
     static BUCKETS: OnceLock<Mutex<RateBuckets>> = OnceLock::new();
@@ -557,7 +562,9 @@ pub async fn me(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
 }
 
 pub async fn refresh(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
-    if let Some(retry_secs) = check_refresh_rate_limit(&ctx.client_ip, now_epoch_ms()) {
+    if let Some(retry_secs) =
+        check_refresh_rate_limit(&state.config, &ctx.client_ip, now_epoch_ms())
+    {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::TooManyRequests,
             format!("Too many refresh requests. Try again in {retry_secs} seconds."),
@@ -1072,6 +1079,7 @@ pub async fn change_password(
     };
 
     if let Err(err) = check_procedure_rate_limit(
+        &state.config,
         state.db.db_path_fingerprint(),
         "auth.changePassword",
         &format!("user={}", user.id),
@@ -1282,6 +1290,7 @@ pub async fn register_device(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
     if let Err(err) = check_procedure_rate_limit(
+        &state.config,
         state.db.db_path_fingerprint(),
         "auth.registerDevice",
         &format!("ip={}", ctx.client_ip),
@@ -1684,6 +1693,7 @@ pub async fn complete_setup(
     }
 
     if let Err(err) = check_procedure_rate_limit(
+        &state.config,
         &state.config.db_path,
         "auth.completeSetup",
         &format!("ip={}", ctx.client_ip),
@@ -1883,8 +1893,9 @@ mod tests {
     fn a_full_procedure_forgets_a_throttled_bucket_last() {
         const FLOOD: usize = RATE_LIMIT_MAX_BUCKETS + 1;
         const MINUTE: i64 = 60_000;
+        let config = ServerConfig::from_env();
         let hit = |db: &str, procedure: &str, key: &str, max, window_ms| {
-            check_procedure_rate_limit(db, procedure, key, max, window_ms).is_ok()
+            check_procedure_rate_limit(&config, db, procedure, key, max, window_ms).is_ok()
         };
 
         // Another procedure with a longer window fills up.

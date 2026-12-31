@@ -20,8 +20,14 @@ async fn main() {
         .clone()
         .unwrap_or_else(|| "(standalone)".to_string());
 
-    let state = AppState::open(config).expect("failed to initialize pv-trpc database state");
-    let setup_token = state.setup_token();
+    let opened = AppState::open(config).and_then(|state| {
+        let setup_token = state.setup_token()?;
+        Ok((state, setup_token))
+    });
+    let (state, setup_token) = opened.unwrap_or_else(|err| {
+        eprintln!("pv-trpc failed to start: {err}");
+        std::process::exit(1);
+    });
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
