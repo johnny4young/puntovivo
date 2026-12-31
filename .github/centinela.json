@@ -40,7 +40,8 @@
         "severity": "maintainer",
         "paths": ["apps/desktop/src/main/**"],
         "exclude": ["apps/desktop/src/main/server-host/**"],
-        "pattern": "^\\s*import\\s+(?!type\\b)[^'\"]*from\\s+['\"]@puntovivo/server['\"]",
+        "pattern": "^\\s*import\\s+[^'\"]*from\\s+['\"]@puntovivo/server['\"]",
+        "unless": "^\\s*import\\s+type\\b",
         "message": {
           "en": "The main process reaches the server only through `apps/desktop/src/main/server-host/`; the server runs on a worker thread. Please go through the server host instead of importing `@puntovivo/server`.",
           "es": "El proceso principal llega al servidor solo a través de `apps/desktop/src/main/server-host/`; el servidor corre en un worker. Por favor use el server host en lugar de importar `@puntovivo/server`."
