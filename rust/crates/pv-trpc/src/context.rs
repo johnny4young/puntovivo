@@ -737,9 +737,14 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "inventory.approveCountSession"
         | "inventory.rejectCountSession" => Some(("inventory_count_sessions", "id")),
         "sales.quotePromotions" => Some(("sales", "saleId")),
-        "inventoryLots.adjustUntouchedUnitCost" | "inventoryLots.suggestDiscount" => {
-            Some(("inventory_lots", "lotId"))
-        }
+        "inventoryLots.adjustUntouchedUnitCost"
+        | "inventoryLots.suggestDiscount"
+        | "pharmacy.transitionLot"
+        | "pharmacy.destroyLot"
+        | "pharmacy.createRecall" => Some(("inventory_lots", "lotId")),
+        "pharmacy.fractionateLot" => Some(("inventory_lots", "sourceLotId")),
+        "pharmacy.revokeAuthorization" => Some(("pharmacy_professional_authorizations", "id")),
+        "pharmacy.revokeFneAuthorization" => Some(("pharmacy_fne_authorizations", "id")),
         "inventoryLots.dismissSuggestion" | "promotions.activateExpirySuggestion" => {
             Some(("price_suggestions", "suggestionId"))
         }
@@ -821,6 +826,9 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "workforce.assignments"
             | "workforce.contracts.list"
             | "workforce.timeOff.list"
+            | "pharmacy.listAuthorizations"
+            | "pharmacy.listFneAuthorizations"
+            | "pharmacy.listFractionations"
     )
 }
 

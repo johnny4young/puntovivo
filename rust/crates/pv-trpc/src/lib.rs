@@ -371,6 +371,7 @@ impl AppState {
             .with_cache_size_kb(config.db_cache_size_kb)
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
         let db = DbPool::open(&db_cfg)?;
+        db.with_conn(pv_db::pharmacy::ensure_pharmacy_evidence_key)?;
         let installation_setup =
             Arc::new(db.with_conn(|conn| InstallationSetupController::init(conn))?);
         let routes = RouteTable::wave1(&config.disabled_procedures);

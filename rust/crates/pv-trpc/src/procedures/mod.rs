@@ -43,6 +43,7 @@ pub mod password_policy;
 pub mod payment_settings;
 pub mod payments;
 pub mod peripherals;
+pub mod pharmacy;
 pub mod product_semantic;
 pub mod product_serials;
 pub mod products;

@@ -1111,6 +1111,12 @@ pub fn resolve_record_site_for_paired_guard(
         "site_peripherals" => {
             "SELECT site_id FROM site_peripherals WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
         }
+        "pharmacy_professional_authorizations" => {
+            "SELECT site_id FROM pharmacy_professional_authorizations WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
+        "pharmacy_fne_authorizations" => {
+            "SELECT site_id FROM pharmacy_fne_authorizations WHERE id = ?1 AND tenant_id = ?2 LIMIT 1"
+        }
         "hardware_outbox" => {
             "SELECT sp.site_id
              FROM hardware_outbox ho

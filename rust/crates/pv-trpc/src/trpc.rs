@@ -692,6 +692,37 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("payments.startWalletCharge", ProcedureKind::Mutation),
     ("payments.walletChargeStatus", ProcedureKind::Query),
     ("payments.cancelWalletCharge", ProcedureKind::Mutation),
+    ("pharmacy.context", ProcedureKind::Query),
+    ("pharmacy.checkoutRequirements", ProcedureKind::Query),
+    ("pharmacy.genericAlternatives", ProcedureKind::Query),
+    ("pharmacy.listAuthorizations", ProcedureKind::Query),
+    ("pharmacy.createAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.revokeAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.listEvidence", ProcedureKind::Query),
+    ("pharmacy.recordEvidence", ProcedureKind::Mutation),
+    ("pharmacy.approveEvidence", ProcedureKind::Mutation),
+    ("pharmacy.revokeEvidence", ProcedureKind::Mutation),
+    ("pharmacy.listRecalls", ProcedureKind::Query),
+    ("pharmacy.getRecall", ProcedureKind::Query),
+    ("pharmacy.affectedSales", ProcedureKind::Query),
+    ("pharmacy.createRecall", ProcedureKind::Mutation),
+    ("pharmacy.closeRecall", ProcedureKind::Mutation),
+    ("pharmacy.transitionLot", ProcedureKind::Mutation),
+    ("pharmacy.destroyLot", ProcedureKind::Mutation),
+    ("pharmacy.fractionateLot", ProcedureKind::Mutation),
+    ("pharmacy.listFractionations", ProcedureKind::Query),
+    ("pharmacy.recordEnvironmentalLog", ProcedureKind::Mutation),
+    ("pharmacy.listEnvironmentalLogs", ProcedureKind::Query),
+    ("pharmacy.getEnvironmentalReport", ProcedureKind::Query),
+    ("pharmacy.importInvimaCatalog", ProcedureKind::Mutation),
+    ("pharmacy.searchInvimaCatalog", ProcedureKind::Query),
+    ("pharmacy.listFneAuthorizations", ProcedureKind::Query),
+    ("pharmacy.createFneAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.revokeFneAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.getFneMonthlyReport", ProcedureKind::Query),
+    ("pharmacy.listCustomerAllergies", ProcedureKind::Query),
+    ("pharmacy.addCustomerAllergy", ProcedureKind::Mutation),
+    ("pharmacy.removeCustomerAllergy", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -2159,6 +2190,75 @@ async fn dispatch_rust_procedure(
         }
         "payments.cancelWalletCharge" => {
             procedures::payments::cancel_wallet_charge_proc(state, ctx, input).await
+        }
+        "pharmacy.context" => procedures::pharmacy::context(state, ctx).await,
+        "pharmacy.checkoutRequirements" => {
+            procedures::pharmacy::checkout_requirements(state, ctx, input).await
+        }
+        "pharmacy.genericAlternatives" => {
+            procedures::pharmacy::generic_alternatives(state, ctx, input).await
+        }
+        "pharmacy.listAuthorizations" => {
+            procedures::pharmacy::list_authorizations(state, ctx, input).await
+        }
+        "pharmacy.createAuthorization" => {
+            procedures::pharmacy::create_authorization(state, ctx, input).await
+        }
+        "pharmacy.revokeAuthorization" => {
+            procedures::pharmacy::revoke_authorization(state, ctx, input).await
+        }
+        "pharmacy.listEvidence" => procedures::pharmacy::list_evidence(state, ctx, input).await,
+        "pharmacy.recordEvidence" => procedures::pharmacy::record_evidence(state, ctx, input).await,
+        "pharmacy.approveEvidence" => {
+            procedures::pharmacy::approve_evidence(state, ctx, input).await
+        }
+        "pharmacy.revokeEvidence" => procedures::pharmacy::revoke_evidence(state, ctx, input).await,
+        "pharmacy.listRecalls" => procedures::pharmacy::list_recalls(state, ctx, input).await,
+        "pharmacy.getRecall" => procedures::pharmacy::get_recall(state, ctx, input).await,
+        "pharmacy.affectedSales" => procedures::pharmacy::affected_sales(state, ctx, input).await,
+        "pharmacy.createRecall" => procedures::pharmacy::create_recall(state, ctx, input).await,
+        "pharmacy.closeRecall" => procedures::pharmacy::close_recall(state, ctx, input).await,
+        "pharmacy.transitionLot" => procedures::pharmacy::transition_lot(state, ctx, input).await,
+        "pharmacy.destroyLot" => procedures::pharmacy::destroy_lot(state, ctx, input).await,
+        "pharmacy.fractionateLot" => procedures::pharmacy::fractionate_lot(state, ctx, input).await,
+        "pharmacy.listFractionations" => {
+            procedures::pharmacy::list_fractionations(state, ctx, input).await
+        }
+        "pharmacy.recordEnvironmentalLog" => {
+            procedures::pharmacy::record_environmental_log(state, ctx, input).await
+        }
+        "pharmacy.listEnvironmentalLogs" => {
+            procedures::pharmacy::list_environmental_logs(state, ctx, input).await
+        }
+        "pharmacy.getEnvironmentalReport" => {
+            procedures::pharmacy::get_environmental_report(state, ctx, input).await
+        }
+        "pharmacy.importInvimaCatalog" => {
+            procedures::pharmacy::import_invima_catalog(state, ctx, input).await
+        }
+        "pharmacy.searchInvimaCatalog" => {
+            procedures::pharmacy::search_invima_catalog(state, ctx, input).await
+        }
+        "pharmacy.listFneAuthorizations" => {
+            procedures::pharmacy::list_fne_authorizations(state, ctx, input).await
+        }
+        "pharmacy.createFneAuthorization" => {
+            procedures::pharmacy::create_fne_authorization(state, ctx, input).await
+        }
+        "pharmacy.revokeFneAuthorization" => {
+            procedures::pharmacy::revoke_fne_authorization(state, ctx, input).await
+        }
+        "pharmacy.getFneMonthlyReport" => {
+            procedures::pharmacy::get_fne_monthly_report(state, ctx, input).await
+        }
+        "pharmacy.listCustomerAllergies" => {
+            procedures::pharmacy::list_customer_allergies(state, ctx, input).await
+        }
+        "pharmacy.addCustomerAllergy" => {
+            procedures::pharmacy::add_customer_allergy(state, ctx, input).await
+        }
+        "pharmacy.removeCustomerAllergy" => {
+            procedures::pharmacy::remove_customer_allergy(state, ctx, input).await
         }
         _ => {
             if let Some((router, operation)) = path.split_once('.')
