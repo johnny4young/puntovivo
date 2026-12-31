@@ -23,6 +23,7 @@ pub fn server_config(path: &Path) -> ServerConfig {
         disabled_procedures: HashSet::new(),
         internal_publish_token: None,
         audit_anchor_key: None,
+        external_order_key: None,
         audit_state: None,
         exclusive_database: false,
         static_web_dir: None,

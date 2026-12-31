@@ -82,22 +82,15 @@ fn check_receive_rate_limit(scope_fingerprint: &str, client_ip: &str) -> Result<
     Ok(())
 }
 
-/// Resolves the external order wrapping key matching `resolveExternalOrderWrappingKey`.
+/// Mirrors `resolveExternalOrderWrappingKey`. A malformed dedicated key never falls back to the
+/// database key, which would seal credentials that the corrected key cannot open.
 pub fn resolve_external_order_key(config: &ServerConfig) -> Option<String> {
-    if let Ok(dedicated) = std::env::var("PUNTOVIVO_EXTERNAL_ORDER_KEY")
-        && !dedicated.is_empty()
-    {
-        if dedicated.len() == 64 && dedicated.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Some(dedicated);
+    match &config.external_order_key {
+        Some(key) => {
+            (key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.clone())
         }
-        return None;
+        None => config.encryption_key.clone(),
     }
-    if let Ok(webhook) = std::env::var("PUNTOVIVO_WEBHOOK_SECRET_KEY")
-        && !webhook.is_empty()
-    {
-        return Some(webhook);
-    }
-    config.encryption_key.clone()
 }
 
 fn map_domain_error(kind: ExternalOrderErrorKind) -> TrpcError {
@@ -1307,4 +1300,25 @@ pub async fn resolve_cancellation(
         CloseExternalOrderMode::ResolveCancellation,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_malformed_dedicated_key_never_falls_back_to_the_database_key() {
+        let database = "ab".repeat(32);
+        let dedicated = "cd".repeat(32);
+        let mut config = ServerConfig::from_env();
+        config.encryption_key = Some(database.clone());
+        for (key, expected) in [
+            (None, Some(database)),
+            (Some(dedicated.clone()), Some(dedicated)),
+            (Some("short".to_string()), None),
+        ] {
+            config.external_order_key = key;
+            assert_eq!(resolve_external_order_key(&config), expected);
+        }
+    }
 }

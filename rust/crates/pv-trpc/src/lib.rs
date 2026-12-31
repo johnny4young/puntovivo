@@ -59,6 +59,8 @@ pub struct ServerConfig {
     pub disabled_procedures: HashSet<String>,
     pub internal_publish_token: Option<String>,
     pub audit_anchor_key: Option<String>,
+    /// Seals the secrets of external order connectors instead of the database key.
+    pub external_order_key: Option<String>,
     /// The state of the audit chain that a desktop installation keeps outside the database.
     pub audit_state: Option<AuditState>,
     /// Refuses to start while another program has the database open.
@@ -380,6 +382,9 @@ impl ServerConfig {
             .ok()
             .filter(|s| !s.is_empty())
             .or_else(|| encryption_key.clone());
+        let external_order_key = std::env::var("PUNTOVIVO_EXTERNAL_ORDER_KEY")
+            .ok()
+            .filter(|s| !s.is_empty());
         let static_web_dir = std::env::var("PUNTOVIVO_WEB_DIST_DIR")
             .ok()
             .filter(|s| !s.is_empty())
@@ -409,6 +414,7 @@ impl ServerConfig {
             disabled_procedures,
             internal_publish_token,
             audit_anchor_key,
+            external_order_key,
             audit_state: None,
             exclusive_database: false,
             static_web_dir,
@@ -933,6 +939,7 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: Some("test-internal-bridge-token".to_string()),
             audit_anchor_key: Some("0123456789abcdef".repeat(4)),
+            external_order_key: None,
             audit_state: None,
             exclusive_database: false,
             static_web_dir: None,
@@ -1642,6 +1649,7 @@ mod tests {
             disabled_procedures: HashSet::new(),
             internal_publish_token: None,
             audit_anchor_key: None,
+            external_order_key: None,
             audit_state: None,
             exclusive_database: false,
             static_web_dir: None,

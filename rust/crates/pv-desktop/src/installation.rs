@@ -67,6 +67,7 @@ impl Installation {
             .map_err(|_| "the data folder is not valid text".to_string())?;
         config.encryption_key = None;
         config.audit_anchor_key = None;
+        config.external_order_key = None;
         Ok(())
     }
 
@@ -474,12 +475,17 @@ mod tests {
         let mut config = ServerConfig::from_env();
         config.encryption_key = Some("ab".repeat(32));
         config.audit_anchor_key = Some("cd".repeat(32));
+        config.external_order_key = Some("ef".repeat(32));
         let installation = find(false, "macos", &[]).unwrap().unwrap();
         installation.select(&mut config).unwrap();
         assert_eq!(Path::new(&config.db_path), installation.database_path());
         assert_eq!(
-            (config.encryption_key, config.audit_anchor_key),
-            (None, None)
+            (
+                config.encryption_key,
+                config.audit_anchor_key,
+                config.external_order_key
+            ),
+            (None, None, None)
         );
     }
 }

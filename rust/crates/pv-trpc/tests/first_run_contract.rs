@@ -38,6 +38,7 @@ fn empty_install() -> (TempDir, ServerConfig) {
         disabled_procedures: HashSet::new(),
         internal_publish_token: None,
         audit_anchor_key: None,
+        external_order_key: None,
         audit_state: None,
         exclusive_database: false,
         static_web_dir: None,
@@ -85,6 +86,7 @@ async fn an_empty_file_becomes_a_business_whose_owner_can_sign_in() {
     let (_dir, config) = empty_install();
     let state = AppState::open(config.clone()).unwrap();
     assert!(state.awaits_first_run());
+    assert_eq!(count(&config, "pharmacy_evidence_keys"), 1);
     let status: Value = serde_json::from_str(&setup_status(&state, LOCAL).await).unwrap();
     assert_eq!(status["result"]["data"]["required"], json!(true));
     assert_eq!(
