@@ -87,9 +87,11 @@ pub(crate) async fn argon2_slot() -> Argon2Slot {
     ARGON2_SLOTS.acquire().await.expect("never closed")
 }
 
-/// Never call it while holding a slot: four such callers would wait for each other.
-pub fn hash_password_blocking(plaintext: &str) -> Result<String, String> {
-    let _slot = futures_executor::block_on(argon2_slot());
+/// Hash a password while already holding an `Argon2Slot` permit.
+pub(crate) fn hash_password_with_slot(
+    _slot: &Argon2Slot,
+    plaintext: &str,
+) -> Result<String, String> {
     let mut salt_bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt_bytes);
     let salt = SaltString::encode_b64(&salt_bytes).map_err(|e| e.to_string())?;
@@ -97,6 +99,12 @@ pub fn hash_password_blocking(plaintext: &str) -> Result<String, String> {
         .hash_password(plaintext.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| e.to_string())
+}
+
+/// Never call it while holding a slot: four such callers would wait for each other.
+pub fn hash_password_blocking(plaintext: &str) -> Result<String, String> {
+    let slot = futures_executor::block_on(argon2_slot());
+    hash_password_with_slot(&slot, plaintext)
 }
 
 pub(crate) fn verify_password_blocking(

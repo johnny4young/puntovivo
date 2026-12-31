@@ -586,7 +586,7 @@ pub fn export_diagnostics(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(tenant_id);
+        .unwrap_or("tenant");
     let suggested_filename = build_diagnostic_zip_filename(slug_str);
 
     let included_outboxes = if include_all {

@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, abort_critical_command_for_fallback, begin_critical_command_async,
-    finish_critical_command_err_async, finish_critical_command_ok,
+    CriticalCommandGate, begin_critical_command_async, finish_critical_command_err_async,
+    finish_critical_command_ok, try_abort_critical_command_for_fallback,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -1015,6 +1015,7 @@ pub async fn approve_count_session_handler(
     let cmd_clone = active.clone();
     let actor_id = user.id.clone();
     let tid = tenant_id.clone();
+    let has_proxy = state.proxy.is_some();
     let res = tokio::task::spawn_blocking(move || {
         let guard = TxIdempotencyGuard {
             device_id: &cmd_clone.device_id,
@@ -1032,7 +1033,14 @@ pub async fn approve_count_session_handler(
                 device_id: device_id.as_deref(),
                 idempotency_guard: &guard,
             };
-            approve_count_session_tx(tx, anchor.as_ref(), &meta, &parsed.id, parsed.version)
+            approve_count_session_tx(
+                tx,
+                anchor.as_ref(),
+                &meta,
+                &parsed.id,
+                parsed.version,
+                has_proxy,
+            )
         })
     })
     .await;
@@ -1051,12 +1059,14 @@ pub async fn approve_count_session_handler(
             ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
         }
         Ok(Err(InventoryCountError::FallbackToFastify)) => {
-            abort_critical_command_for_fallback(
+            if let Err(err) = try_abort_critical_command_for_fallback(
                 &state.db,
                 &tenant_id,
                 "inventory.approveCountSession",
                 &active,
-            );
+            ) {
+                return ProcedureOutcome::Handled(Err(err));
+            }
             ProcedureOutcome::FallbackToFastify
         }
         Ok(Err(err)) => {

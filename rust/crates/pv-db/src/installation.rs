@@ -4,7 +4,7 @@
 //! fresh databases hold an ephemeral 256-bit capability token owned by the
 //! process; completed or adopted databases fail closed.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rand::RngCore;
@@ -86,6 +86,25 @@ pub struct InstallationSetupController {
     inner: Mutex<ControllerInner>,
 }
 
+/// RAII guard that releases the setup hashing slot on drop even if an async
+/// request is cancelled mid-hash or before the final transaction runs.
+pub struct SetupHashingGuard {
+    controller: Arc<InstallationSetupController>,
+    completed: bool,
+}
+
+impl SetupHashingGuard {
+    pub fn mark_completed(&mut self) {
+        self.completed = true;
+    }
+}
+
+impl Drop for SetupHashingGuard {
+    fn drop(&mut self) {
+        self.controller.release_hashing_slot(self.completed);
+    }
+}
+
 impl Drop for InstallationSetupController {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.inner.lock()
@@ -144,12 +163,12 @@ impl InstallationSetupController {
         let marker_exists = marker_table_exists(conn)?;
         if marker_exists && has_business_identity(conn)? {
             let now = now_iso_utc();
-            let _ = conn.execute(
+            conn.execute(
                 "UPDATE installation_setup
                  SET completed_at = ?1, completion_kind = 'adopted'
                  WHERE id = 'local' AND completed_at IS NULL",
                 params![now],
-            );
+            )?;
         }
         let token = if is_pending_in_db(conn, marker_exists)? {
             let mut bytes = [0u8; 32];
@@ -227,13 +246,12 @@ impl InstallationSetupController {
 
     /// Validates presented capability token, enforces the 5/min & single-hash guard,
     /// verifies the requested country exists, and reserves the hashing slot.
-    /// Caller MUST call `release_hashing_slot(succeeded)` when finished.
     pub fn begin_complete(
-        &self,
+        self: &Arc<Self>,
         conn: &Connection,
         presented_hex: &str,
         country_code: &str,
-    ) -> Result<(), InstallationSetupError> {
+    ) -> Result<SetupHashingGuard, InstallationSetupError> {
         let mut guard = self.inner.lock().expect("installation setup lock");
         let Some(expected) = guard.token else {
             return Err(InstallationSetupError::AlreadyCompleted);
@@ -268,7 +286,11 @@ impl InstallationSetupController {
         }
         guard.attempts += 1;
         guard.hashing = true;
-        Ok(())
+        drop(guard);
+        Ok(SetupHashingGuard {
+            controller: Arc::clone(self),
+            completed: false,
+        })
     }
 
     pub fn release_hashing_slot(&self, completed: bool) {

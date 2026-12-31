@@ -86,6 +86,12 @@ pub async fn preview(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) =
+        match require_diagnostics_admin(state, ctx, "reports.diagnostics.preview").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
     let parsed: DiagnosticsPreviewInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -106,12 +112,6 @@ pub async fn preview(
     if let Err(err) = validate_iso_range(&parsed.from_date, &parsed.to_date) {
         return ProcedureOutcome::Handled(Err(err));
     }
-
-    let (_, tenant_id) =
-        match require_diagnostics_admin(state, ctx, "reports.diagnostics.preview").await {
-            Ok(pair) => pair,
-            Err(err) => return ProcedureOutcome::Handled(Err(err)),
-        };
 
     let runtime = resolve_runtime_summary(state);
     let db = state.db.clone();
@@ -156,6 +156,12 @@ pub async fn export(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) =
+        match require_diagnostics_admin(state, ctx, "reports.diagnostics.export").await {
+            Ok(pair) => pair,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+
     let parsed: DiagnosticsExportInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -197,12 +203,6 @@ pub async fn export(
             }
         }
     }
-
-    let (_, tenant_id) =
-        match require_diagnostics_admin(state, ctx, "reports.diagnostics.export").await {
-            Ok(pair) => pair,
-            Err(err) => return ProcedureOutcome::Handled(Err(err)),
-        };
 
     let runtime = resolve_runtime_summary(state);
     let db = state.db.clone();

@@ -787,11 +787,23 @@ pub async fn handle_trpc(
 
         let input = inputs.get(idx).cloned().flatten();
         let is_command = ctx.command_envelope_header.is_some();
+        let is_setup_no_store = matches!(
+            proc_path.as_str(),
+            "auth.setupStatus" | "auth.completeSetup"
+        );
+        if is_setup_no_store {
+            response_cache_control = Some(HeaderValue::from_static("no-store"));
+        }
         match dispatch_rust_procedure(&state, &ctx, proc_path, input).await {
             ProcedureOutcome::Handled(Ok(out)) => {
                 response_cookies.extend(out.set_cookies);
                 if let Some(cc) = out.cache_control {
-                    response_cache_control = Some(cc);
+                    let keep_no_store = response_cache_control
+                        .as_ref()
+                        .is_some_and(|cur| cur == "no-store");
+                    if !keep_no_store {
+                        response_cache_control = Some(cc);
+                    }
                 }
                 results[idx] = Some((wrap_success(out.data), StatusCode::OK));
             }
@@ -833,24 +845,32 @@ pub async fn handle_trpc(
                     )
                     .await
                 {
-                    Ok((sub_items, sub_cookies, retry_after, sub_status)) => {
+                    Ok(forwarded) => {
                         if response_retry_after.is_none() {
-                            response_retry_after = retry_after;
+                            response_retry_after = forwarded.retry_after;
+                        }
+                        if let Some(cc) = forwarded.cache_control {
+                            let keep_no_store = response_cache_control
+                                .as_ref()
+                                .is_some_and(|cur| cur == "no-store");
+                            if !keep_no_store {
+                                response_cache_control = Some(cc);
+                            }
                         }
                         // Prepend Fastify sub-batch cookies so Rust-owned auth
                         // session/CSRF cookies (e.g. auth.login/refresh) stay authoritative.
-                        let mut merged_cookies = sub_cookies;
+                        let mut merged_cookies = forwarded.set_cookies;
                         merged_cookies.extend(response_cookies);
                         response_cookies = merged_cookies;
                         for (pos, &orig_idx) in fastify_indices.iter().enumerate() {
-                            let val = sub_items.get(pos).cloned().unwrap_or_else(|| {
+                            let val = forwarded.items.get(pos).cloned().unwrap_or_else(|| {
                                 TrpcError::new(
                                     TrpcCode::InternalServerError,
                                     "Missing upstream batch item",
                                 )
                                 .to_wire_json(Some(&paths[orig_idx]))
                             });
-                            let item_status = extract_item_status(&val, sub_status);
+                            let item_status = extract_item_status(&val, forwarded.status);
                             results[orig_idx] = Some((val, item_status));
                         }
                     }

@@ -142,6 +142,12 @@ pub async fn update_accounts(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "reports.accounting.updateAccounts", None)
+    {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawUpdateAccountsInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -199,12 +205,6 @@ pub async fn update_accounts(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    let (_, tenant_id) = match require_admin(state, ctx, "reports.accounting.updateAccounts", None)
-    {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let out = db.with_conn(|conn| update_accounting_accounts(conn, &tenant_id, input))?;
@@ -235,6 +235,11 @@ pub async fn remember_site(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "reports.accounting.rememberSite", None) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawRememberSiteInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -262,15 +267,11 @@ pub async fn remember_site(
         .with_zod_field_error("siteId", "siteId cannot be empty")));
     }
 
-    let (_, tenant_id) = match require_admin(
-        state,
-        ctx,
-        "reports.accounting.rememberSite",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let Some(ref sid) = parsed.site_id
+        && let Err(err) = require_admin(state, ctx, "reports.accounting.rememberSite", Some(sid))
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let db = state.db.clone();
     let paired_site_id = ctx.paired_site_id.clone();
@@ -326,6 +327,11 @@ pub async fn vouchers(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "reports.accounting.vouchers", None) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawVouchersInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -373,15 +379,11 @@ pub async fn vouchers(
         .with_zod_field_error("siteId", "siteId cannot be empty")));
     }
 
-    let (_, tenant_id) = match require_admin(
-        state,
-        ctx,
-        "reports.accounting.vouchers",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
+    if let Some(ref sid) = parsed.site_id
+        && let Err(err) = require_admin(state, ctx, "reports.accounting.vouchers", Some(sid))
+    {
+        return ProcedureOutcome::Handled(Err(err));
+    }
 
     let effective_site_id = ctx.paired_site_id.clone().or(parsed.site_id);
     let input = ListAccountingVouchersInput {

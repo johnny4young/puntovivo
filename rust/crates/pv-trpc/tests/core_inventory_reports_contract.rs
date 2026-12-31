@@ -57,6 +57,10 @@ impl Shop {
         Self { _dir: dir, config }
     }
 
+    fn open_db(&self) -> Connection {
+        Connection::open(&self.config.db_path).unwrap()
+    }
+
     fn new(extra_sql: &str) -> Self {
         static HASH: OnceLock<String> = OnceLock::new();
         let hash = HASH.get_or_init(|| security::hash_password_blocking(PASSWORD).unwrap());
@@ -372,6 +376,29 @@ async fn telemetry_opt_in_quote_promotions_and_receipt_preview() {
     .await;
     assert_eq!(st_ok, StatusCode::OK, "telemetryOptIn: {body_ok}");
     assert_eq!(body_ok["result"]["data"]["telemetryOptIn"], json!(true));
+    {
+        let c = shop.open_db();
+        let raw_val: String = c
+            .query_row(
+                "SELECT json_extract(settings, '$.telemetryOptIn') || ':' || json_type(settings, '$.telemetryOptIn')
+                 FROM tenants WHERE id = 't'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            raw_val, "1:true",
+            "telemetryOptIn must be JSON boolean true"
+        );
+        let audit_cnt: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM audit_logs WHERE tenant_id = 't' AND action = 'telemetry.opt_in.updated'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audit_cnt, 1, "expected telemetry.opt_in.updated audit log");
+    }
 
     // sales.quotePromotions (fresh mode — product `p` price is 1000)
     let (st_q, body_q) = call_query(
@@ -380,7 +407,6 @@ async fn telemetry_opt_in_quote_promotions_and_receipt_preview() {
         "sales.quotePromotions",
         Some(&json!({
             "mode": "fresh",
-            "siteId": "s",
             "items": [{
                 "productId": "p",
                 "unitId": "un",
@@ -396,7 +422,26 @@ async fn telemetry_opt_in_quote_promotions_and_receipt_preview() {
     assert_eq!(qdata["lines"].as_array().unwrap().len(), 1);
     assert_eq!(qdata["fingerprint"].as_str().unwrap().len(), 64);
 
-    // receiptTemplates.renderPreview
+    // Unknown field (`siteId`) is rejected strictly (`deny_unknown_fields`)
+    let (st_unk, _) = call_query(
+        &app,
+        &admin,
+        "sales.quotePromotions",
+        Some(&json!({
+            "mode": "fresh",
+            "siteId": "s",
+            "items": [{
+                "productId": "p",
+                "unitId": "un",
+                "quantity": 1,
+                "unitPrice": 1000
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_unk, StatusCode::BAD_REQUEST);
+
+    // receiptTemplates.renderPreview with exact web editor labels omitting `tendersTable.points`
     let (st_r, body_r) = call_query(
         &app,
         &admin,
@@ -407,22 +452,83 @@ async fn telemetry_opt_in_quote_promotions_and_receipt_preview() {
                 "paperWidth": "80mm",
                 "blocks": [
                     { "type": "text", "value": "{{company.name}}", "align": "center", "bold": true },
-                    { "type": "text", "value": "Gracias por su compra", "align": "center" },
-                    { "type": "barcode128", "source": "{{sale.number}}" }
+                    { "type": "text", "value": "{{concat(\"Hola \\\"mundo, ok\\\"\", \"!\")}}", "align": "center" },
+                    { "type": "totalsBlock", "show": ["subtotal", "grandTotal"] },
+                    { "type": "barcode128", "source": "{{sale.saleNumber}}" }
                 ]
+            },
+            "labels": {
+                "documentTitle": "Recibo de venta",
+                "itemColumns": {
+                    "name": "Producto",
+                    "qty": "Cant.",
+                    "unitPrice": "Precio",
+                    "taxPercent": "IVA",
+                    "discount": "Desc.",
+                    "total": "Total"
+                },
+                "totalsLines": {
+                    "subtotal": "Subtotal",
+                    "discount": "Descuento",
+                    "taxTotal": "Impuestos",
+                    "taxIva": "IVA",
+                    "taxInc": "INC",
+                    "tip": "Propina",
+                    "serviceCharge": "Servicio",
+                    "grandTotal": "Total"
+                },
+                "tendersTable": {
+                    "method": "Medio",
+                    "reference": "Ref.",
+                    "amount": "Valor",
+                    "received": "Recibido",
+                    "change": "Cambio",
+                    "methods": {
+                        "cash": "Efectivo",
+                        "card": "Tarjeta",
+                        "transfer": "Transferencia",
+                        "credit": "Crédito",
+                        "other": "Otro"
+                    }
+                }
             }
         })),
     )
     .await;
     assert_eq!(st_r, StatusCode::OK, "renderPreview body: {body_r}");
     let rdata = &body_r["result"]["data"];
+    let html = rdata["html"].as_str().unwrap();
+    assert!(html.contains("Hola &quot;mundo, ok&quot;!"), "html={html}");
     assert!(
-        rdata["html"]
-            .as_str()
-            .unwrap()
-            .contains("Gracias por su compra")
+        html.contains(
+            ".thermal .block-totals tr.grand-total .totals-value{letter-spacing:0;font-size:clamp("
+        ),
+        "missing grand-total clamp rule"
+    );
+    assert!(
+        html.contains("<svg"),
+        "expected Code 128 SVG for sale.saleNumber"
     );
     assert!(rdata["escposByteLength"].as_i64().unwrap() > 0);
+
+    // Oversized label is rejected
+    let (st_lbl, _) = call_query(
+        &app,
+        &admin,
+        "receiptTemplates.renderPreview",
+        Some(&json!({
+            "kind": "sale",
+            "layout": { "paperWidth": "80mm", "blocks": [] },
+            "labels": {
+                "documentTitle": "A".repeat(101),
+                "itemColumns": { "name": "a", "qty": "a", "unitPrice": "a", "taxPercent": "a", "discount": "a", "total": "a" },
+                "totalsLines": { "subtotal": "a", "discount": "a", "taxTotal": "a", "taxIva": "a", "taxInc": "a", "tip": "a", "serviceCharge": "a", "grandTotal": "a" },
+                "tendersTable": { "method": "a", "reference": "a", "amount": "a", "change": "a", "methods": { "cash": "a", "card": "a", "transfer": "a", "credit": "a", "other": "a" } }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_lbl, StatusCode::BAD_REQUEST);
 }
 
 // ============================================================================
@@ -1013,4 +1119,509 @@ async fn reports_accounting_profit_and_day_close_signoff() {
         body_verify["result"]["data"]["reportHash"],
         body_dcs["result"]["data"]["reportHash"]
     );
+}
+
+// ============================================================================
+// 5. Review regressions: auth guards, CSRF/email/password, RAII slot,
+//    promotion quote precision & tax validation, LIKE escape, FNE standalone,
+//    inventory cents rounding & sync outbox, reports role-before-validation.
+// ============================================================================
+
+#[tokio::test]
+async fn setup_rejects_bad_csrf_email_short_password_and_sets_no_store_on_errors() {
+    let conn = migrated_db();
+    conn.execute_batch(
+        "INSERT INTO currency_catalog (code, name_en, name_es, symbol, decimals, display_decimals)
+           VALUES ('COP', 'Peso', 'Peso', '$', 2, 0);
+         INSERT INTO country_catalog (code, name_en, name_es, default_locale, general_locale,
+                                      default_currency_code, default_timezone, first_day_of_week,
+                                      date_format_short, date_format_long)
+           VALUES ('CO', 'Colombia', 'Colombia', 'es-CO', 'es', 'COP', 'America/Bogota', 0, '', '');",
+    )
+    .unwrap();
+    let shop = Shop::from_conn(&conn);
+    let state = shop.state();
+    let setup_token = state.setup_token().expect("fresh DB has setup token");
+    let app = build_router(state.clone());
+
+    // Arbitrary non-base64url CSRF pair must be rejected with Cache-Control: no-store
+    let bad_csrf_req = Request::post("/api/trpc/auth.completeSetup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "http://127.0.0.1:3000")
+        .header(header::COOKIE, "pv_csrf=x")
+        .header("x-csrf-token", "x")
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(
+            json!({
+                "token": setup_token,
+                "ownerName": "Laura",
+                "email": "laura@example.co",
+                "password": "abcd",
+                "businessName": "Tienda",
+                "siteName": "Principal",
+                "countryCode": "CO",
+                "presetId": "retail"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let bad_csrf_resp = app.clone().oneshot(bad_csrf_req).await.unwrap();
+    assert_eq!(bad_csrf_resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        bad_csrf_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // Get valid CSRF cookie from setupStatus
+    let status_req = Request::get("/api/trpc/auth.setupStatus")
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::empty())
+        .unwrap();
+    let status_resp = app.clone().oneshot(status_req).await.unwrap();
+    assert_eq!(
+        status_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let (cookie, csrf) = extract_cookies(&status_resp);
+
+    // Invalid email rejected
+    let bad_email_req = Request::post("/api/trpc/auth.completeSetup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "http://127.0.0.1:3000")
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(
+            json!({
+                "token": setup_token,
+                "ownerName": "Laura",
+                "email": "foo bar@example.co",
+                "password": "abcd",
+                "businessName": "Tienda",
+                "siteName": "Principal",
+                "countryCode": "CO",
+                "presetId": "retail"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let bad_email_resp = app.clone().oneshot(bad_email_req).await.unwrap();
+    assert_eq!(bad_email_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_email_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+
+    // 3-char password rejected; 4-char password accepted (PASSWORD_MIN_LENGTH_FLOOR = 4)
+    let short_pwd_req = Request::post("/api/trpc/auth.completeSetup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "http://127.0.0.1:3000")
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(
+            json!({
+                "token": setup_token,
+                "ownerName": "Laura",
+                "email": "laura@example.co",
+                "password": "abc",
+                "businessName": "Tienda",
+                "siteName": "Principal",
+                "countryCode": "CO",
+                "presetId": "retail"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(short_pwd_req).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // Dropping SetupHashingGuard without mark_completed releases the hashing lock
+    {
+        let guard = state
+            .db
+            .with_conn(|c| {
+                state
+                    .installation_setup
+                    .begin_complete(c, &setup_token, "CO")
+            })
+            .expect("first begin_complete acquires slot");
+        drop(guard);
+    }
+
+    let ok_req = Request::post("/api/trpc/auth.completeSetup")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, "http://127.0.0.1:3000")
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+        .body(Body::from(
+            json!({
+                "token": setup_token,
+                "ownerName": "Laura",
+                "email": "laura@example.co",
+                "password": "abcd",
+                "businessName": "Tienda",
+                "siteName": "Principal",
+                "countryCode": "CO",
+                "presetId": "retail"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let ok_resp = app.clone().oneshot(ok_req).await.unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn promotion_quote_precision_tax_guard_and_reports_role_before_validation() {
+    let shop = Shop::new(
+        "INSERT INTO promotions (
+            id, tenant_id, name, status, rule_kind, discount_pct, discount_amount,
+            min_quantity, priority, combinable, source, created_by, updated_by,
+            created_at, updated_at
+         ) VALUES (
+            'promo-third', 't', '10k off 30k', 'active', 'fixed_amount', 1, 10000,
+            1, 10, 1, 'manual', 'm', 'm', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    // 10000 off 30000 => 33.333333% (6 decimals), discount must be exact 10000.00 (not 9999.99)
+    let (st_q, body_q) = call_query(
+        &app,
+        &admin,
+        "sales.quotePromotions",
+        Some(&json!({
+            "mode": "fresh",
+            "items": [{
+                "productId": "p",
+                "unitId": "un",
+                "quantity": 1,
+                "unitPrice": 30000
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_q, StatusCode::OK, "quote third: {body_q}");
+    assert_eq!(
+        body_q["result"]["data"]["promotionDiscountAmount"]
+            .as_f64()
+            .unwrap(),
+        10000.0
+    );
+
+    // Inactive unit must fail with SALE_UNIT_INVALID
+    shop.open_db()
+        .execute("UPDATE units SET is_active = 0 WHERE id = 'un'", [])
+        .unwrap();
+    let (st_u, body_u) = call_query(
+        &app,
+        &admin,
+        "sales.quotePromotions",
+        Some(&json!({
+            "mode": "fresh",
+            "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000 }]
+        })),
+    )
+    .await;
+    assert_eq!(st_u, StatusCode::BAD_REQUEST, "inactive unit: {body_u}");
+    assert_eq!(
+        body_u["error"]["data"]["errorCode"],
+        json!("SALE_UNIT_INVALID")
+    );
+    shop.open_db()
+        .execute("UPDATE units SET is_active = 1 WHERE id = 'un'", [])
+        .unwrap();
+
+    // Unvalidated tax rate override rejected
+    let (st_t, body_t) = call_query(
+        &app,
+        &admin,
+        "sales.quotePromotions",
+        Some(&json!({
+            "mode": "fresh",
+            "items": [{ "productId": "p", "unitId": "un", "quantity": 1, "unitPrice": 1000, "taxRate": 17 }]
+        })),
+    )
+    .await;
+    assert_eq!(st_t, StatusCode::BAD_REQUEST, "bad tax override: {body_t}");
+    assert_eq!(
+        body_t["error"]["data"]["errorCode"],
+        json!("TAX_RATE_KIND_INVALID")
+    );
+
+    // All 5 report sub-routers enforce role BEFORE input validation (403, not 400)
+    for proc_path in [
+        "reports.diagnostics.preview",
+        "reports.fiscal.getByCufe",
+        "reports.accounting.vouchers",
+        "reports.profit.margin",
+        "reports.dayClose.preview",
+    ] {
+        let (st, _) = call_query(&app, &cashier, proc_path, Some(&json!({}))).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "{proc_path} must return 403 before 400"
+        );
+    }
+    for proc_path in [
+        "reports.diagnostics.export",
+        "reports.fiscal.retryDocument",
+        "reports.fiscal.retryIntent",
+        "reports.accounting.updateAccounts",
+        "reports.accounting.rememberSite",
+        "reports.dayClose.signOff",
+    ] {
+        let (st, _) = call_mutation(&app, &cashier, proc_path, &json!({}), None).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "{proc_path} must return 403 before 400"
+        );
+    }
+}
+
+#[tokio::test]
+async fn inventory_like_escape_site_not_found_and_fne_standalone_conflict() {
+    let shop = Shop::new(
+        "INSERT INTO products (id, tenant_id, name, sku, tracks_stock, tracks_lots, min_stock, is_active, sell_by_fraction, fraction_step, fraction_minimum, created_at, updated_at)
+           VALUES ('p_ab', 't', 'Item A_B', 'SKU-AB', 1, 0, 10, 1, 0, 1, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                  ('p_axb', 't', 'Item AXB', 'SKU-AXB', 1, 0, 10, 1, 0, 1, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                  ('p_ctrl', 't', 'Ctrl Med', 'SKU-CTRL', 1, 1, 0, 1, 0, 1, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                  ('p_lot', 't', 'Legacy Lot', 'SKU-LOT', 1, 1, 0, 1, 1, 0.5, 0.5, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, is_base)
+           VALUES ('uxp_ab', 'p_ab', 'un', 1, 1), ('uxp_axb', 'p_axb', 'un', 1, 1), ('uxp_ctrl', 'p_ctrl', 'un', 1, 1), ('uxp_lot', 'p_lot', 'un', 1, 1);
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand, reserved, updated_at)
+           VALUES ('ib_ab', 't', 's', 'p_ab', 0, 0, '2026-01-01T00:00:00.000Z'),
+                  ('ib_axb', 't', 's', 'p_axb', 0, 0, '2026-01-01T00:00:00.000Z'),
+                  ('ib_ctrl', 't', 's', 'p_ctrl', 1, 0, '2026-01-01T00:00:00.000Z'),
+                  ('ib_lot', 't', 's', 'p_lot', 0, 0, '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory_lots (id, tenant_id, site_id, product_id, lot_number, received_at, on_hand, unit_cost, carrying_value_cents, valuation_quantity, status, custody_version, created_at, updated_at)
+           VALUES ('lot-ctrl', 't', 's', 'p_ctrl', 'L-CTRL', '2026-01-01T00:00:00.000Z', 1, 10, 1000, 1, 'active', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                  ('lot-leg', 't', 's', 'p_lot', 'L-LEG', '2026-01-01T00:00:00.000Z', 0, 2.01, NULL, NULL, 'depleted', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO pharmacy_product_profiles (tenant_id, product_id, classification, created_at, updated_at)
+           VALUES ('t', 'p_ctrl', 'controlled', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO fiscal_emission_intents (id, tenant_id, source, source_id, sale_id, kind, status, attempts, payload, last_error, requested_by_user_id, created_at, updated_at)
+           VALUES ('int-cfg', 't', 'sale', 'sale-missing', 'sale-missing', 'invoice', 'retrying', 1, '{}', '{\"reason\":\"adapter_configuration_invalid\"}', 'm', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // Missing site returns NOT_FOUND (ensureTenantSite parity)
+    let (st_nf, _) = call_query(
+        &app,
+        &admin,
+        "inventory.listCountableProducts",
+        Some(&json!({ "siteId": "other-tenant-site" })),
+    )
+    .await;
+    assert_eq!(st_nf, StatusCode::NOT_FOUND);
+
+    // LIKE wildcard escaping: search `A_B` must match only `Item A_B`, not `Item AXB`
+    let (st_lk, body_lk) = call_query(
+        &app,
+        &admin,
+        "inventory.listReplenishmentSuggestions",
+        Some(&json!({ "siteId": "s", "search": "A_B" })),
+    )
+    .await;
+    assert_eq!(st_lk, StatusCode::OK, "replenishment: {body_lk}");
+    let items = body_lk["result"]["data"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["productId"], json!("p_ab"));
+
+    // Controlled pharmacy lot count without active FNE auth fails cleanly in standalone (409, not 404)
+    let (st_cr, body_cr) = call_mutation(
+        &app,
+        &admin,
+        "inventory.createCountSession",
+        &json!({ "siteId": "s", "productIds": ["p_ctrl"], "notes": "ctrl test" }),
+        Some("op-ctrl-create-1"),
+    )
+    .await;
+    assert_eq!(st_cr, StatusCode::OK, "create ctrl: {body_cr}");
+    let sid = body_cr["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ver = body_cr["result"]["data"]["version"].as_i64().unwrap();
+    let line = &body_cr["result"]["data"]["lines"][0];
+    let lid = line["id"].as_str().unwrap();
+    let lver = line["version"].as_i64().unwrap();
+    let code = line["identities"][0]["code"].as_str().unwrap();
+
+    let (st_sv, body_sv) = call_mutation(
+        &app,
+        &admin,
+        "inventory.saveCountSession",
+        &json!({
+            "id": sid,
+            "version": ver,
+            "lines": [{
+                "lineId": lid,
+                "countedQuantity": 0,
+                "version": lver,
+                "identities": [{ "code": code, "quantity": 0 }]
+            }]
+        }),
+        Some("op-ctrl-save-1"),
+    )
+    .await;
+    assert_eq!(st_sv, StatusCode::OK, "save ctrl: {body_sv}");
+    let ver = body_sv["result"]["data"]["version"].as_i64().unwrap();
+
+    let (st_sub, body_sub) = call_mutation(
+        &app,
+        &admin,
+        "inventory.submitCountSession",
+        &json!({ "id": sid, "version": ver }),
+        Some("op-ctrl-submit-1"),
+    )
+    .await;
+    assert_eq!(st_sub, StatusCode::OK, "submit ctrl: {body_sub}");
+    let ver = body_sub["result"]["data"]["version"].as_i64().unwrap();
+
+    let (st_app, body_app) = call_mutation(
+        &app,
+        &admin,
+        "inventory.approveCountSession",
+        &json!({ "id": sid, "version": ver }),
+        Some("op-ctrl-approve-1"),
+    )
+    .await;
+    assert_eq!(st_app, StatusCode::CONFLICT, "approve ctrl: {body_app}");
+    assert_eq!(
+        body_app["error"]["data"]["errorCode"],
+        json!("CONTROLLED_PHARMACY_FNE_REQUIRES_UPSTREAM")
+    );
+
+    // Non-blocked fiscal intent with `adapter_configuration_invalid` fails cleanly in standalone
+    let (st_fi, body_fi) = call_mutation(
+        &app,
+        &admin,
+        "reports.fiscal.retryIntent",
+        &json!({ "intentId": "int-cfg" }),
+        None,
+    )
+    .await;
+    assert_eq!(st_fi, StatusCode::CONFLICT, "retryIntent cfg: {body_fi}");
+    assert_eq!(
+        body_fi["error"]["data"]["errorCode"],
+        json!("FISCAL_INTENT_REARM_REQUIRES_UPSTREAM")
+    );
+
+    // Rediscovered depleted legacy lot (0.5 * 2.01 = 1.005) => quarantined, 101 cents, sync_outbox rows
+    let (st_lcr, body_lcr) = call_mutation(
+        &app,
+        &admin,
+        "inventory.createCountSession",
+        &json!({ "siteId": "s", "productIds": ["p_lot"], "notes": "legacy lot" }),
+        Some("op-lot-create-1"),
+    )
+    .await;
+    assert_eq!(st_lcr, StatusCode::OK, "create lot: {body_lcr}");
+    let lsid = body_lcr["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let lver_s = body_lcr["result"]["data"]["version"].as_i64().unwrap();
+    let lline = &body_lcr["result"]["data"]["lines"][0];
+    let llid = lline["id"].as_str().unwrap();
+    let llver = lline["version"].as_i64().unwrap();
+    let lcode = lline["identities"][0]["code"].as_str().unwrap();
+
+    let (st_lsv, body_lsv) = call_mutation(
+        &app,
+        &admin,
+        "inventory.saveCountSession",
+        &json!({
+            "id": lsid,
+            "version": lver_s,
+            "lines": [{
+                "lineId": llid,
+                "countedQuantity": 0.5,
+                "version": llver,
+                "identities": [{ "code": lcode, "quantity": 0.5 }]
+            }]
+        }),
+        Some("op-lot-save-1"),
+    )
+    .await;
+    assert_eq!(st_lsv, StatusCode::OK, "save lot: {body_lsv}");
+    let lver_s = body_lsv["result"]["data"]["version"].as_i64().unwrap();
+
+    let (st_lsub, body_lsub) = call_mutation(
+        &app,
+        &admin,
+        "inventory.submitCountSession",
+        &json!({ "id": lsid, "version": lver_s }),
+        Some("op-lot-submit-1"),
+    )
+    .await;
+    assert_eq!(st_lsub, StatusCode::OK, "submit lot: {body_lsub}");
+    let lver_s = body_lsub["result"]["data"]["version"].as_i64().unwrap();
+
+    let (st_lapp, body_lapp) = call_mutation(
+        &app,
+        &admin,
+        "inventory.approveCountSession",
+        &json!({ "id": lsid, "version": lver_s }),
+        Some("op-lot-approve-1"),
+    )
+    .await;
+    assert_eq!(st_lapp, StatusCode::OK, "approve lot: {body_lapp}");
+
+    {
+        let c = shop.open_db();
+        let (status, cents): (String, i64) = c
+            .query_row(
+                "SELECT status, carrying_value_cents FROM inventory_lots WHERE id = 'lot-leg'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "quarantined");
+        assert_eq!(
+            cents, 101,
+            "0.5 * 2.01 (1.005) must round half-away-from-zero to 101 cents"
+        );
+        let ev_sync: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM sync_outbox WHERE tenant_id = 't' AND entity_type = 'inventory_lot_events' AND operation = 'create'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ev_sync, 1, "expected inventory_lot_events sync_outbox row");
+        let id_sync: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM sync_outbox
+                 WHERE tenant_id = 't'
+                   AND entity_type = 'inventory_count_identities'
+                   AND operation = 'update'
+                   AND entity_id IN (SELECT id FROM inventory_count_identities WHERE source_id = 'lot-leg')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            id_sync, 2,
+            "expected inventory_count_identities sync_outbox rows for save and approve"
+        );
+    }
 }

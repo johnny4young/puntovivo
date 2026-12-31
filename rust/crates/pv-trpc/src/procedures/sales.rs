@@ -1350,20 +1350,13 @@ pub async fn sales_update(
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawQuoteModifier {
-    #[serde(default = "default_mod_qty")]
-    quantity: f64,
-    #[serde(default)]
-    unit_price_delta: f64,
-}
-
-fn default_mod_qty() -> f64 {
-    1.0
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawQuoteTaxComponent {
+    vat_rate_id: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawQuoteFreshItem {
     product_id: String,
     unit_id: String,
@@ -1374,32 +1367,42 @@ struct RawQuoteFreshItem {
     #[serde(default)]
     tax_rate: Option<f64>,
     #[serde(default)]
-    tax_kind: Option<String>,
+    tax_components: Option<Vec<RawQuoteTaxComponent>>,
     #[serde(default)]
-    tax_component_vat_rate_ids: Option<Vec<String>>,
+    notes: Option<String>,
     #[serde(default)]
-    modifiers: Option<Vec<RawQuoteModifier>>,
+    serial_ids: Option<Vec<String>>,
+    #[serde(default)]
+    source_quotation_item_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(tag = "mode")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawQuoteFreshInput {
+    #[allow(dead_code)]
+    mode: String,
+    #[serde(default)]
+    customer_id: Option<String>,
+    #[serde(default)]
+    price_tier: Option<i64>,
+    items: Vec<RawQuoteFreshItem>,
+    #[serde(default)]
+    discount_amount: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawQuoteFromDraftInput {
+    #[allow(dead_code)]
+    mode: String,
+    sale_id: String,
+    #[serde(default, deserialize_with = "deserialize_tri_customer_id")]
+    customer_id: Option<Option<String>>,
+}
+
 enum RawQuotePromotionsInput {
-    #[serde(rename = "fresh", rename_all = "camelCase")]
-    Fresh {
-        #[serde(default)]
-        customer_id: Option<String>,
-        #[serde(default)]
-        price_tier: Option<i64>,
-        items: Vec<RawQuoteFreshItem>,
-        #[serde(default)]
-        discount_amount: f64,
-    },
-    #[serde(rename = "fromDraft", rename_all = "camelCase")]
-    FromDraft {
-        sale_id: String,
-        #[serde(default, deserialize_with = "deserialize_tri_customer_id")]
-        customer_id: Option<Option<String>>,
-    },
+    Fresh(RawQuoteFreshInput),
+    FromDraft(RawQuoteFromDraftInput),
 }
 
 fn deserialize_tri_customer_id<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -1464,12 +1467,29 @@ pub async fn quote_promotions(
         .with_error_code("CASH_SESSION_SITE_REQUIRED")));
     };
     let parsed: RawQuotePromotionsInput = match raw_input {
-        Some(v) => match serde_json::from_value(v) {
-            Ok(i) => i,
-            Err(err) => {
+        Some(v) => match v.get("mode").and_then(Value::as_str) {
+            Some("fresh") => match serde_json::from_value::<RawQuoteFreshInput>(v) {
+                Ok(i) => RawQuotePromotionsInput::Fresh(i),
+                Err(err) => {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!("Invalid sales.quotePromotions input: {err}"),
+                    )));
+                }
+            },
+            Some("fromDraft") => match serde_json::from_value::<RawQuoteFromDraftInput>(v) {
+                Ok(i) => RawQuotePromotionsInput::FromDraft(i),
+                Err(err) => {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        format!("Invalid sales.quotePromotions input: {err}"),
+                    )));
+                }
+            },
+            _ => {
                 return ProcedureOutcome::Handled(Err(TrpcError::new(
                     TrpcCode::BadRequest,
-                    format!("Invalid sales.quotePromotions input: {err}"),
+                    "Invalid sales.quotePromotions mode: expected \"fresh\" or \"fromDraft\"",
                 )));
             }
         },
@@ -1484,16 +1504,25 @@ pub async fn quote_promotions(
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
         let quote = match parsed {
-            RawQuotePromotionsInput::Fresh {
+            RawQuotePromotionsInput::Fresh(RawQuoteFreshInput {
+                mode: _,
                 customer_id,
                 price_tier,
                 items,
                 discount_amount,
-            } => {
+            }) => {
                 if items.is_empty() || items.len() > 200 {
                     return Err(TrpcError::new(
                         TrpcCode::BadRequest,
                         "items must contain between 1 and 200 entries",
+                    ));
+                }
+                if let Some(ref cid) = customer_id
+                    && cid.is_empty()
+                {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "customerId must not be empty",
                     ));
                 }
                 if !discount_amount.is_finite() || discount_amount < 0.0 {
@@ -1510,31 +1539,96 @@ pub async fn quote_promotions(
                         "priceTier must be 1, 2, or 3",
                     ));
                 }
-                let mapped_items: Vec<QuoteFreshItemInput> = items
-                    .into_iter()
-                    .map(|it| {
-                        let mod_amt = it.modifiers.as_deref().unwrap_or(&[]).iter().fold(
-                            0.0_f64,
-                            |acc, m| {
-                                pv_db::money::round_money(
-                                    acc + m.quantity
-                                        * pv_db::money::round_money(m.unit_price_delta),
-                                )
-                            },
-                        );
-                        QuoteFreshItemInput {
-                            product_id: it.product_id,
-                            unit_id: it.unit_id,
-                            quantity: it.quantity,
-                            unit_price: it.unit_price,
-                            discount: it.discount,
-                            tax_rate: it.tax_rate,
-                            tax_kind: it.tax_kind,
-                            tax_component_vat_rate_ids: it.tax_component_vat_rate_ids,
-                            restaurant_modifier_amount: mod_amt,
+                let mut mapped_items = Vec::with_capacity(items.len());
+                for it in items {
+                    if it.product_id.is_empty() {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Product ID is required",
+                        ));
+                    }
+                    if it.unit_id.is_empty() {
+                        return Err(TrpcError::new(TrpcCode::BadRequest, "Unit ID is required"));
+                    }
+                    if !it.quantity.is_finite() || it.quantity <= 0.0 {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Quantity must be greater than zero",
+                        ));
+                    }
+                    if !it.unit_price.is_finite() || it.unit_price < 0.0 {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Unit price must be non-negative",
+                        ));
+                    }
+                    if !it.discount.is_finite() || !(0.0..=100.0).contains(&it.discount) {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "discount must be between 0 and 100",
+                        ));
+                    }
+                    if let Some(rate) = it.tax_rate
+                        && (!rate.is_finite() || !(0.0..=400.0).contains(&rate))
+                    {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "taxRate must be between 0 and 400",
+                        ));
+                    }
+                    let tax_components = if let Some(tcs) = it.tax_components {
+                        if tcs.is_empty() || tcs.len() > 4 {
+                            return Err(TrpcError::new(
+                                TrpcCode::BadRequest,
+                                "taxComponents must contain between 1 and 4 entries",
+                            ));
                         }
-                    })
-                    .collect();
+                        let mut seen = std::collections::HashSet::new();
+                        let mut ids = Vec::with_capacity(tcs.len());
+                        for tc in tcs {
+                            if tc.vat_rate_id.is_empty() || !seen.insert(tc.vat_rate_id.clone()) {
+                                return Err(TrpcError::new(
+                                    TrpcCode::BadRequest,
+                                    "Tax components must be unique and non-empty",
+                                ));
+                            }
+                            ids.push(tc.vat_rate_id);
+                        }
+                        Some(ids)
+                    } else {
+                        None
+                    };
+                    if let Some(ref note) = it.notes
+                        && note.trim().chars().count() > 280
+                    {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Line note must be at most 280 characters",
+                        ));
+                    }
+                    if let Some(ref serials) = it.serial_ids
+                        && (serials.len() > 100 || serials.iter().any(|s| s.is_empty()))
+                    {
+                        return Err(TrpcError::new(TrpcCode::BadRequest, "Invalid serialIds"));
+                    }
+                    if let Some(ref qid) = it.source_quotation_item_id
+                        && qid.is_empty()
+                    {
+                        return Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "sourceQuotationItemId must not be empty",
+                        ));
+                    }
+                    mapped_items.push(QuoteFreshItemInput {
+                        product_id: it.product_id,
+                        unit_id: it.unit_id,
+                        quantity: it.quantity,
+                        unit_price: it.unit_price,
+                        discount: it.discount,
+                        tax_rate: it.tax_rate,
+                        tax_components,
+                    });
+                }
                 db.with_conn(|conn| {
                     quote_fresh_sale_promotions(
                         conn,
@@ -1550,12 +1644,21 @@ pub async fn quote_promotions(
                 })
                 .map_err(map_quote_err)?
             }
-            RawQuotePromotionsInput::FromDraft {
+            RawQuotePromotionsInput::FromDraft(RawQuoteFromDraftInput {
+                mode: _,
                 sale_id,
                 customer_id,
-            } => {
+            }) => {
                 if sale_id.is_empty() {
                     return Err(TrpcError::new(TrpcCode::BadRequest, "saleId is required"));
+                }
+                if let Some(Some(ref cid)) = customer_id
+                    && cid.is_empty()
+                {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "customerId must not be empty",
+                    ));
                 }
                 let cust_ref = customer_id.as_ref().map(|opt| opt.as_deref());
                 db.with_conn(|conn| {

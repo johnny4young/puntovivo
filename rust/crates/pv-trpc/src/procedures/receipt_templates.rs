@@ -606,6 +606,117 @@ struct RenderPreviewInput {
     labels: Option<ReceiptRenderLabels>,
 }
 
+fn validate_label_field(name: &str, value: &mut String, max_len: usize) -> Result<(), TrpcError> {
+    let trimmed = value.trim().to_string();
+    let len = trimmed.chars().count();
+    if len == 0 || len > max_len {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            format!("Invalid receipt label {name}: expected 1..={max_len} characters"),
+        ));
+    }
+    *value = trimmed;
+    Ok(())
+}
+
+fn validate_render_labels(labels: &mut ReceiptRenderLabels) -> Result<(), TrpcError> {
+    validate_label_field("documentTitle", &mut labels.document_title, 100)?;
+    validate_label_field("itemColumns.name", &mut labels.item_columns.name, 50)?;
+    validate_label_field("itemColumns.qty", &mut labels.item_columns.qty, 50)?;
+    validate_label_field(
+        "itemColumns.unitPrice",
+        &mut labels.item_columns.unit_price,
+        50,
+    )?;
+    validate_label_field(
+        "itemColumns.taxPercent",
+        &mut labels.item_columns.tax_percent,
+        50,
+    )?;
+    validate_label_field(
+        "itemColumns.discount",
+        &mut labels.item_columns.discount,
+        50,
+    )?;
+    validate_label_field("itemColumns.total", &mut labels.item_columns.total, 50)?;
+    validate_label_field(
+        "totalsLines.subtotal",
+        &mut labels.totals_lines.subtotal,
+        50,
+    )?;
+    validate_label_field(
+        "totalsLines.discount",
+        &mut labels.totals_lines.discount,
+        50,
+    )?;
+    validate_label_field(
+        "totalsLines.taxTotal",
+        &mut labels.totals_lines.tax_total,
+        50,
+    )?;
+    validate_label_field("totalsLines.taxIva", &mut labels.totals_lines.tax_iva, 50)?;
+    validate_label_field("totalsLines.taxInc", &mut labels.totals_lines.tax_inc, 50)?;
+    validate_label_field("totalsLines.tip", &mut labels.totals_lines.tip, 50)?;
+    validate_label_field(
+        "totalsLines.serviceCharge",
+        &mut labels.totals_lines.service_charge,
+        50,
+    )?;
+    validate_label_field(
+        "totalsLines.grandTotal",
+        &mut labels.totals_lines.grand_total,
+        50,
+    )?;
+    validate_label_field("tendersTable.method", &mut labels.tenders_table.method, 50)?;
+    validate_label_field(
+        "tendersTable.reference",
+        &mut labels.tenders_table.reference,
+        50,
+    )?;
+    validate_label_field("tendersTable.amount", &mut labels.tenders_table.amount, 50)?;
+    if let Some(ref mut received) = labels.tenders_table.received {
+        validate_label_field("tendersTable.received", received, 50)?;
+    }
+    validate_label_field("tendersTable.change", &mut labels.tenders_table.change, 50)?;
+    validate_label_field("tendersTable.points", &mut labels.tenders_table.points, 50)?;
+    validate_label_field(
+        "tendersTable.methods.cash",
+        &mut labels.tenders_table.methods.cash,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.card",
+        &mut labels.tenders_table.methods.card,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.transfer",
+        &mut labels.tenders_table.methods.transfer,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.credit",
+        &mut labels.tenders_table.methods.credit,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.loyalty",
+        &mut labels.tenders_table.methods.loyalty,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.storeCredit",
+        &mut labels.tenders_table.methods.store_credit,
+        50,
+    )?;
+    validate_label_field(
+        "tendersTable.methods.other",
+        &mut labels.tenders_table.methods.other,
+        50,
+    )?;
+    Ok(())
+}
+
 pub async fn render_preview(
     state: &AppState,
     ctx: &RequestContext,
@@ -615,7 +726,7 @@ pub async fn render_preview(
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
-    let parsed: RenderPreviewInput = match raw_input {
+    let mut parsed: RenderPreviewInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(p) => p,
             Err(e) => {
@@ -644,6 +755,11 @@ pub async fn render_preview(
         && let Err(msg) = validate_receipt_layout(layout)
     {
         return ProcedureOutcome::Handled(Err(TrpcError::new(TrpcCode::BadRequest, msg)));
+    }
+    if let Some(ref mut labels) = parsed.labels
+        && let Err(err) = validate_render_labels(labels)
+    {
+        return ProcedureOutcome::Handled(Err(err));
     }
 
     let db = state.db.clone();

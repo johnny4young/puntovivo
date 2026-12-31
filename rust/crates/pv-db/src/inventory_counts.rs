@@ -16,11 +16,11 @@ use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command
 use crate::inventory::ensure_inventory_balances_for_site;
 use crate::inventory_lots::{
     InventoryLotsError, LOT_COST_ADJUSTMENT_REFERENCE_PREFIX, StoredLotRow,
-    get_untouched_lot_blocked_reason, needs_fne_fastify_fallback,
+    get_untouched_lot_blocked_reason,
 };
 use crate::inventory_write::{
-    InventoryWriteError, apply_inventory_balance_delta_full_in_tx, read_product_valuation,
-    round_quantity,
+    InventoryWriteError, apply_inventory_balance_delta_full_in_tx, legacy_inventory_value_cents,
+    read_product_valuation, round_quantity,
 };
 use crate::locale::{
     BusinessClockError, assert_tenant_business_clock_current, resolve_tenant_business_clock,
@@ -161,27 +161,40 @@ impl From<InventoryLotsError> for InventoryCountError {
     }
 }
 
-fn to_inventory_cents(value: f64) -> Result<i64, InventoryCountError> {
-    if !value.is_finite() {
-        return Err(InventoryCountError::Conflict {
-            error_code: "INVENTORY_VALUE_OVERFLOW",
-            message: "Inventory value is out of supported range".to_string(),
-            details: None,
-        });
+const MAX_SAFE_INVENTORY_CENTS: i128 = 9_007_199_254_740_991;
+
+fn inventory_value_invalid_err() -> InventoryCountError {
+    InventoryCountError::Conflict {
+        error_code: "INVENTORY_VALUE_INVALID",
+        message: "Inventory carrying value is outside the exact supported range".to_string(),
+        details: None,
     }
-    let cents = (value * 100.0).round();
-    if !cents.is_finite() || cents.abs() > 9_007_199_254_740_991.0 {
-        return Err(InventoryCountError::Conflict {
-            error_code: "INVENTORY_VALUE_OVERFLOW",
-            message: "Inventory value is out of supported range".to_string(),
-            details: None,
-        });
+}
+
+fn legacy_inventory_cents(quantity: f64, unit_cost: f64) -> Result<i64, InventoryCountError> {
+    let cents = legacy_inventory_value_cents(quantity, unit_cost)
+        .map_err(|_| inventory_value_invalid_err())?;
+    if cents.abs() > MAX_SAFE_INVENTORY_CENTS {
+        return Err(inventory_value_invalid_err());
     }
     Ok(cents as i64)
 }
 
-fn legacy_inventory_cents(quantity: f64, unit_cost: f64) -> Result<i64, InventoryCountError> {
-    to_inventory_cents(quantity * unit_cost)
+fn checked_add_inventory_cents(left: i64, right: i64) -> Result<i64, InventoryCountError> {
+    let sum = (left as i128)
+        .checked_add(right as i128)
+        .ok_or_else(inventory_value_invalid_err)?;
+    if sum.abs() > MAX_SAFE_INVENTORY_CENTS {
+        return Err(inventory_value_invalid_err());
+    }
+    Ok(sum as i64)
+}
+
+fn escape_like_pattern(value: &str) -> String {
+    value
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_")
 }
 
 fn quantity_diff(left: f64, right: f64) -> f64 {
@@ -211,11 +224,7 @@ pub fn list_countable_products_by_site(
 ) -> Result<Vec<CountableProductDto>, InventoryCountError> {
     let ok = pool.with_conn(|conn| ensure_tenant_site(conn, tenant_id, site_id))?;
     if !ok {
-        return Err(InventoryCountError::BadRequest {
-            error_code: Some("SITE_NOT_FOUND"),
-            message: "Selected site does not belong to this tenant".to_string(),
-            details: None,
-        });
+        return Err(InventoryCountError::NotFound("Site not found".to_string()));
     }
     ensure_inventory_balances_for_site(pool, tenant_id, site_id)?;
     let rows = pool.with_conn(|conn| -> Result<Vec<CountableProductDto>, DbError> {
@@ -295,11 +304,7 @@ pub fn list_replenishment_suggestions(
     per_page: i64,
 ) -> Result<ReplenishmentSuggestionsResponse, InventoryCountError> {
     if !ensure_tenant_site(conn, tenant_id, site_id)? {
-        return Err(InventoryCountError::BadRequest {
-            error_code: Some("SITE_NOT_FOUND"),
-            message: "Selected site does not belong to this tenant".to_string(),
-            details: None,
-        });
+        return Err(InventoryCountError::NotFound("Site not found".to_string()));
     }
     let offset = (page - 1) * per_page;
     let on_order_sql = "COALESCE((
@@ -328,8 +333,8 @@ pub fn list_replenishment_suggestions(
 
     let (search_clause, search_param) = match search {
         Some(s) if !s.is_empty() => (
-            " AND (p.name LIKE ?3 OR p.sku LIKE ?3 OR p.barcode LIKE ?3)",
-            Some(format!("%{s}%")),
+            " AND (p.name LIKE ?3 ESCAPE '!' OR p.sku LIKE ?3 ESCAPE '!' OR p.barcode LIKE ?3 ESCAPE '!')",
+            Some(format!("%{}%", escape_like_pattern(s))),
         ),
         _ => ("", None),
     };
@@ -813,11 +818,7 @@ pub fn list_count_sessions(
     if let Some(sid) = site_id
         && !ensure_tenant_site(conn, tenant_id, sid)?
     {
-        return Err(InventoryCountError::BadRequest {
-            error_code: Some("SITE_NOT_FOUND"),
-            message: "Selected site does not belong to this tenant".to_string(),
-            details: None,
-        });
+        return Err(InventoryCountError::NotFound("Site not found".to_string()));
     }
     let offset = (page - 1) * per_page;
     let mut conds = vec!["s.tenant_id = ?1".to_string()];
@@ -2217,6 +2218,7 @@ pub fn approve_count_session_tx(
     meta: &CountCommandMeta<'_>,
     session_id: &str,
     expected_version: i64,
+    has_proxy: bool,
 ) -> Result<CountSessionDetailDto, InventoryCountError> {
     let now_utc = Utc::now();
     let clock = resolve_tenant_business_clock(tx, meta.tenant_id, now_utc)?;
@@ -2299,12 +2301,28 @@ pub fn approve_count_session_tx(
         });
     }
 
-    // Controlled pharmacy lot counts emit FNE ledger rows via Fastify.
+    // Controlled pharmacy lot counts must always append FNE ledger rows
+    // (even when no active FNE authorization exists).
     for l in &lines {
-        if l.tracking_mode == "lots"
-            && needs_fne_fastify_fallback(tx, meta.tenant_id, &session.site_id, &l.product_id)?
-        {
-            return Err(InventoryCountError::FallbackToFastify);
+        if l.tracking_mode == "lots" {
+            let classification: Option<String> = tx
+                .query_row(
+                    "SELECT classification FROM pharmacy_product_profiles
+                     WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
+                    params![meta.tenant_id, &l.product_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if classification.as_deref() == Some("controlled") {
+                if has_proxy {
+                    return Err(InventoryCountError::FallbackToFastify);
+                }
+                return Err(InventoryCountError::Conflict {
+                    error_code: "CONTROLLED_PHARMACY_FNE_REQUIRES_UPSTREAM",
+                    message: "Controlled pharmacy lot count approval requires the upstream FNE ledger service".to_string(),
+                    details: Some(json!({ "productId": l.product_id })),
+                });
+            }
         }
     }
 
@@ -2826,7 +2844,7 @@ fn apply_count_identities_in_tx(
             } else {
                 legacy_inventory_cents(round_quantity(counted - on_hand, 12), row.unit_cost)?
             };
-            let next_c = before_c + delta_c;
+            let next_c = checked_add_inventory_cents(before_c, delta_c)?;
             let next_status = if (cur_status == "depleted"
                 || (cur_status == "active" && on_hand == 0.0))
                 && counted > 0.0
@@ -2865,14 +2883,15 @@ fn apply_count_identities_in_tx(
             }
             if next_status == "quarantined" && next_status != cur_status {
                 let ev_id = nanoid_21();
+                let ev_reason =
+                    "Rediscovered depleted stock requires inspection after a physical count";
                 tx.execute(
                     "INSERT INTO inventory_lot_events
                      (id, tenant_id, site_id, product_id, lot_id, event_type, previous_status,
                       next_status, quantity_snapshot, reason, reference_type, reference_id,
                       actor_id, occurred_at, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'quarantine', ?6, 'quarantined', ?7,
-                             'Rediscovered depleted stock requires inspection after a physical count',
-                             'inventory_count', ?8, ?9, ?10, ?10)",
+                             ?8, 'inventory_count', ?9, ?10, ?11, ?11)",
                     params![
                         ev_id,
                         meta.tenant_id,
@@ -2881,10 +2900,40 @@ fn apply_count_identities_in_tx(
                         row.source_id,
                         cur_status,
                         counted,
+                        ev_reason,
                         session_id,
                         meta.actor_id,
                         now,
                     ],
+                )?;
+                let ev_sync = json!({
+                    "id": ev_id,
+                    "tenantId": meta.tenant_id,
+                    "siteId": site_id,
+                    "productId": product_id,
+                    "lotId": row.source_id,
+                    "eventType": "quarantine",
+                    "previousStatus": cur_status,
+                    "nextStatus": "quarantined",
+                    "quantitySnapshot": counted,
+                    "reason": ev_reason,
+                    "referenceType": "inventory_count",
+                    "referenceId": session_id,
+                    "actorId": meta.actor_id,
+                    "occurredAt": now,
+                });
+                enqueue_sync_in_tx(
+                    tx,
+                    &EnqueueSyncArgs {
+                        tenant_id: meta.tenant_id,
+                        entity_type: "inventory_lot_events",
+                        entity_id: &ev_id,
+                        operation: "create",
+                        data: &ev_sync,
+                        operation_id: Some(meta.operation_id),
+                        idempotency_key: Some(meta.idempotency_guard.idempotency_key),
+                        device_id: meta.device_id,
+                    },
                 )?;
             }
             let lot_sync = json!({
@@ -3020,7 +3069,8 @@ fn apply_count_identities_in_tx(
             (before_c, delta_c)
         };
 
-        total_delta_cents += val_delta_c;
+        total_delta_cents = checked_add_inventory_cents(total_delta_cents, val_delta_c)?;
+        let next_sync_version = row.sync_version + 1;
         tx.execute(
             "UPDATE inventory_count_identities
              SET applied_value_before_cents = ?1, applied_value_delta_cents = ?2,
@@ -3029,12 +3079,32 @@ fn apply_count_identities_in_tx(
             params![
                 val_before_c,
                 val_delta_c,
-                row.sync_version + 1,
+                next_sync_version,
                 now,
                 meta.tenant_id,
                 line_id,
                 row.id,
             ],
+        )?;
+        let id_sync = json!({
+            "appliedValueBeforeCents": val_before_c,
+            "appliedValueDeltaCents": val_delta_c,
+            "syncStatus": "pending",
+            "syncVersion": next_sync_version,
+            "updatedAt": now,
+        });
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id: meta.tenant_id,
+                entity_type: "inventory_count_identities",
+                entity_id: &row.id,
+                operation: "update",
+                data: &id_sync,
+                operation_id: Some(meta.operation_id),
+                idempotency_key: Some(meta.idempotency_guard.idempotency_key),
+                device_id: meta.device_id,
+            },
         )?;
     }
 

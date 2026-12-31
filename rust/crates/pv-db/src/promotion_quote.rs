@@ -83,9 +83,7 @@ pub struct QuoteFreshItemInput {
     pub unit_price: f64,
     pub discount: f64,
     pub tax_rate: Option<f64>,
-    pub tax_kind: Option<String>,
-    pub tax_component_vat_rate_ids: Option<Vec<String>>,
-    pub restaurant_modifier_amount: f64,
+    pub tax_components: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -230,7 +228,8 @@ fn normalize_rate(rate: f64) -> f64 {
     if rate >= 100.0 {
         return 100.0;
     }
-    (rate * 10_000.0).round() / 10_000.0
+    let rounded = ((rate + f64::EPSILON) * 1_000_000.0).round() / 1_000_000.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
 }
 
 /// JS `JSON.stringify` emits integral floats without `.0` (e.g. `100`, not `100.0`).
@@ -302,13 +301,13 @@ fn fingerprint_quote(
 fn legacy_component(vat_rate_id: Option<String>, tax_kind: &str, tax_rate: f64) -> TaxCompDef {
     let key = match &vat_rate_id {
         Some(id) if !id.is_empty() => format!("vat:{id}"),
-        _ => format!("legacy:{tax_kind}:{}", round_money(tax_rate)),
+        _ => format!("legacy:{tax_kind}:{tax_rate:.6}"),
     };
     TaxCompDef {
         component_key: key,
         vat_rate_id,
         tax_kind: tax_kind.to_string(),
-        tax_rate: round_money(tax_rate),
+        tax_rate,
         position: 0,
     }
 }
@@ -947,27 +946,23 @@ fn load_product_tax_components(
     fallback_tax_rate: f64,
 ) -> Result<Vec<TaxCompDef>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT ptc.vat_rate_id, COALESCE(vr.kind, ptc.tax_kind, 'iva'), COALESCE(vr.rate, ptc.tax_rate, 0), ptc.position
+        "SELECT ptc.component_key, ptc.vat_rate_id, ptc.tax_kind, ptc.tax_rate, ptc.position
          FROM product_tax_components ptc
-         LEFT JOIN vat_rates vr ON vr.id = ptc.vat_rate_id AND vr.tenant_id = ptc.tenant_id
          WHERE ptc.tenant_id = ?1 AND ptc.product_id = ?2
          ORDER BY ptc.position ASC, ptc.id ASC",
     )?;
     let rows: Vec<TaxCompDef> = stmt
         .query_map(params![tenant_id, product_id], |r| {
-            let vat_id: Option<String> = r.get(0)?;
-            let kind: String = r.get(1)?;
-            let rate: f64 = r.get(2)?;
-            let pos: i64 = r.get(3)?;
-            let key = match &vat_id {
-                Some(id) if !id.is_empty() => format!("vat:{id}"),
-                _ => format!("legacy:{kind}:{}", round_money(rate)),
-            };
+            let component_key: String = r.get(0)?;
+            let vat_id: Option<String> = r.get(1)?;
+            let kind: String = r.get(2)?;
+            let rate: f64 = r.get(3)?;
+            let pos: i64 = r.get(4)?;
             Ok(TaxCompDef {
-                component_key: key,
+                component_key,
                 vat_rate_id: vat_id,
                 tax_kind: kind,
-                tax_rate: round_money(rate),
+                tax_rate: rate,
                 position: pos,
             })
         })?
@@ -1076,65 +1071,128 @@ pub fn quote_fresh_sale_promotions(
 
         let uxp_equiv: Option<f64> = conn
             .query_row(
-                "SELECT equivalence FROM unit_x_product WHERE product_id = ?1 AND unit_id = ?2 LIMIT 1",
-                params![prod_id, item.unit_id],
+                "SELECT uxp.equivalence
+                 FROM unit_x_product uxp
+                 INNER JOIN units u ON u.id = uxp.unit_id AND u.tenant_id = ?3
+                 WHERE uxp.product_id = ?1 AND uxp.unit_id = ?2 AND COALESCE(u.is_active, 1) = 1
+                 LIMIT 1",
+                params![prod_id, item.unit_id, args.tenant_id],
                 |r| r.get(0),
             )
             .optional()?;
         let Some(equivalence) = uxp_equiv else {
             return Err(PromotionQuoteError::BadRequest {
-                error_code: "PRODUCT_UNIT_INVALID",
-                message: format!("Unit {} is not assigned to product {prod_id}", item.unit_id),
-                details: None,
+                error_code: "SALE_UNIT_INVALID",
+                message: format!("Unit selection is invalid for product \"{prod_name}\""),
+                details: Some(json!({ "productName": prod_name, "unitId": item.unit_id })),
             });
         };
 
-        let tax_components = if let Some(ref req_ids) = item.tax_component_vat_rate_ids {
-            let mut comps = Vec::with_capacity(req_ids.len());
-            for (pos, vid) in req_ids.iter().enumerate() {
-                let vr: Option<(String, f64)> = conn
-                    .query_row(
-                        "SELECT COALESCE(kind, 'iva'), rate FROM vat_rates
-                         WHERE id = ?1 AND tenant_id = ?2 AND COALESCE(is_active, 1) = 1 LIMIT 1",
-                        params![vid, args.tenant_id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
-                let Some((kind, rate)) = vr else {
-                    return Err(PromotionQuoteError::BadRequest {
-                        error_code: "TAX_RATE_INVALID",
-                        message: format!("Unknown or inactive VAT rate {vid}"),
-                        details: None,
-                    });
-                };
-                comps.push(TaxCompDef {
-                    component_key: format!("vat:{vid}"),
-                    vat_rate_id: Some(vid.clone()),
-                    tax_kind: kind,
-                    tax_rate: round_money(rate),
-                    position: pos as i64,
+        let catalog_components = load_product_tax_components(
+            conn,
+            args.tenant_id,
+            &prod_id,
+            prod_vat_rate_id.as_deref(),
+            &prod_tax_kind,
+            prod_tax_rate,
+        )?;
+        if let Some(ref req_ids) = item.tax_components {
+            let mut seen = HashSet::new();
+            let unique_ok = req_ids.iter().all(|id| seen.insert(id.as_str()));
+            let catalog_ids: Vec<Option<&str>> = catalog_components
+                .iter()
+                .map(|c| c.vat_rate_id.as_deref())
+                .collect();
+            let matches = unique_ok
+                && req_ids.len() == catalog_ids.len()
+                && req_ids
+                    .iter()
+                    .zip(catalog_ids.iter())
+                    .all(|(req, cat)| *cat == Some(req.as_str()));
+            if !matches {
+                return Err(PromotionQuoteError::BadRequest {
+                    error_code: "TAX_COMPONENTS_INVALID",
+                    message: "Submitted tax components do not match the ordered product catalog"
+                        .to_string(),
+                    details: Some(json!({ "productId": prod_id })),
                 });
             }
-            comps
-        } else if item.tax_rate.is_some() || item.tax_kind.is_some() {
-            vec![legacy_component(
-                None,
-                item.tax_kind.as_deref().unwrap_or(&prod_tax_kind),
-                item.tax_rate.unwrap_or(prod_tax_rate),
-            )]
+        }
+        let catalog_tax_rate =
+            round_money(catalog_components.iter().map(|c| c.tax_rate).sum::<f64>());
+        let catalog_tax_kind = if catalog_components.iter().any(|c| c.tax_kind == "iva") {
+            "iva".to_string()
         } else {
-            load_product_tax_components(
-                conn,
-                args.tenant_id,
-                &prod_id,
-                prod_vat_rate_id.as_deref(),
-                &prod_tax_kind,
-                prod_tax_rate,
-            )?
+            catalog_components
+                .first()
+                .map(|c| c.tax_kind.clone())
+                .unwrap_or_else(|| "iva".to_string())
         };
+        let mut tax_components = catalog_components;
+        if let Some(requested_rate) = item.tax_rate {
+            if tax_components.len() > 1 && (requested_rate - catalog_tax_rate).abs() > 1e-9 {
+                return Err(PromotionQuoteError::BadRequest {
+                    error_code: "TAX_COMPONENTS_INVALID",
+                    message:
+                        "A legacy numeric override cannot replace a multi-component tax snapshot"
+                            .to_string(),
+                    details: Some(json!({ "productId": prod_id })),
+                });
+            }
+            if (requested_rate - catalog_tax_rate).abs() > 1e-9 {
+                let mut stmt = conn.prepare(
+                    "SELECT rate FROM vat_rates
+                     WHERE tenant_id = ?1 AND kind = ?2 AND COALESCE(is_active, 1) = 1",
+                )?;
+                let allowed_rates: Vec<f64> = stmt
+                    .query_map(params![args.tenant_id, catalog_tax_kind], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !allowed_rates
+                    .iter()
+                    .any(|r| (r - requested_rate).abs() <= 1e-9)
+                {
+                    return Err(PromotionQuoteError::BadRequest {
+                        error_code: "TAX_RATE_KIND_INVALID",
+                        message:
+                            "The requested tax-rate override is not active for the product tax kind"
+                                .to_string(),
+                        details: Some(json!({
+                            "productId": prod_id,
+                            "taxKind": catalog_tax_kind,
+                            "requestedTaxRate": requested_rate,
+                            "allowedTaxRates": allowed_rates,
+                        })),
+                    });
+                }
+            }
+            if tax_components.len() == 1 {
+                tax_components[0].tax_rate = requested_rate;
+            }
+        }
+        if matches!(clock.country_code.as_str(), "MX" | "CL") {
+            let effective: Vec<&TaxCompDef> =
+                tax_components.iter().filter(|c| c.tax_rate > 0.0).collect();
+            let supported = effective.len() <= 1 && effective.iter().all(|c| c.tax_kind == "iva");
+            if !supported {
+                return Err(PromotionQuoteError::BadRequest {
+                    error_code: "TAX_COMPONENTS_UNREPRESENTABLE",
+                    message: format!(
+                        "{} fiscal output cannot represent this tax component combination",
+                        clock.country_code
+                    ),
+                    details: Some(json!({
+                        "countryCode": clock.country_code,
+                        "components": effective.iter().map(|c| json!({
+                            "taxKind": c.tax_kind,
+                            "taxRate": c.tax_rate,
+                        })).collect::<Vec<_>>(),
+                    })),
+                });
+            }
+        }
 
         let normalized_quantity = round_quantity_12(item.quantity * equivalence);
-        let effective_unit_price = round_money(item.unit_price + item.restaurant_modifier_amount);
+        let effective_unit_price = round_money(item.unit_price);
         lines.push(PricingLine {
             line_key: format!("fresh:{idx}"),
             product_id: prod_id,
@@ -1142,7 +1200,7 @@ pub fn quote_fresh_sale_promotions(
             quantity: item.quantity,
             normalized_quantity,
             unit_price: effective_unit_price,
-            manual_discount_rate: item.discount,
+            manual_discount_rate: round_money(item.discount),
             tax_components,
             tracks_lots,
             lot_allocations: None,

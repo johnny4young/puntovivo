@@ -30,8 +30,8 @@ const WORDMARK_TAGLINE: &str = "CONSOLA RETAIL";
 const ESC: u8 = 0x1b;
 const GS: u8 = 0x1d;
 const LF: u8 = 0x0a;
-const MAX_DECIMALS: usize = 6;
-const MAX_RECURSION_DEPTH: usize = 8;
+const MAX_DECIMALS: usize = 20;
+const MAX_RECURSION_DEPTH: usize = 4;
 
 const QR_MODULE_COORDS: &[(u32, u32)] = &[
     (30, 4),
@@ -191,6 +191,18 @@ pub struct ReceiptTotalsLineLabels {
     pub grand_total: String,
 }
 
+fn default_points_label() -> String {
+    "pts".to_string()
+}
+
+fn default_loyalty_label() -> String {
+    "Loyalty points".to_string()
+}
+
+fn default_store_credit_label() -> String {
+    "Store credit".to_string()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptTenderMethodLabels {
@@ -198,7 +210,9 @@ pub struct ReceiptTenderMethodLabels {
     pub card: String,
     pub transfer: String,
     pub credit: String,
+    #[serde(default = "default_loyalty_label")]
     pub loyalty: String,
+    #[serde(default = "default_store_credit_label")]
     pub store_credit: String,
     pub other: String,
 }
@@ -212,6 +226,7 @@ pub struct ReceiptTendersTableLabels {
     pub change: String,
     #[serde(default)]
     pub received: Option<String>,
+    #[serde(default = "default_points_label")]
     pub points: String,
     pub methods: ReceiptTenderMethodLabels,
 }
@@ -434,6 +449,37 @@ fn value_to_f64(val: &Value) -> f64 {
     }
 }
 
+fn parse_escaped_string_literal(s: &str) -> Option<String> {
+    let mut chars = s.chars();
+    let quote = chars.next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let mut out = String::new();
+    let mut closed = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            let escaped = chars.next()?;
+            match escaped {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                '\'' => out.push('\''),
+                other => out.push(other),
+            }
+            continue;
+        }
+        if ch == quote {
+            closed = chars.next().is_none();
+            break;
+        }
+        out.push(ch);
+    }
+    if closed { Some(out) } else { None }
+}
+
 fn eval_expr(
     src: &str,
     data: &Value,
@@ -447,10 +493,10 @@ fn eval_expr(
     if s.is_empty() {
         return None;
     }
-    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
-        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    if (s.starts_with('"') || s.starts_with('\''))
+        && let Some(lit) = parse_escaped_string_literal(s)
     {
-        return Some(Value::String(s[1..s.len() - 1].to_string()));
+        return Some(Value::String(lit));
     }
     if let Ok(n) = s.parse::<f64>()
         && n.is_finite()
@@ -483,10 +529,15 @@ fn split_top_level_args(src: &str) -> Vec<String> {
     let mut cur = String::new();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
+    let mut escaped = false;
     for ch in src.chars() {
         if let Some(q) = quote {
             cur.push(ch);
-            if ch == q {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
                 quote = None;
             }
             continue;
@@ -1584,9 +1635,11 @@ fn render_block_escpos(
                     data,
                     locale,
                 );
-                let gap = cols.saturating_sub(rk.len() + rv.len()).max(1);
+                let gap = cols
+                    .saturating_sub(rk.chars().count() + rv.chars().count())
+                    .max(1);
                 let line = format!("{rk}{}{rv}", " ".repeat(gap));
-                if line.len() <= cols {
+                if line.chars().count() <= cols {
                     out.extend(escpos_bytes_from_str(&line));
                     out.push(LF);
                 } else {
@@ -1720,6 +1773,7 @@ pub fn render_receipt_preview(
          .col-qty,.col-unitPrice,.col-taxPercent,.col-discount,.col-total,.totals-value,.tender-amount{{text-align:right;font-variant-numeric:tabular-nums;}}\n\
          .block-totals td{{padding-top:1px;padding-bottom:1px;}}\n\
          .block-totals tr.grand-total td{{border-top:1px solid {PRINT_INK};border-bottom:1px solid {PRINT_INK};font-size:{PRINT_TOTAL_SIZE};font-weight:700;padding-top:4px;padding-bottom:4px;letter-spacing:0.02em;}}\n\
+         .thermal .block-totals tr.grand-total .totals-value{{letter-spacing:0;font-size:clamp({PRINT_MIN_SIZE},calc(var(--receipt-text-width) / (var(--receipt-amount-characters) * 0.65)),{PRINT_TOTAL_SIZE});}}\n\
          .block-separator{{font-family:{PRINT_MONO_FACE};letter-spacing:0;white-space:nowrap;overflow:hidden;}}\n\
          .qr-placeholder{{display:inline-block;position:relative;width:78px;height:78px;border:4px solid {PRINT_PAPER};outline:1px solid {PRINT_INK};background:{PRINT_PAPER};}}\n\
          .qr-placeholder-empty{{background:{PRINT_PAPER};}}\n\

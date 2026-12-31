@@ -44,6 +44,10 @@ fn map_fiscal_err(err: FiscalReportError) -> TrpcError {
         FiscalReportError::NotFound { message } => {
             TrpcError::new(TrpcCode::NotFound, message).with_error_code("FISCAL_DOCUMENT_NOT_FOUND")
         }
+        FiscalReportError::Conflict {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::Conflict, message).with_error_code(error_code),
         FiscalReportError::PairedSiteMismatch => TrpcError::new(
             TrpcCode::Forbidden,
             "This terminal is paired to a different site",
@@ -82,6 +86,11 @@ pub async fn get_xml(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(state, ctx, "reports.fiscal.getXml", false) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: GetFiscalXmlInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -107,11 +116,6 @@ pub async fn get_xml(
         )
         .with_zod_field_error("documentId", "documentId is required")));
     }
-
-    let (user, tenant_id) = match require_role(state, ctx, "reports.fiscal.getXml", false) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let audit_key = state.audit_anchor.clone();
@@ -150,6 +154,11 @@ pub async fn get_by_cufe(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_role(state, ctx, "reports.fiscal.getByCufe", true) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: GetByCufeInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -180,11 +189,6 @@ pub async fn get_by_cufe(
         )
         .with_zod_field_error("cufe", "CUFE must be a 96-character lowercase hex string")));
     }
-
-    let (_, tenant_id) = match require_role(state, ctx, "reports.fiscal.getByCufe", true) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let paired_site_id = ctx.paired_site_id.clone();
@@ -220,6 +224,11 @@ pub async fn retry_document(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_role(state, ctx, "reports.fiscal.retryDocument", true) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RetryDocumentInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -245,11 +254,6 @@ pub async fn retry_document(
         )
         .with_zod_field_error("fiscalDocumentId", "fiscalDocumentId is required")));
     }
-
-    let (_, tenant_id) = match require_role(state, ctx, "reports.fiscal.retryDocument", true) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let paired_site_id = ctx.paired_site_id.clone();
@@ -285,6 +289,11 @@ pub async fn retry_intent(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_role(state, ctx, "reports.fiscal.retryIntent", true) {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RetryIntentInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -310,11 +319,6 @@ pub async fn retry_intent(
         )
         .with_zod_field_error("intentId", "intentId is required")));
     }
-
-    let (user, tenant_id) = match require_role(state, ctx, "reports.fiscal.retryIntent", true) {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let audit_key = state.audit_anchor.clone();

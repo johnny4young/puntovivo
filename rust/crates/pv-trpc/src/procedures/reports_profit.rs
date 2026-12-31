@@ -81,6 +81,17 @@ pub async fn margin(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "reports.profit.margin", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if !matches!(user.role.as_str(), "manager" | "admin") {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators and managers can perform this action",
+        )));
+    }
+
     let parsed: RawProfitMarginInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -209,20 +220,10 @@ pub async fn margin(
         }
     }
 
-    let (user, tenant_id) = match require_tenant(
-        &state.db,
-        ctx,
-        "reports.profit.margin",
-        parsed.site_id.as_deref(),
-    ) {
-        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-    if !matches!(user.role.as_str(), "manager" | "admin") {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::Forbidden,
-            "Only administrators and managers can perform this action",
-        )));
+    if let Some(ref sid) = parsed.site_id
+        && let Err(err) = require_tenant(&state.db, ctx, "reports.profit.margin", Some(sid))
+    {
+        return ProcedureOutcome::Handled(Err(err));
     }
 
     let effective_site_id = ctx.paired_site_id.clone().or(parsed.site_id);
@@ -251,9 +252,8 @@ pub async fn margin(
                 .with_error_code("PROFIT_REPORT_FORBIDDEN"));
             }
         }
-        let out = db
-            .with_conn(|conn| compute_profit_margin_report(conn, &tenant_id, &query_input))
-            .map_err(map_profit_err)?;
+        let out =
+            compute_profit_margin_report(&db, &tenant_id, &query_input).map_err(map_profit_err)?;
         let val = serde_json::to_value(out)
             .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
         Ok(ProcedureOutput::ok(val))

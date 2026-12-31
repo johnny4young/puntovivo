@@ -456,11 +456,12 @@ fn read_transfer_difference(after_raw: Option<&str>) -> Option<TransferDifferenc
     match resolution {
         "accept_shortfall" => {
             let amt = obj.get("shortfallAcceptedAmount").and_then(Value::as_f64)?;
-            if amt.is_finite() && amt > 0.0 {
+            let rounded = round_money(amt);
+            if amt.is_finite() && rounded > 0.0 {
                 Some(TransferDifference {
                     sale_payment_id,
                     kind: "shortfall",
-                    amount: round_money(amt),
+                    amount: rounded,
                 })
             } else {
                 None
@@ -468,11 +469,12 @@ fn read_transfer_difference(after_raw: Option<&str>) -> Option<TransferDifferenc
         }
         "surplus_kept" => {
             let amt = obj.get("surplusResolvedAmount").and_then(Value::as_f64)?;
-            if amt.is_finite() && amt > 0.0 {
+            let rounded = round_money(amt);
+            if amt.is_finite() && rounded > 0.0 {
                 Some(TransferDifference {
                     sale_payment_id,
                     kind: "surplus_kept",
-                    amount: round_money(amt),
+                    amount: rounded,
                 })
             } else {
                 None
@@ -1395,4 +1397,20 @@ pub fn list_accounting_vouchers(
         truncated,
         erased_transfer_resolutions: erased_set.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_transfer_difference;
+
+    #[test]
+    fn read_transfer_difference_rounds_before_positive_check() {
+        let sub_cent = r#"{"salePaymentId":"sp-1","resolution":"accept_shortfall","newStatus":"manual_confirmed","shortfallAcceptedAmount":0.001}"#;
+        assert!(read_transfer_difference(Some(sub_cent)).is_none());
+
+        let half_cent = r#"{"salePaymentId":"sp-1","resolution":"surplus_kept","newStatus":"manual_confirmed","surplusResolvedAmount":0.005}"#;
+        let diff = read_transfer_difference(Some(half_cent)).expect("0.005 rounds to 0.01");
+        assert_eq!(diff.kind, "surplus_kept");
+        assert_eq!(diff.amount, 0.01);
+    }
 }

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
 use crate::locale::resolve_tenant_locale;
 use crate::money::round_money;
-use crate::{DbError, ensure_tenant_site};
+use crate::{DbError, DbPool, ensure_tenant_site};
 
 fn round_quantity(value: f64) -> f64 {
     crate::inventory_write::round_quantity(value, 3)
@@ -1697,17 +1697,17 @@ fn compute_profit_inventory_shrinkage(
 }
 
 pub fn compute_profit_margin_report(
-    conn: &Connection,
+    pool: &DbPool,
     tenant_id: &str,
     input: &ProfitMarginQueryInput,
 ) -> Result<ProfitMarginReport, ProfitReportError> {
-    if let Some(ref sid) = input.site_id
-        && !ensure_tenant_site(conn, tenant_id, sid)?
-    {
-        return Err(ProfitReportError::SiteNotFound);
-    }
+    let (from_date, mut to_date, mut to_date_exclusive) = pool.with_conn(|conn| {
+        if let Some(ref sid) = input.site_id
+            && !ensure_tenant_site(conn, tenant_id, sid)?
+        {
+            return Err(ProfitReportError::SiteNotFound);
+        }
 
-    let (from_date, mut to_date, mut to_date_exclusive) =
         if let (Some(fd), Some(td)) = (&input.from_day, &input.to_day) {
             let from_day = NaiveDate::parse_from_str(fd, "%Y-%m-%d")
                 .map_err(|_| ProfitReportError::InvalidCalendarDay)?;
@@ -1722,7 +1722,7 @@ pub fn compute_profit_margin_report(
             let end = resolve_utc_day_window(to_day, tz)
                 .ok_or(ProfitReportError::TenantTimezoneInvalid)?
                 .end_exclusive_iso;
-            (start, end, true)
+            Ok((start, end, true))
         } else {
             let fd = input
                 .from_date
@@ -1742,8 +1742,9 @@ pub fn compute_profit_margin_report(
                         .to_rfc3339_opts(SecondsFormat::Millis, true)
                 })
                 .ok_or(ProfitReportError::InvalidCalendarDay)?;
-            (fd, td, false)
-        };
+            Ok((fd, td, false))
+        }
+    })?;
 
     let now_iso = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     if to_date > now_iso {
@@ -1755,24 +1756,27 @@ pub fn compute_profit_margin_report(
     let mut seen_sale_ids: HashSet<String> = HashSet::new();
 
     for slice in split_into_monthly_slices(&from_date, &to_date, to_date_exclusive) {
-        let mut sale_ids =
-            find_eligible_sale_ids(conn, tenant_id, input.site_id.as_deref(), &now_iso, &slice)?;
+        let mut sale_ids = pool.with_conn(|conn| {
+            find_eligible_sale_ids(conn, tenant_id, input.site_id.as_deref(), &now_iso, &slice)
+        })?;
         sale_ids.retain(|id| !seen_sale_ids.contains(id));
         for batch in sale_ids.chunks(SALE_BATCH_SIZE) {
             for id in batch {
                 seen_sale_ids.insert(id.clone());
             }
-            accumulate_sales_batch(
-                conn,
-                tenant_id,
-                &from_date,
-                &to_date,
-                to_date_exclusive,
-                &now_iso,
-                input.payment_method.as_deref(),
-                batch,
-                &mut acc,
-            )?;
+            pool.with_conn(|conn| {
+                accumulate_sales_batch(
+                    conn,
+                    tenant_id,
+                    &from_date,
+                    &to_date,
+                    to_date_exclusive,
+                    &now_iso,
+                    input.payment_method.as_deref(),
+                    batch,
+                    &mut acc,
+                )
+            })?;
         }
     }
 
@@ -1905,16 +1909,18 @@ pub fn compute_profit_margin_report(
         (acc.total_revenue, gross_profit)
     };
 
-    let inventory_shrinkage = compute_profit_inventory_shrinkage(
-        conn,
-        tenant_id,
-        &from_date,
-        &to_date,
-        to_date_exclusive,
-        input.site_id.as_deref(),
-        commercial_revenue,
-        commercial_gross_profit,
-    )?;
+    let inventory_shrinkage = pool.with_conn(|conn| {
+        compute_profit_inventory_shrinkage(
+            conn,
+            tenant_id,
+            &from_date,
+            &to_date,
+            to_date_exclusive,
+            input.site_id.as_deref(),
+            commercial_revenue,
+            commercial_gross_profit,
+        )
+    })?;
 
     Ok(ProfitMarginReport {
         summary: ProfitMarginReportSummary {

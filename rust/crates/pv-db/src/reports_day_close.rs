@@ -2359,7 +2359,10 @@ pub fn sign_day_close_tx(
     );
     if let Err(err) = insert_res {
         let msg = err.to_string();
-        if msg.contains("UNIQUE") && msg.contains("day_close_signoffs") {
+        if msg.contains("UNIQUE")
+            && msg.contains("day_close_signoffs.tenant_id")
+            && msg.contains("day_close_signoffs.business_date")
+        {
             return Err(DayCloseActionError::AlreadySigned {
                 date: date.to_string(),
                 signoff_id: None,

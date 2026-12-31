@@ -167,6 +167,11 @@ pub async fn preview(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "reports.dayClose.preview") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawDateInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -188,11 +193,6 @@ pub async fn preview(
     if let Err(err) = validate_calendar_day(&parsed.date) {
         return ProcedureOutcome::Handled(Err(err));
     }
-
-    let (_, tenant_id) = match require_manager_or_admin(state, ctx, "reports.dayClose.preview") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let audit_key = state.audit_anchor.clone();
@@ -256,6 +256,11 @@ pub async fn sign_off(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_manager_or_admin(state, ctx, "reports.dayClose.signOff") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let raw_value = raw_input.unwrap_or(Value::Null);
     let parsed: RawSignOffInput = match serde_json::from_value(raw_value.clone()) {
         Ok(i) => i,
@@ -299,11 +304,6 @@ pub async fn sign_off(
             }
             ("drawn", None, Some(path))
         }
-    };
-
-    let (user, tenant_id) = match require_manager_or_admin(state, ctx, "reports.dayClose.signOff") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
     if let Some(ref psid) = ctx.paired_site_id {

@@ -20,7 +20,13 @@ pub const FISCAL_XML_MIME_ISO_8859_1: &str = "application/xml;charset=iso-8859-1
 
 #[derive(Debug)]
 pub enum FiscalReportError {
-    NotFound { message: &'static str },
+    NotFound {
+        message: &'static str,
+    },
+    Conflict {
+        error_code: &'static str,
+        message: &'static str,
+    },
     PairedSiteMismatch,
     Db(DbError),
 }
@@ -758,12 +764,13 @@ pub fn retry_fiscal_intent(
         id: String,
         status: String,
         attempts: i64,
+        last_error: Option<String>,
         site_id: Option<String>,
     }
 
     let row: Option<IntentRow> = tx
         .query_row(
-            "SELECT fei.id, fei.status, fei.attempts, cs.site_id
+            "SELECT fei.id, fei.status, fei.attempts, fei.last_error, cs.site_id
              FROM fiscal_emission_intents fei
              LEFT JOIN sales s ON s.id = fei.sale_id AND s.tenant_id = ?1
              LEFT JOIN cash_sessions cs ON cs.id = s.cash_session_id AND cs.tenant_id = ?1
@@ -774,7 +781,8 @@ pub fn retry_fiscal_intent(
                     id: r.get(0)?,
                     status: r.get(1)?,
                     attempts: r.get(2)?,
-                    site_id: r.get(3)?,
+                    last_error: r.get(3)?,
+                    site_id: r.get(4)?,
                 })
             },
         )
@@ -794,10 +802,29 @@ pub fn retry_fiscal_intent(
         }));
     }
 
-    // Blocked intents may need pack-specific issuer contract refresh or
-    // clock-skew re-arming owned by the Fastify fiscal orchestrator.
-    if row.status == "blocked" && has_proxy {
+    let last_error_reason = row
+        .last_error
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|v| {
+            v.get("reason")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        });
+    let needs_orchestrator = (row.status == "blocked"
+        && last_error_reason.as_deref() == Some("clock_skew_exceeded"))
+        || last_error_reason.as_deref() == Some("adapter_configuration_invalid");
+
+    // Blocked or orchestrator-dependent intents need pack-specific issuer
+    // contract refresh or clock-skew re-arming owned by the Fastify orchestrator.
+    if (needs_orchestrator || row.status == "blocked") && has_proxy {
         return Ok(RetryFiscalIntentOutcome::NeedsFastifyFallback);
+    }
+    if needs_orchestrator && !has_proxy {
+        return Err(FiscalReportError::Conflict {
+            error_code: "FISCAL_INTENT_REARM_REQUIRES_UPSTREAM",
+            message: "This fiscal intent requires clock-skew re-arming or issuer contract refresh via the upstream orchestrator",
+        });
     }
 
     let next_attempts = if row.status == "dead_letter" {

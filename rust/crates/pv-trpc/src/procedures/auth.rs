@@ -44,8 +44,9 @@ use crate::security::{
     ACCESS_TOKEN_TTL_SECS, AuthTokenPayload, REFRESH_TOKEN_TTL_SECS, SessionCsrfIdentity,
     argon2_slot, create_session_csrf_token, dummy_password_hash_blocking,
     dummy_staff_pin_hash_blocking, format_clear_csrf_cookie, format_clear_refresh_cookie,
-    format_csrf_set_cookie, format_refresh_set_cookie, hash_password_blocking, is_valid_staff_pin,
-    needs_rehash, sign_jwt, staff_pin_credential, verify_password_blocking,
+    format_csrf_set_cookie, format_refresh_set_cookie, hash_password_blocking,
+    hash_password_with_slot, is_valid_csrf_token, is_valid_staff_pin, needs_rehash, sign_jwt,
+    staff_pin_credential, verify_password_blocking,
 };
 
 const REFRESH_RATE_LIMIT_MAX: u32 = 30;
@@ -1551,7 +1552,11 @@ fn assert_installation_setup_access(ctx: &RequestContext) -> Result<(), TrpcErro
         .with_error_code("SETUP_LOCAL_ACCESS_REQUIRED"));
     }
     let csrf_ok = match (ctx.csrf_cookie.as_deref(), ctx.csrf_header.as_deref()) {
-        (Some(cookie), Some(hdr)) if !cookie.is_empty() && cookie.len() == hdr.len() => {
+        (Some(cookie), Some(hdr))
+            if is_valid_csrf_token(cookie)
+                && is_valid_csrf_token(hdr)
+                && cookie.len() == hdr.len() =>
+        {
             use subtle::ConstantTimeEq as _;
             bool::from(cookie.as_bytes().ct_eq(hdr.as_bytes()))
         }
@@ -1633,6 +1638,38 @@ fn map_setup_err(err: InstallationSetupError) -> TrpcError {
     }
 }
 
+fn is_valid_setup_email(email: &str) -> bool {
+    if email.len() < 3 || email.len() > 254 || email.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    if local.is_empty()
+        || domain.is_empty()
+        || domain.contains('@')
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+    {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) && labels
+        .last()
+        .is_some_and(|tld| tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
 pub async fn complete_setup(
     state: &AppState,
     ctx: &RequestContext,
@@ -1708,11 +1745,7 @@ pub async fn complete_setup(
         )
         .with_zod_field_error("siteName", "Invalid site name")));
     }
-    if email.len() < 3
-        || email.len() > 254
-        || !email.contains('@')
-        || !email.split('@').nth(1).is_some_and(|d| d.contains('.'))
-    {
+    if !is_valid_setup_email(&email) {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid email address",
@@ -1720,7 +1753,7 @@ pub async fn complete_setup(
         .with_zod_field_error("email", "Invalid email address")));
     }
     let pwd_len = js_string_len(&parsed.password);
-    if !(8..=PASSWORD_MAX_LENGTH).contains(&pwd_len) {
+    if !(PASSWORD_MIN_LENGTH_FLOOR..=PASSWORD_MAX_LENGTH).contains(&pwd_len) {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Password does not meet length requirements",
@@ -1751,8 +1784,8 @@ pub async fn complete_setup(
         db.with_conn(|conn| setup.begin_complete(conn, &token_hex, &country_for_check))
     })
     .await;
-    match begin_res {
-        Ok(Ok(())) => {}
+    let mut hashing_guard = match begin_res {
+        Ok(Ok(guard)) => guard,
         Ok(Err(err)) => return ProcedureOutcome::Handled(Err(map_setup_err(err))),
         Err(e) => {
             return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -1760,20 +1793,20 @@ pub async fn complete_setup(
                 format!("task join: {e}"),
             )));
         }
-    }
+    };
 
     let recovery_codes = generate_recovery_code_batch(RECOVERY_CODE_BATCH_SIZE);
     let password_plain = parsed.password;
     let codes_for_hash = recovery_codes.clone();
     let hash_res = async {
-        let _permit = argon2_slot().await;
+        let permit = argon2_slot().await;
         tokio::task::spawn_blocking(
             move || -> Result<(String, Vec<HashedRecoveryCodeEntry>), String> {
-                let password_hash = hash_password_blocking(&password_plain)?;
+                let password_hash = hash_password_with_slot(&permit, &password_plain)?;
                 let mut entries = Vec::with_capacity(codes_for_hash.len());
                 for code in &codes_for_hash {
                     let normalized = normalize_recovery_code(code);
-                    let code_hash = hash_password_blocking(&normalized)?;
+                    let code_hash = hash_password_with_slot(&permit, &normalized)?;
                     entries.push(HashedRecoveryCodeEntry {
                         id: pv_db::nanoid_21(),
                         code_hash,
@@ -1790,7 +1823,6 @@ pub async fn complete_setup(
     let (password_hash, recovery_entries) = match hash_res {
         Ok(pair) => pair,
         Err(msg) => {
-            state.installation_setup.release_hashing_slot(false);
             return ProcedureOutcome::Handled(Err(TrpcError::new(
                 TrpcCode::InternalServerError,
                 msg,
@@ -1820,7 +1852,10 @@ pub async fn complete_setup(
                 },
             )
         });
-        setup.release_hashing_slot(result.is_ok());
+        if result.is_ok() {
+            hashing_guard.mark_completed();
+        }
+        drop(hashing_guard);
         result
     })
     .await;
@@ -1832,13 +1867,10 @@ pub async fn complete_setup(
         }))
         .with_no_store())),
         Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_setup_err(err))),
-        Err(e) => {
-            state.installation_setup.release_hashing_slot(false);
-            ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::InternalServerError,
-                format!("task join: {e}"),
-            )))
-        }
+        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::InternalServerError,
+            format!("task join: {e}"),
+        ))),
     }
 }
 
