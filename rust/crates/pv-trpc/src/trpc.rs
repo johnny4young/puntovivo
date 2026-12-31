@@ -656,6 +656,42 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("products.regenerateEmbeddings", ProcedureKind::Mutation),
     ("products.suggestCategory", ProcedureKind::Mutation),
     ("upload.uploadInvoice", ProcedureKind::Mutation),
+    ("externalOrders.connectors", ProcedureKind::Query),
+    ("externalOrders.createConnector", ProcedureKind::Mutation),
+    ("externalOrders.updateConnector", ProcedureKind::Mutation),
+    ("externalOrders.list", ProcedureKind::Query),
+    ("externalOrders.get", ProcedureKind::Query),
+    ("externalOrders.quote", ProcedureKind::Query),
+    ("externalOrders.receive", ProcedureKind::Mutation),
+    ("externalOrders.accept", ProcedureKind::Mutation),
+    ("externalOrders.reject", ProcedureKind::Mutation),
+    (
+        "externalOrders.resolveCancellation",
+        ProcedureKind::Mutation,
+    ),
+    ("payments.getContract", ProcedureKind::Query),
+    ("payments.peekOutbox", ProcedureKind::Query),
+    ("payments.retryOutbox", ProcedureKind::Mutation),
+    ("payments.markSettled", ProcedureKind::Mutation),
+    ("payments.reconciliation", ProcedureKind::Query),
+    ("payments.methodBreakdown", ProcedureKind::Query),
+    ("payments.listProposals", ProcedureKind::Query),
+    ("payments.reviewProposal", ProcedureKind::Mutation),
+    ("payments.pendingTransfers", ProcedureKind::Query),
+    ("payments.transferReconciliation", ProcedureKind::Query),
+    ("payments.registerManualDeposit", ProcedureKind::Mutation),
+    (
+        "payments.resolveTransferReconciliation",
+        ProcedureKind::Mutation,
+    ),
+    ("payments.startPresentation", ProcedureKind::Mutation),
+    ("payments.presentation", ProcedureKind::Query),
+    ("payments.openPresentations", ProcedureKind::Query),
+    ("payments.closePresentation", ProcedureKind::Mutation),
+    ("payments.linkPresentation", ProcedureKind::Mutation),
+    ("payments.startWalletCharge", ProcedureKind::Mutation),
+    ("payments.walletChargeStatus", ProcedureKind::Query),
+    ("payments.cancelWalletCharge", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -1007,6 +1043,7 @@ async fn dispatch_rust_procedure(
     // Same order as `tenantProcedure`: settle identity before reading the input.
     if path != "health.check"
         && path != "observability.reportWebVital"
+        && path != "externalOrders.receive"
         && !path.starts_with("auth.")
         && let Err(err) = require_tenant(&state.db, ctx, path, None)
     {
@@ -2061,6 +2098,68 @@ async fn dispatch_rust_procedure(
             procedures::product_semantic::suggest_category(state, ctx, input)
         }
         "upload.uploadInvoice" => procedures::upload::upload_invoice(state, ctx, input),
+        "externalOrders.connectors" => {
+            procedures::external_orders::connectors(state, ctx, input).await
+        }
+        "externalOrders.createConnector" => {
+            procedures::external_orders::create_connector(state, ctx, input).await
+        }
+        "externalOrders.updateConnector" => {
+            procedures::external_orders::update_connector(state, ctx, input).await
+        }
+        "externalOrders.list" => procedures::external_orders::list(state, ctx, input).await,
+        "externalOrders.get" => procedures::external_orders::get(state, ctx, input).await,
+        "externalOrders.quote" => procedures::external_orders::quote(state, ctx, input).await,
+        "externalOrders.receive" => procedures::external_orders::receive(state, ctx, input).await,
+        "externalOrders.accept" => procedures::external_orders::accept(state, ctx, input).await,
+        "externalOrders.reject" => procedures::external_orders::reject(state, ctx, input).await,
+        "externalOrders.resolveCancellation" => {
+            procedures::external_orders::resolve_cancellation(state, ctx, input).await
+        }
+        "payments.getContract" => procedures::payments::get_contract(state, ctx).await,
+        "payments.peekOutbox" => procedures::payments::peek_outbox(state, ctx, input).await,
+        "payments.retryOutbox" => procedures::payments::retry_outbox(state, ctx, input).await,
+        "payments.markSettled" => procedures::payments::mark_settled(state, ctx, input).await,
+        "payments.reconciliation" => procedures::payments::reconciliation(state, ctx, input).await,
+        "payments.methodBreakdown" => {
+            procedures::payments::method_breakdown(state, ctx, input).await
+        }
+        "payments.listProposals" => procedures::payments::list_proposals(state, ctx, input).await,
+        "payments.reviewProposal" => procedures::payments::review_proposal(state, ctx, input).await,
+        "payments.pendingTransfers" => {
+            procedures::payments::pending_transfers(state, ctx, input).await
+        }
+        "payments.transferReconciliation" => {
+            procedures::payments::transfer_reconciliation(state, ctx, input).await
+        }
+        "payments.registerManualDeposit" => {
+            procedures::payments::register_manual_deposit(state, ctx, input).await
+        }
+        "payments.resolveTransferReconciliation" => {
+            procedures::payments::resolve_transfer_reconciliation(state, ctx, input).await
+        }
+        "payments.startPresentation" => {
+            procedures::payments::start_presentation(state, ctx, input).await
+        }
+        "payments.presentation" => procedures::payments::presentation(state, ctx, input).await,
+        "payments.openPresentations" => {
+            procedures::payments::open_presentations(state, ctx, input).await
+        }
+        "payments.closePresentation" => {
+            procedures::payments::close_presentation(state, ctx, input).await
+        }
+        "payments.linkPresentation" => {
+            procedures::payments::link_presentation(state, ctx, input).await
+        }
+        "payments.startWalletCharge" => {
+            procedures::payments::start_wallet_charge_proc(state, ctx, input).await
+        }
+        "payments.walletChargeStatus" => {
+            procedures::payments::wallet_charge_status(state, ctx, input).await
+        }
+        "payments.cancelWalletCharge" => {
+            procedures::payments::cancel_wallet_charge_proc(state, ctx, input).await
+        }
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)

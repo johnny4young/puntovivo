@@ -782,6 +782,13 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "peripherals.test"
         | "peripherals.remove" => Some(("site_peripherals", "id")),
         "peripherals.retryHardwareOutbox" => Some(("hardware_outbox", "id")),
+        "payments.walletChargeStatus" | "payments.cancelWalletCharge" => {
+            Some(("payment_outbox", "chargeId"))
+        }
+        "payments.presentation" | "payments.closePresentation" => {
+            Some(("payment_outbox", "presentationId"))
+        }
+        "payments.retryOutbox" | "payments.markSettled" => Some(("payment_outbox", "outboxId")),
         _ => None,
     }
 }
@@ -806,6 +813,8 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "inventoryTransformations.listRecipes"
             | "kds.list"
             | "managerApprovals.queue"
+            | "payments.pendingTransfers"
+            | "payments.transferReconciliation"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"
             | "sequentials.list"

@@ -1119,6 +1119,13 @@ pub fn resolve_record_site_for_paired_guard(
              WHERE ho.id = ?1 AND ho.tenant_id = ?2
              LIMIT 1"
         }
+        "payment_outbox" => {
+            "SELECT CASE WHEN json_type(payload, '$.siteId') = 'text'
+                         THEN json_extract(payload, '$.siteId') END
+             FROM payment_outbox
+             WHERE id = ?1 AND tenant_id = ?2
+             LIMIT 1"
+        }
         _ => return Ok(None),
     };
     let site_id: Option<Option<String>> = conn
