@@ -368,6 +368,19 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("inventory.adjustStock", ProcedureKind::Mutation),
     ("inventory.createMovement", ProcedureKind::Mutation),
     ("inventory.recordEntry", ProcedureKind::Mutation),
+    ("inventory.listCountSessions", ProcedureKind::Query),
+    ("inventory.getCountSession", ProcedureKind::Query),
+    ("inventory.listCountableProducts", ProcedureKind::Query),
+    (
+        "inventory.listReplenishmentSuggestions",
+        ProcedureKind::Query,
+    ),
+    ("inventory.resolveMovementSource", ProcedureKind::Query),
+    ("inventory.createCountSession", ProcedureKind::Mutation),
+    ("inventory.saveCountSession", ProcedureKind::Mutation),
+    ("inventory.submitCountSession", ProcedureKind::Mutation),
+    ("inventory.approveCountSession", ProcedureKind::Mutation),
+    ("inventory.rejectCountSession", ProcedureKind::Mutation),
     ("transfers.destinations", ProcedureKind::Query),
     ("transfers.list", ProcedureKind::Query),
     ("transfers.getById", ProcedureKind::Query),
@@ -1494,6 +1507,37 @@ async fn dispatch_rust_procedure(
         }
         "inventory.createMovement" => {
             procedures::inventory::inventory_create_movement(state, ctx, input).await
+        }
+        "inventory.listCountSessions" => {
+            procedures::inventory_counts::list_count_sessions_handler(state, ctx, input).await
+        }
+        "inventory.getCountSession" => {
+            procedures::inventory_counts::get_count_session_handler(state, ctx, input).await
+        }
+        "inventory.listCountableProducts" => {
+            procedures::inventory_counts::list_countable_products_handler(state, ctx, input).await
+        }
+        "inventory.listReplenishmentSuggestions" => {
+            procedures::inventory_counts::list_replenishment_suggestions_handler(state, ctx, input)
+                .await
+        }
+        "inventory.resolveMovementSource" => {
+            procedures::inventory_counts::resolve_movement_source_handler(state, ctx, input).await
+        }
+        "inventory.createCountSession" => {
+            procedures::inventory_counts::create_count_session_handler(state, ctx, input).await
+        }
+        "inventory.saveCountSession" => {
+            procedures::inventory_counts::save_count_session_handler(state, ctx, input).await
+        }
+        "inventory.submitCountSession" => {
+            procedures::inventory_counts::submit_count_session_handler(state, ctx, input).await
+        }
+        "inventory.approveCountSession" => {
+            procedures::inventory_counts::approve_count_session_handler(state, ctx, input).await
+        }
+        "inventory.rejectCountSession" => {
+            procedures::inventory_counts::reject_count_session_handler(state, ctx, input).await
         }
         "inventory.recordEntry" => {
             procedures::inventory::inventory_record_entry(state, ctx, input).await

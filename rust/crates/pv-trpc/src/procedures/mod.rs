@@ -23,6 +23,7 @@ pub mod fiscal_numbering;
 pub mod geography;
 pub mod health;
 pub mod inventory;
+pub mod inventory_counts;
 pub mod inventory_lots;
 pub mod inventory_transformations;
 pub mod kds;

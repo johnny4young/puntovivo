@@ -37,6 +37,7 @@ pub mod health;
 pub mod idempotency;
 pub mod installation;
 pub mod inventory;
+pub mod inventory_counts;
 pub mod inventory_lots;
 pub mod inventory_transformations;
 pub mod inventory_write;
