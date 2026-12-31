@@ -92,6 +92,7 @@ pub mod sales_drafts;
 pub mod sales_read;
 pub mod sales_returns;
 pub mod sales_void;
+pub mod schema;
 pub mod sequentials;
 pub mod setup_readiness;
 pub mod sites;
@@ -128,6 +129,11 @@ pub enum DbError {
     Io(#[from] std::io::Error),
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("database migration {tag} failed: {source}")]
+    Migration {
+        tag: &'static str,
+        source: rusqlite::Error,
+    },
     #[error("tenant settings are not valid JSON: {0}")]
     InvalidTenantSettings(#[source] serde_json::Error),
     #[error("database pool poisoned")]

@@ -371,6 +371,10 @@ impl AppState {
             .with_cache_size_kb(config.db_cache_size_kb)
             .with_mmap_size_bytes(config.db_mmap_size_bytes);
         let db = DbPool::open(&db_cfg)?;
+        // Behind an upstream, Fastify migrates the shared file.
+        if config.upstream_fastify_url.is_none() && config.db_path != ":memory:" {
+            db.with_conn(pv_db::schema::create_if_empty)?;
+        }
         let installation_setup =
             Arc::new(db.with_conn(|conn| InstallationSetupController::init(conn))?);
         let routes = RouteTable::wave1(&config.disabled_procedures);

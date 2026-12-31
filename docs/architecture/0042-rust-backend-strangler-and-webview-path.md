@@ -67,7 +67,8 @@ future cloud deployments share one UI codebase:
   Fastify-owned procedures are split and reassembled transparently by `pv-trpc`.
 - **Single source of truth for schema and invariants:** Drizzle migrations in
   `packages/server/src/db/migrations/` remain the canonical schema definition
-  during coexistence. Rust handlers enforce the same multi-tenant scoping
+  during coexistence. With no Fastify upstream, `pv-db` applies those same files
+  to a database that has no tables yet; it never upgrades one. Rust handlers enforce the same multi-tenant scoping
   (`tenant_id`), paired-device site confinement, Argon2id (64 MiB) password
   verification, refresh-token family rotation, and `BEGIN IMMEDIATE` write
   atomicity.

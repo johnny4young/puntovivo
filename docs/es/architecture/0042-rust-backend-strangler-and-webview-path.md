@@ -75,7 +75,9 @@ base de código de interfaz:
   en Fastify se dividen y reensamblan de forma transparente en `pv-trpc`.
 - **Fuente única de verdad para el esquema y las invariantes:** Las migraciones
   de Drizzle en `packages/server/src/db/migrations/` siguen siendo la definición
-  canónica del esquema durante la coexistencia. Los manejadores en Rust aplican
+  canónica del esquema durante la coexistencia. Sin un Fastify detrás, `pv-db`
+  aplica esos mismos archivos a una base que aún no tiene tablas; nunca
+  actualiza una existente. Los manejadores en Rust aplican
   el mismo aislamiento multiinquilino (`tenant_id`), confinamiento de sede por
   dispositivo emparejado, verificación de contraseñas Argon2id (64 MiB),
   rotación de familias de tokens de actualización y atomicidad de escritura con
