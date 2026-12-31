@@ -8,14 +8,15 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Timelike, Utc};
 use rusqlite::{
-    Connection, OptionalExtension, TransactionBehavior, params, params_from_iter,
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
     types::Value as SqlValue,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
@@ -844,24 +845,14 @@ fn detect_anomalies_for_window(
     Ok(alerts)
 }
 
-fn persist_anomaly_audit_logs_best_effort(
-    conn: &mut Connection,
+fn persist_anomaly_audit_logs_in_tx(
+    tx: &Transaction<'_>,
     tenant_id: &str,
     alerts: &[AnomalyAlert],
     audit_key: Option<&AuditAnchorKey>,
 ) {
-    let insertable: Vec<&AnomalyAlert> = alerts
-        .iter()
-        .filter(|a| a.cashier_id.as_deref().is_some_and(|s| !s.is_empty()))
-        .collect();
-    if insertable.is_empty() {
-        return;
-    }
-    let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
-        return;
-    };
-    for alert in insertable {
-        let Some(actor_id) = alert.cashier_id.as_deref() else {
+    for alert in alerts {
+        let Some(actor_id) = alert.cashier_id.as_deref().filter(|s| !s.is_empty()) else {
             continue;
         };
         let day: String = alert.occurred_at.chars().take(10).collect();
@@ -896,7 +887,7 @@ fn persist_anomaly_audit_logs_best_effort(
             "evidenceRef": alert.evidence_ref,
         });
         let _ = write_audit_log_in_tx(
-            &tx,
+            tx,
             audit_key,
             &WriteAuditLogArgs {
                 id: Some(&id),
@@ -913,6 +904,24 @@ fn persist_anomaly_audit_logs_best_effort(
             },
         );
     }
+}
+
+fn persist_anomaly_audit_logs_best_effort(
+    conn: &mut Connection,
+    tenant_id: &str,
+    alerts: &[AnomalyAlert],
+    audit_key: Option<&AuditAnchorKey>,
+) {
+    let has_insertable = alerts
+        .iter()
+        .any(|a| a.cashier_id.as_deref().is_some_and(|s| !s.is_empty()));
+    if !has_insertable {
+        return;
+    }
+    let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
+        return;
+    };
+    persist_anomaly_audit_logs_in_tx(&tx, tenant_id, alerts, audit_key);
     let _ = tx.commit();
 }
 
@@ -926,6 +935,24 @@ pub fn compute_comprehensive_day_close_report(
     date: &str,
     audit_key: Option<&AuditAnchorKey>,
 ) -> Result<(ComprehensiveDayCloseReport, ResolvedLocale), DayCloseActionError> {
+    let (report, locale, alerts) =
+        compute_comprehensive_day_close_report_in_conn(conn, tenant_id, date)?;
+    persist_anomaly_audit_logs_best_effort(conn, tenant_id, &alerts, audit_key);
+    Ok((report, locale))
+}
+
+fn compute_comprehensive_day_close_report_in_conn(
+    conn: &Connection,
+    tenant_id: &str,
+    date: &str,
+) -> Result<
+    (
+        ComprehensiveDayCloseReport,
+        ResolvedLocale,
+        Vec<AnomalyAlert>,
+    ),
+    DayCloseActionError,
+> {
     let day = NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map_err(|_| DayCloseActionError::InvalidCalendarDay)?;
     let now = Utc::now();
@@ -1652,7 +1679,6 @@ pub fn compute_comprehensive_day_close_report(
         .to_rfc3339_opts(SecondsFormat::Millis, true);
     let alerts =
         detect_anomalies_for_window(conn, tenant_id, &anomaly_from, &anomaly_to, &now_iso)?;
-    persist_anomaly_audit_logs_best_effort(conn, tenant_id, &alerts, audit_key);
 
     let mut anomalies_by_kind = AnomalyKindCountsDto {
         tickets_per_hour_spike: 0,
@@ -1827,32 +1853,98 @@ pub fn compute_comprehensive_day_close_report(
         },
     };
 
-    Ok((report, locale))
+    Ok((report, locale, alerts))
 }
 
 // ============================================================================
-// Pure-Rust compact A4 PDF renderer for immutable day-close evidence
+// Pure-Rust multipage A4 PDF renderer for immutable day-close evidence
 // ============================================================================
+
+fn winansi_code(ch: char) -> Option<u8> {
+    let code = ch as u32;
+    if (0x20..=0x7E).contains(&code) || (0xA0..=0xFF).contains(&code) {
+        return Some(code as u8);
+    }
+    match ch {
+        '€' => Some(0x80),
+        '‚' => Some(0x82),
+        'ƒ' => Some(0x83),
+        '„' => Some(0x84),
+        '…' => Some(0x85),
+        '†' => Some(0x86),
+        '‡' => Some(0x87),
+        'ˆ' => Some(0x88),
+        '‰' => Some(0x89),
+        'Š' => Some(0x8A),
+        '‹' => Some(0x8B),
+        'Œ' => Some(0x8C),
+        'Ž' => Some(0x8E),
+        '‘' => Some(0x91),
+        '’' => Some(0x92),
+        '“' => Some(0x93),
+        '”' => Some(0x94),
+        '•' => Some(0x95),
+        '–' => Some(0x96),
+        '—' => Some(0x97),
+        '˜' => Some(0x98),
+        '™' => Some(0x99),
+        'š' => Some(0x9A),
+        '›' => Some(0x9B),
+        'œ' => Some(0x9C),
+        'ž' => Some(0x9E),
+        'Ÿ' => Some(0x9F),
+        _ => None,
+    }
+}
+
+/// Normalize free text to one NFC paragraph fitted to WinAnsi built-in fonts.
+fn to_pdf_text(value: &str) -> String {
+    let collapsed = value.nfc().collect::<String>();
+    let mut out = String::with_capacity(collapsed.len());
+    let mut prev_ws = true;
+    for ch in collapsed.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+            continue;
+        }
+        prev_ws = false;
+        if winansi_code(ch).is_some() {
+            out.push(ch);
+            continue;
+        }
+        let base = ch
+            .nfd()
+            .next()
+            .filter(|b| !matches!(*b as u32, 0x0300..=0x036F | 0x200B..=0x200F | 0xFEFF));
+        if let Some(b) = base
+            && winansi_code(b).is_some()
+        {
+            out.push(b);
+        } else {
+            out.push('?');
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
 
 fn escape_pdf_winansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
-        let code = ch as u32;
         if ch == '\\' || ch == '(' || ch == ')' {
             out.push('\\');
             out.push(ch);
-        } else if (0x20..=0x7E).contains(&code) {
-            out.push(ch);
-        } else if (0xA0..=0xFF).contains(&code) {
-            out.push_str(&format!("\\{:03o}", code));
-        } else if ch == '·' {
-            out.push_str("\\267");
-        } else if ch == '—' {
-            out.push_str("\\227");
-        } else if ch == '–' {
-            out.push_str("\\226");
-        } else if ch == '€' {
-            out.push_str("\\200");
+        } else if let Some(byte) = winansi_code(ch) {
+            if (0x20..=0x7E).contains(&byte) {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("\\{byte:03o}"));
+            }
         } else if ch.is_whitespace() {
             out.push(' ');
         } else {
@@ -1862,9 +1954,202 @@ fn escape_pdf_winansi(text: &str) -> String {
     out
 }
 
-fn format_money_pdf(currency: &str, amount: f64, decimals: i64) -> String {
-    let d = decimals.clamp(0, 2) as usize;
-    format!("{currency} {amount:.d$}")
+fn format_money_pdf(currency: &str, amount: f64, locale: &ResolvedLocale) -> String {
+    if !amount.is_finite() {
+        return format!("{currency} 0");
+    }
+    let dec = locale.display_decimals.clamp(0, 6) as usize;
+    let neg = amount < 0.0;
+    let rounded = round_money(amount.abs());
+    let fixed = format!("{rounded:.prec$}", prec = dec);
+    let (int_part, frac_part) = match fixed.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (fixed.as_str(), None),
+    };
+    let (thousands_sep, decimal_sep, symbol, space) = match currency {
+        "COP" | "CLP" | "ARS" | "UYU" | "PYG" => ('.', ',', "$", " "),
+        "EUR" => ('.', ',', "€", " "),
+        "BRL" => ('.', ',', "R$", " "),
+        "PEN" => (',', '.', "S/", " "),
+        "CRC" => ('.', ',', "₡", ""),
+        _ => (',', '.', "$", ""),
+    };
+    let mut grouped = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (idx, ch) in int_part.chars().enumerate() {
+        if idx > 0 && (int_part.len() - idx).is_multiple_of(3) {
+            grouped.push(thousands_sep);
+        }
+        grouped.push(ch);
+    }
+    let num = match frac_part {
+        Some(f) if dec > 0 => format!("{grouped}{decimal_sep}{f}"),
+        _ => grouped,
+    };
+    let sign = if neg && rounded > 0.0 { "-" } else { "" };
+    format!("{sign}{symbol}{space}{num}")
+}
+
+fn format_datetime_pdf(iso: &str, time_zone: &str, is_es: bool) -> String {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(iso) else {
+        return iso.to_string();
+    };
+    let utc = parsed.with_timezone(&Utc);
+    let Some(tz) = parse_supported_timezone(time_zone) else {
+        return iso.to_string();
+    };
+    let local = utc.with_timezone(&tz);
+    let months_es = [
+        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic",
+    ];
+    let months_en = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month_idx = (local.month().saturating_sub(1) as usize).min(11);
+    if is_es {
+        format!(
+            "{} {} {}, {:02}:{:02}:{:02}",
+            local.day(),
+            months_es[month_idx],
+            local.year(),
+            local.hour(),
+            local.minute(),
+            local.second()
+        )
+    } else {
+        format!(
+            "{} {}, {}, {:02}:{:02}:{:02}",
+            months_en[month_idx],
+            local.day(),
+            local.year(),
+            local.hour(),
+            local.minute(),
+            local.second()
+        )
+    }
+}
+
+fn pdf_creation_date(iso: &str) -> String {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(iso) {
+        let utc = parsed.with_timezone(&Utc);
+        return format!("D:{}Z", utc.format("%Y%m%d%H%M%S"));
+    }
+    let now = Utc::now();
+    format!("D:{}Z", now.format("%Y%m%d%H%M%S"))
+}
+
+fn wrap_pdf_lines(value: &str, max_chars: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_line in value.split('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut current = String::new();
+        for word in trimmed.split_whitespace() {
+            let word_len = word.chars().count();
+            if current.is_empty() {
+                if word_len <= max_chars {
+                    current.push_str(word);
+                } else {
+                    let chars: Vec<char> = word.chars().collect();
+                    for chunk in chars.chunks(max_chars) {
+                        let part: String = chunk.iter().collect();
+                        if chunk.len() == max_chars {
+                            out.push(part);
+                        } else {
+                            current = part;
+                        }
+                    }
+                }
+            } else if current.chars().count() + 1 + word_len <= max_chars {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                out.push(std::mem::take(&mut current));
+                if word_len <= max_chars {
+                    current.push_str(word);
+                } else {
+                    let chars: Vec<char> = word.chars().collect();
+                    for chunk in chars.chunks(max_chars) {
+                        let part: String = chunk.iter().collect();
+                        if chunk.len() == max_chars {
+                            out.push(part);
+                        } else {
+                            current = part;
+                        }
+                    }
+                }
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn payment_method_label_pdf(method: &str, is_es: bool) -> &'static str {
+    match (is_es, method) {
+        (true, "cash") => "Efectivo",
+        (true, "card") => "Tarjeta",
+        (true, "transfer") => "Transferencia",
+        (true, "credit") => "Crédito",
+        (true, "loyalty") => "Puntos",
+        (true, "store_credit") => "Crédito de tienda",
+        (true, _) => "Otro",
+        (false, "cash") => "Cash",
+        (false, "card") => "Card",
+        (false, "transfer") => "Transfer",
+        (false, "credit") => "Credit",
+        (false, "loyalty") => "Loyalty points",
+        (false, "store_credit") => "Store credit",
+        (false, _) => "Other",
+    }
+}
+
+fn difference_reason_label_pdf(reason: &str, is_es: bool) -> String {
+    match (is_es, reason) {
+        (true, "wrong_change") => "Cambio mal entregado".to_string(),
+        (true, "unrecorded_withdrawal") => "Retiro sin registrar".to_string(),
+        (true, "other") => "Otro".to_string(),
+        (false, "wrong_change") => "Wrong change given".to_string(),
+        (false, "unrecorded_withdrawal") => "Unrecorded withdrawal".to_string(),
+        (false, "other") => "Other".to_string(),
+        (_, other) => other.to_string(),
+    }
+}
+
+fn readiness_label_pdf(code: &str, is_es: bool) -> String {
+    match (is_es, code) {
+        (true, "open_sessions") => "Sesiones de caja abiertas".to_string(),
+        (true, "unexplained_differences") => "Diferencias de caja sin motivo".to_string(),
+        (true, "unresolved_drafts") => "Ventas suspendidas por resolver".to_string(),
+        (true, "cash_discrepancies") => "Diferencias de caja".to_string(),
+        (true, "fiscal_pending") => "Documentos fiscales en proceso".to_string(),
+        (true, "fiscal_rejected") => "Documentos fiscales rechazados".to_string(),
+        (true, "high_anomalies") => "Anomalías de severidad alta".to_string(),
+        (true, "transfers_pending") => "Transferencias pendientes de confirmar".to_string(),
+        (true, "transfers_rejected") => "Transferencias rechazadas".to_string(),
+        (true, "transfer_deposits_not_applied") => "Abonos sin aplicar".to_string(),
+        (true, "commissions_not_tracked") => "Las comisiones aún no se registran".to_string(),
+        (true, "waste_not_tracked") => "Las mermas aún no se registran".to_string(),
+        (false, "open_sessions") => "Open cash sessions".to_string(),
+        (false, "unexplained_differences") => "Cash differences without a reason".to_string(),
+        (false, "unresolved_drafts") => "Suspended sales to resolve".to_string(),
+        (false, "cash_discrepancies") => "Cash discrepancies".to_string(),
+        (false, "fiscal_pending") => "Fiscal documents in progress".to_string(),
+        (false, "fiscal_rejected") => "Rejected fiscal documents".to_string(),
+        (false, "high_anomalies") => "High-severity anomalies".to_string(),
+        (false, "transfers_pending") => "Pending transfer confirmations".to_string(),
+        (false, "transfers_rejected") => "Rejected transfers".to_string(),
+        (false, "transfer_deposits_not_applied") => "Unapplied transfer deposits".to_string(),
+        (false, "commissions_not_tracked") => "Commissions are not tracked yet".to_string(),
+        (false, "waste_not_tracked") => "Waste is not tracked yet".to_string(),
+        (_, other) => other.to_string(),
+    }
 }
 
 fn render_day_close_pdf(
@@ -1877,10 +2162,12 @@ fn render_day_close_pdf(
     locale: &ResolvedLocale,
 ) -> Vec<u8> {
     let is_es = locale.language == "es";
-    let dec = locale.display_decimals;
     let cur = &report.currency_code;
+    let tz = &report.time_zone;
+    let event_summary =
+        |count: usize, amount: f64| format!("{count} · {}", format_money_pdf(cur, amount, locale));
 
-    let mut lines: Vec<(bool, String, String)> = Vec::new();
+    let mut rows: Vec<(bool, String, String)> = Vec::new();
     let title = if is_es {
         "Reporte firmado de cierre del día"
     } else {
@@ -1900,12 +2187,12 @@ fn render_day_close_pdf(
         (false, _) => "Signed-in session",
     };
 
-    lines.push((
+    rows.push((
         false,
         if is_es { "Negocio" } else { "Business" }.into(),
-        tenant_name.into(),
+        to_pdf_text(tenant_name),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Día comercial"
@@ -1915,7 +2202,7 @@ fn render_day_close_pdf(
         .into(),
         report.date.clone(),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Reporte generado"
@@ -1923,32 +2210,32 @@ fn render_day_close_pdf(
             "Report generated"
         }
         .into(),
-        report.generated_at.clone(),
+        format_datetime_pdf(&report.generated_at, tz, is_es),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Firmado por" } else { "Signed by" }.into(),
-        signed_by_name.into(),
+        to_pdf_text(signed_by_name),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Fecha de firma" } else { "Signed at" }.into(),
-        signed_at.into(),
+        format_datetime_pdf(signed_at, tz, is_es),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Firmado con" } else { "Signed with" }.into(),
         sig_label.into(),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Zona horaria" } else { "Time zone" }.into(),
         report.time_zone.clone(),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
-            "Huella SHA-256"
+            "Huella SHA-256 del reporte"
         } else {
             "SHA-256 report hash"
         }
@@ -1956,7 +2243,8 @@ fn render_day_close_pdf(
         report_hash.into(),
     ));
 
-    lines.push((
+    // Sales summary
+    rows.push((
         true,
         if is_es {
             "Resumen de ventas"
@@ -1966,7 +2254,7 @@ fn render_day_close_pdf(
         .into(),
         String::new(),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Ventas brutas"
@@ -1976,22 +2264,37 @@ fn render_day_close_pdf(
         .into(),
         report.sales.count.to_string(),
     ));
-    lines.push((
+    rows.push((
         false,
         "Subtotal".into(),
-        format_money_pdf(cur, report.sales.subtotal, dec),
+        format_money_pdf(cur, report.sales.subtotal, locale),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Descuentos" } else { "Discounts" }.into(),
-        format_money_pdf(cur, report.sales.discounts, dec),
+        format_money_pdf(cur, report.sales.discounts, locale),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Impuestos" } else { "Taxes" }.into(),
-        format_money_pdf(cur, report.sales.taxes, dec),
+        format_money_pdf(cur, report.sales.taxes, locale),
     ));
-    lines.push((
+    rows.push((
+        false,
+        if is_es { "Propinas" } else { "Tips" }.into(),
+        format_money_pdf(cur, report.sales.tips, locale),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Cargos por servicio"
+        } else {
+            "Service charges"
+        }
+        .into(),
+        format_money_pdf(cur, report.sales.service_charges, locale),
+    ));
+    rows.push((
         false,
         if is_es {
             "Ingresos brutos"
@@ -1999,9 +2302,9 @@ fn render_day_close_pdf(
             "Gross revenue"
         }
         .into(),
-        format_money_pdf(cur, report.sales.gross_revenue, dec),
+        format_money_pdf(cur, report.sales.gross_revenue, locale),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Monto devuelto"
@@ -2009,9 +2312,9 @@ fn render_day_close_pdf(
             "Refund amount"
         }
         .into(),
-        format_money_pdf(cur, report.sales.refund_amount, dec),
+        format_money_pdf(cur, report.sales.refund_amount, locale),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Ingresos netos"
@@ -2019,10 +2322,139 @@ fn render_day_close_pdf(
             "Net revenue"
         }
         .into(),
-        format_money_pdf(cur, report.sales.net_revenue, dec),
+        format_money_pdf(cur, report.sales.net_revenue, locale),
     ));
 
-    lines.push((
+    // Payment settlement
+    let payments_title = if is_es {
+        "Conciliación de pagos"
+    } else {
+        "Payment settlement"
+    };
+    rows.push((true, payments_title.into(), String::new()));
+    if report.payments.is_empty() {
+        rows.push((
+            false,
+            payments_title.into(),
+            if is_es {
+                "No se registraron pagos elegibles"
+            } else {
+                "No eligible payments recorded"
+            }
+            .into(),
+        ));
+    } else {
+        let tx_word = if is_es {
+            "transacciones"
+        } else {
+            "transactions"
+        };
+        for p in &report.payments {
+            rows.push((
+                false,
+                payment_method_label_pdf(&p.method, is_es).into(),
+                format!(
+                    "{} · {} {tx_word}",
+                    format_money_pdf(cur, p.amount, locale),
+                    p.transaction_count
+                ),
+            ));
+        }
+    }
+
+    // Transfer confirmations
+    let transfers_title = if is_es {
+        "Confirmaciones por transferencia"
+    } else {
+        "Transfer confirmations"
+    };
+    let tc = &report.transfer_confirmations;
+    rows.push((true, transfers_title.into(), String::new()));
+    rows.push((
+        false,
+        if is_es { "Confirmado" } else { "Confirmed" }.into(),
+        format_money_pdf(cur, tc.confirmed, locale),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Pendiente de confirmación"
+        } else {
+            "Pending confirmation"
+        }
+        .into(),
+        format_money_pdf(cur, tc.pending, locale),
+    ));
+    rows.push((
+        false,
+        if is_es { "Rechazado" } else { "Rejected" }.into(),
+        format_money_pdf(cur, tc.rejected, locale),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Dinero no aplicado (excedente)"
+        } else {
+            "Unapplied surplus"
+        }
+        .into(),
+        format_money_pdf(cur, tc.unapplied, locale),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Abonos no absorbidos"
+        } else {
+            "Unabsorbed deposits"
+        }
+        .into(),
+        event_summary(tc.not_applied.count, tc.not_applied.amount),
+    ));
+    if tc.destinations.is_empty() {
+        rows.push((
+            false,
+            transfers_title.into(),
+            if is_es {
+                "Sin destinos de transferencia registrados"
+            } else {
+                "No transfer destinations recorded"
+            }
+            .into(),
+        ));
+    } else {
+        let unit = if is_es { "transferencias" } else { "transfers" };
+        let conf_lbl = if is_es { "Confirmado" } else { "Confirmed" };
+        let pend_lbl = if is_es {
+            "Pendiente de confirmación"
+        } else {
+            "Pending confirmation"
+        };
+        for dest in &tc.destinations {
+            let dest_label = dest
+                .label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if is_es {
+                    "Destino sin asignar"
+                } else {
+                    "Unassigned destination"
+                });
+            rows.push((
+                false,
+                to_pdf_text(dest_label),
+                format!(
+                    "{} {unit} · {conf_lbl}: {} · {pend_lbl}: {}",
+                    dest.count,
+                    format_money_pdf(cur, dest.confirmed, locale),
+                    format_money_pdf(cur, dest.pending, locale),
+                ),
+            ));
+        }
+    }
+
+    // Cash reconciliation
+    rows.push((
         true,
         if is_es {
             "Conciliación de caja"
@@ -2032,7 +2464,7 @@ fn render_day_close_pdf(
         .into(),
         String::new(),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Sesiones cerradas"
@@ -2042,7 +2474,17 @@ fn render_day_close_pdf(
         .into(),
         report.cash.closed_sessions.to_string(),
     ));
-    lines.push((
+    rows.push((
+        false,
+        if is_es {
+            "Abiertas al terminar el día"
+        } else {
+            "Open at day end"
+        }
+        .into(),
+        report.cash.open_sessions.to_string(),
+    ));
+    rows.push((
         false,
         if is_es {
             "Efectivo esperado"
@@ -2050,9 +2492,9 @@ fn render_day_close_pdf(
             "Expected cash"
         }
         .into(),
-        format_money_pdf(cur, report.cash.expected, dec),
+        format_money_pdf(cur, report.cash.expected, locale),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Efectivo contado"
@@ -2060,9 +2502,9 @@ fn render_day_close_pdf(
             "Counted cash"
         }
         .into(),
-        format_money_pdf(cur, report.cash.counted, dec),
+        format_money_pdf(cur, report.cash.counted, locale),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es {
             "Diferencia de caja"
@@ -2070,123 +2512,451 @@ fn render_day_close_pdf(
             "Over / short"
         }
         .into(),
-        format_money_pdf(cur, report.cash.over_short, dec),
+        format_money_pdf(cur, report.cash.over_short, locale),
     ));
-
-    lines.push((
-        true,
+    rows.push((
+        false,
         if is_es {
-            "Documentos fiscales y ajustes"
+            "Sesiones cuadradas"
         } else {
-            "Fiscal documents and adjustments"
+            "Balanced sessions"
         }
         .into(),
-        String::new(),
+        report.cash.balanced_sessions.to_string(),
     ));
-    lines.push((
+    rows.push((
         false,
+        if is_es {
+            "Sesiones con diferencia"
+        } else {
+            "Sessions with discrepancy"
+        }
+        .into(),
+        report.cash.discrepancy_sessions.to_string(),
+    ));
+    if let Some(ref notes) = report.cash.cashier_notes
+        && !notes.is_empty()
+    {
+        rows.push((
+            false,
+            if is_es {
+                "Notas de cierre del cajero"
+            } else {
+                "Cashier closing notes"
+            }
+            .into(),
+            notes.len().to_string(),
+        ));
+        for item in notes {
+            let mut who_parts = vec![item.register_name.as_str()];
+            if let Some(ref name) = item.cashier_name
+                && !name.is_empty()
+            {
+                who_parts.push(name.as_str());
+            }
+            let who = who_parts.join(" · ");
+            let recorded = format!(
+                "{} · {}",
+                format_datetime_pdf(&item.recorded_at, tz, is_es),
+                format_money_pdf(cur, item.over_short, locale)
+            );
+            rows.push((
+                false,
+                if is_es { "Cajero" } else { "Cashier" }.into(),
+                format!("{}\n{}", to_pdf_text(&who), to_pdf_text(&recorded)),
+            ));
+            rows.push((
+                false,
+                if is_es {
+                    "Nota del cajero"
+                } else {
+                    "Cashier note"
+                }
+                .into(),
+                to_pdf_text(&item.note),
+            ));
+            let mut verdict_parts = Vec::new();
+            if let Some(ref r) = item.difference_reason
+                && !r.is_empty()
+            {
+                verdict_parts.push(difference_reason_label_pdf(r, is_es));
+            }
+            if let Some(ref dn) = item.difference_note
+                && !dn.trim().is_empty()
+            {
+                verdict_parts.push(dn.clone());
+            }
+            if !verdict_parts.is_empty() {
+                rows.push((
+                    false,
+                    if is_es {
+                        "Dictamen del encargado"
+                    } else {
+                        "Manager reason"
+                    }
+                    .into(),
+                    to_pdf_text(&verdict_parts.join(" — ")),
+                ));
+            }
+        }
+    }
+
+    // Fiscal documents
+    rows.push((
+        true,
         if is_es {
             "Documentos fiscales"
         } else {
             "Fiscal documents"
         }
         .into(),
-        format!(
-            "{} · {}",
-            report.fiscal.total,
-            format_money_pdf(cur, report.fiscal.total_amount, dec)
-        ),
+        String::new(),
     ));
-    lines.push((
+    rows.push((
+        false,
+        if is_es { "Documentos" } else { "Documents" }.into(),
+        report.fiscal.total.to_string(),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Monto fiscal neto"
+        } else {
+            "Net fiscal amount"
+        }
+        .into(),
+        format_money_pdf(cur, report.fiscal.total_amount, locale),
+    ));
+    let fs = &report.fiscal.by_status;
+    let fiscal_statuses: [(&str, &str, i64); 8] = [
+        ("Pendientes", "Pending", fs.pending),
+        ("Enviados", "Sent", fs.sent),
+        ("Aceptados", "Accepted", fs.accepted),
+        ("Rechazados", "Rejected", fs.rejected),
+        ("Contingencia", "Contingency", fs.contingency),
+        ("Anulados", "Voided", fs.voided),
+        (
+            "Corrección solicitada",
+            "Correction requested",
+            fs.notified_correction,
+        ),
+        ("Envío parcial", "Partially sent", fs.partial_send),
+    ];
+    for (lbl_es, lbl_en, count) in fiscal_statuses {
+        if count > 0 {
+            rows.push((
+                false,
+                if is_es { lbl_es } else { lbl_en }.into(),
+                count.to_string(),
+            ));
+        }
+    }
+
+    // Voids, refunds and discards
+    rows.push((
+        true,
+        if is_es {
+            "Anulaciones y devoluciones"
+        } else {
+            "Voids and refunds"
+        }
+        .into(),
+        String::new(),
+    ));
+    rows.push((
         false,
         if is_es { "Anulaciones" } else { "Voids" }.into(),
-        format!(
-            "{} · {}",
-            report.adjustments.voids.count,
-            format_money_pdf(cur, report.adjustments.voids.amount, dec)
+        event_summary(
+            report.adjustments.voids.count.max(0) as usize,
+            report.adjustments.voids.amount,
         ),
     ));
-    lines.push((
+    rows.push((
         false,
         if is_es { "Devoluciones" } else { "Refunds" }.into(),
-        format!(
-            "{} · {}",
-            report.adjustments.refunds.count,
-            format_money_pdf(cur, report.adjustments.refunds.amount, dec)
+        event_summary(
+            report.adjustments.refunds.count.max(0) as usize,
+            report.adjustments.refunds.amount,
         ),
     ));
+    if let Some(ref discards) = report.adjustments.discards {
+        rows.push((
+            false,
+            if is_es {
+                "Cuentas descartadas"
+            } else {
+                "Discarded checks"
+            }
+            .into(),
+            event_summary(discards.count.max(0) as usize, discards.amount),
+        ));
+    }
 
-    // Build single-page A4 PDF 1.4 content stream (595.28 x 841.89 pt)
+    // Anomaly summary
+    rows.push((
+        true,
+        if is_es {
+            "Resumen de anomalías"
+        } else {
+            "Anomaly summary"
+        }
+        .into(),
+        String::new(),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Señales totales"
+        } else {
+            "Total signals"
+        }
+        .into(),
+        report.anomalies.total.to_string(),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Severidad alta"
+        } else {
+            "High severity"
+        }
+        .into(),
+        report.anomalies.high.to_string(),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Severidad media"
+        } else {
+            "Medium severity"
+        }
+        .into(),
+        report.anomalies.medium.to_string(),
+    ));
+    let ak = &report.anomalies.by_kind;
+    let anomaly_kinds: [(&str, &str, usize); 4] = [
+        (
+            "Tickets por hora",
+            "Tickets per hour",
+            ak.tickets_per_hour_spike,
+        ),
+        ("Tasa de anulaciones", "Void rate", ak.void_rate),
+        ("Monto de devoluciones", "Refund amount", ak.refund_amount),
+        (
+            "Sesiones sin venta",
+            "No-sale sessions",
+            ak.no_sale_sessions,
+        ),
+    ];
+    for (lbl_es, lbl_en, count) in anomaly_kinds {
+        if count > 0 {
+            rows.push((
+                false,
+                if is_es { lbl_es } else { lbl_en }.into(),
+                count.to_string(),
+            ));
+        }
+    }
+
+    // Coverage and readiness
+    rows.push((
+        true,
+        if is_es {
+            "Cobertura y preparación"
+        } else {
+            "Coverage and readiness"
+        }
+        .into(),
+        String::new(),
+    ));
+    rows.push((
+        false,
+        if is_es {
+            "Listo al firmar"
+        } else {
+            "Ready at signing"
+        }
+        .into(),
+        if report.readiness.ready_to_sign {
+            if is_es { "Sí" } else { "Yes" }
+        } else {
+            "No"
+        }
+        .into(),
+    ));
+    let none_lbl = if is_es { "Ninguno" } else { "None" };
+    let blockers_text = if report.readiness.blockers.is_empty() {
+        none_lbl.to_string()
+    } else {
+        report
+            .readiness
+            .blockers
+            .iter()
+            .map(|c| readiness_label_pdf(c, is_es))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let warnings_text = if report.readiness.warnings.is_empty() {
+        none_lbl.to_string()
+    } else {
+        report
+            .readiness
+            .warnings
+            .iter()
+            .map(|c| readiness_label_pdf(c, is_es))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    rows.push((
+        false,
+        if is_es { "Bloqueos" } else { "Blockers" }.into(),
+        blockers_text,
+    ));
+    rows.push((
+        false,
+        if is_es { "Advertencias" } else { "Warnings" }.into(),
+        warnings_text,
+    ));
+    rows.push((
+        false,
+        if is_es { "Comisiones" } else { "Commissions" }.into(),
+        if is_es {
+            "Las comisiones aún no se registran"
+        } else {
+            "Commissions are not tracked yet"
+        }
+        .into(),
+    ));
+    rows.push((
+        false,
+        if is_es { "Mermas" } else { "Waste" }.into(),
+        if is_es {
+            "Las mermas aún no se registran"
+        } else {
+            "Waste is not tracked yet"
+        }
+        .into(),
+    ));
+
+    // Build multipage A4 PDF 1.4 streams (595.28 x 841.89 pt)
+    let mut pages: Vec<String> = Vec::new();
     let mut stream = String::new();
-    // Header banner
-    stream.push_str("0.118 0.369 0.647 rg 40 740 515 62 re f\n");
+    // First-page header banner
+    stream.push_str("0.118 0.369 0.647 rg 40 725 515 77 re f\n");
     stream.push_str(&format!(
-        "1 1 1 rg BT /F2 16 Tf 54 778 Td ({}) Tj ET\n",
+        "1 1 1 rg BT /F2 17 Tf 54 772 Td ({}) Tj ET\n",
         escape_pdf_winansi(title)
     ));
     stream.push_str(&format!(
-        "1 1 1 rg BT /F1 9 Tf 54 756 Td ({}) Tj ET\n",
+        "1 1 1 rg BT /F1 9 Tf 54 748 Td ({}) Tj ET\n",
         escape_pdf_winansi(subtitle)
     ));
+    let mut y = 706.0_f64;
 
-    let mut y = 720.0_f64;
-    for (is_section, label, value) in lines {
-        if y < 56.0 {
-            break;
-        }
+    for (is_section, label, value) in rows {
         if is_section {
+            if y - 34.0 < 48.0 {
+                pages.push(std::mem::take(&mut stream));
+                y = 796.0;
+            }
             y -= 6.0;
             stream.push_str(&format!(
-                "0.945 0.961 0.976 rg 40 {:.1} 515 18 re f\n",
+                "0.945 0.961 0.976 rg 40 {:.1} 515 20 re f\n",
                 y - 5.0
             ));
             stream.push_str(&format!(
                 "0.118 0.227 0.373 rg BT /F2 10 Tf 48 {:.1} Td ({}) Tj ET\n",
-                y,
+                y + 2.0,
                 escape_pdf_winansi(&label)
             ));
-            y -= 20.0;
+            y -= 22.0;
         } else {
+            let wrapped = wrap_pdf_lines(&value, 56);
+            let row_height = (wrapped.len() as f64 * 12.0).max(14.0);
+            if y - row_height < 48.0 {
+                pages.push(std::mem::take(&mut stream));
+                y = 796.0;
+            }
             stream.push_str(&format!(
                 "0.329 0.369 0.439 rg BT /F1 9 Tf 40 {:.1} Td ({}) Tj ET\n",
                 y,
                 escape_pdf_winansi(&label)
             ));
-            stream.push_str(&format!(
-                "0.078 0.118 0.188 rg BT /F1 9 Tf 220 {:.1} Td ({}) Tj ET\n",
-                y,
-                escape_pdf_winansi(&value)
-            ));
-            y -= 14.0;
+            for (line_idx, line_text) in wrapped.iter().enumerate() {
+                let ly = y - (line_idx as f64 * 12.0);
+                stream.push_str(&format!(
+                    "0.078 0.118 0.188 rg BT /F1 9 Tf 230 {:.1} Td ({}) Tj ET\n",
+                    ly,
+                    escape_pdf_winansi(line_text)
+                ));
+            }
+            y -= row_height;
         }
     }
+    pages.push(stream);
 
     let footer = if is_es {
         "Evidencia inmutable de cierre de Puntovivo"
     } else {
         "Puntovivo immutable day-close evidence"
     };
-    stream.push_str(&format!(
-        "0.392 0.455 0.545 rg BT /F1 7.5 Tf 40 24 Td ({}) Tj ET\n",
-        escape_pdf_winansi(footer)
+    let total_pages = pages.len();
+    for (idx, page_stream) in pages.iter_mut().enumerate() {
+        page_stream.push_str(&format!(
+            "0.392 0.455 0.545 rg BT /F1 7.5 Tf 40 24 Td ({}) Tj ET\n",
+            escape_pdf_winansi(footer)
+        ));
+        page_stream.push_str(&format!(
+            "0.392 0.455 0.545 rg BT /F1 7.5 Tf 535 24 Td ({}/{total_pages}) Tj ET\n",
+            idx + 1
+        ));
+    }
+
+    // Object layout: 1=Catalog, 2=Pages, 3=F1, 4=F2, 5=Info, then (Page, Content) pairs
+    let mut page_obj_ids = Vec::with_capacity(total_pages);
+    let mut objects = Vec::with_capacity(5 + total_pages * 2);
+    objects.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string());
+    let kids_placeholder = 1; // replaced below
+    objects.push(String::new());
+    objects.push(
+        "3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n"
+            .to_string(),
+    );
+    objects.push(
+        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n"
+            .to_string(),
+    );
+    let info_title = format!("{title} {}", report.date);
+    objects.push(format!(
+        "5 0 obj\n<< /Title ({}) /Subject ({}) /Author ({}) /Creator (Puntovivo) /CreationDate ({}) >>\nendobj\n",
+        escape_pdf_winansi(&info_title),
+        escape_pdf_winansi(subtitle),
+        escape_pdf_winansi(&to_pdf_text(tenant_name)),
+        pdf_creation_date(signed_at),
     ));
-    stream.push_str("0.392 0.455 0.545 rg BT /F1 7.5 Tf 540 24 Td (1/1) Tj ET\n");
 
-    let stream_bytes = stream.as_bytes();
-    let objects = vec![
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_string(),
-        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_string(),
-        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n".to_string(),
-        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n".to_string(),
-        "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>\nendobj\n".to_string(),
-        format!(
-            "6 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
-            stream_bytes.len(),
-            stream
-        ),
-    ];
+    let mut next_id = 6usize;
+    for page_stream in &pages {
+        let page_id = next_id;
+        let content_id = next_id + 1;
+        next_id += 2;
+        page_obj_ids.push(format!("{page_id} 0 R"));
+        objects.push(format!(
+            "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
+        ));
+        let bytes = page_stream.as_bytes();
+        objects.push(format!(
+            "{content_id} 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+            bytes.len(),
+            page_stream
+        ));
+    }
+    objects[kids_placeholder] = format!(
+        "2 0 obj\n<< /Type /Pages /Kids [{}] /Count {total_pages} >>\nendobj\n",
+        page_obj_ids.join(" ")
+    );
 
-    let mut pdf = Vec::with_capacity(2048);
+    let mut pdf = Vec::with_capacity(4096);
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
     let mut offsets = Vec::with_capacity(objects.len());
     for obj in &objects {
@@ -2207,12 +2977,35 @@ fn render_day_close_pdf(
         .to_uppercase();
     pdf.extend_from_slice(
         format!(
-            "trailer\n<< /Size {} /Root 1 0 R /ID [<{file_id}><{file_id}>] >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R /Info 5 0 R /ID [<{file_id}><{file_id}>] >>\nstartxref\n{xref_offset}\n%%EOF\n",
             objects.len() + 1
         )
         .as_bytes(),
     );
     pdf
+}
+
+/// Only Fastify holds VAPID keys and delivers owner push notifications.
+pub fn has_day_sealed_push_subscriber(
+    conn: &Connection,
+    tenant_id: &str,
+    actor_id: &str,
+) -> Result<bool, DbError> {
+    if !crate::modules::is_module_active_for_tenant(conn, tenant_id, "companion")? {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM push_subscriptions ps
+            INNER JOIN users u ON u.id = ps.user_id AND u.tenant_id = ps.tenant_id
+            WHERE ps.tenant_id = ?1
+              AND ps.user_id <> ?2
+              AND COALESCE(u.is_active, 1) = 1
+              AND u.role IN ('admin', 'manager')
+        )",
+        params![tenant_id, actor_id],
+        |r| r.get(0),
+    )?)
 }
 
 // ============================================================================
@@ -2278,8 +3071,25 @@ pub fn sign_day_close_tx(
     signature_path: Option<&str>,
     audit_key: Option<&AuditAnchorKey>,
 ) -> Result<DayCloseSignoffMetadataOutput, DayCloseActionError> {
-    let (report, locale) =
-        compute_comprehensive_day_close_report(conn, tenant_id, date, audit_key)?;
+    // Open IMMEDIATE before reading readiness/snapshot so no concurrent sale,
+    // void, return, or session reopen can slip in before the immutable seal.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let concurrent: Option<String> = tx
+        .query_row(
+            "SELECT id FROM day_close_signoffs WHERE tenant_id = ?1 AND business_date = ?2",
+            params![tenant_id, date],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(signoff_id) = concurrent {
+        return Err(DayCloseActionError::AlreadySigned {
+            date: date.to_string(),
+            signoff_id: Some(signoff_id),
+        });
+    }
+
+    let (report, locale, alerts) =
+        compute_comprehensive_day_close_report_in_conn(&tx, tenant_id, date)?;
     if !report.readiness.ready_to_sign {
         return Err(DayCloseActionError::NotReady {
             date: date.to_string(),
@@ -2315,21 +3125,6 @@ pub fn sign_day_close_tx(
     let hash_prefix: String = report_hash.chars().take(8).collect();
     let filename = format!("puntovivo-cierre-{date}-{hash_prefix}.pdf");
     let byte_size = pdf_bytes.len() as i64;
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let concurrent: Option<String> = tx
-        .query_row(
-            "SELECT id FROM day_close_signoffs WHERE tenant_id = ?1 AND business_date = ?2",
-            params![tenant_id, date],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(signoff_id) = concurrent {
-        return Err(DayCloseActionError::AlreadySigned {
-            date: date.to_string(),
-            signoff_id: Some(signoff_id),
-        });
-    }
 
     let insert_res = tx.execute(
         "INSERT INTO day_close_signoffs (
@@ -2409,6 +3204,7 @@ pub fn sign_day_close_tx(
         "signatureMethod": signature_method,
     });
     let meta = json!({ "attestationAccepted": true });
+    persist_anomaly_audit_logs_in_tx(&tx, tenant_id, &alerts, audit_key);
     write_audit_log_in_tx(
         &tx,
         audit_key,
@@ -2452,4 +3248,222 @@ pub fn sign_day_close_tx(
         }),
         signature_method: signature_method.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_locale_es() -> ResolvedLocale {
+        ResolvedLocale {
+            locale: "es-CO".to_string(),
+            language: "es".to_string(),
+            country_code: "CO".to_string(),
+            currency: "COP".to_string(),
+            currency_symbol: "$".to_string(),
+            legal_decimals: 2,
+            display_decimals: 0,
+            timezone: "America/Bogota".to_string(),
+            first_day_of_week: 0,
+            date_format_short: String::new(),
+            locale_override: None,
+            currency_override: None,
+            timezone_override: None,
+            first_day_of_week_override: None,
+            version: 1,
+            ui_locale_ready: true,
+            is_fallback: false,
+        }
+    }
+
+    #[test]
+    fn render_day_close_pdf_includes_all_sections_winansi_info_and_paginates() {
+        let notes: Vec<DayCloseCashierNoteDto> = (0..18)
+            .map(|i| DayCloseCashierNoteDto {
+                session_id: format!("cs-{i}"),
+                register_name: format!("Caja {i}"),
+                cashier_name: Some("Ana María".to_string()),
+                over_short: -1500.0,
+                note: "Faltante por “cambio”… €10 • prueba — ok".to_string(),
+                recorded_at: "2026-05-10T20:30:00.000Z".to_string(),
+                difference_reason: Some("wrong_change".to_string()),
+                difference_note: Some("Verificado con arqueo ‘final’".to_string()),
+            })
+            .collect();
+        let report = ComprehensiveDayCloseReport {
+            date: "2026-05-10".to_string(),
+            time_zone: "America/Bogota".to_string(),
+            currency_code: "COP".to_string(),
+            generated_at: "2026-05-10T20:30:00.000Z".to_string(),
+            window: DayCloseWindowDto {
+                start: "2026-05-10T05:00:00.000Z".to_string(),
+                end_exclusive: "2026-05-11T05:00:00.000Z".to_string(),
+            },
+            sales: DayCloseSalesDto {
+                count: 5,
+                subtotal: 10000.0,
+                discounts: 500.0,
+                taxes: 1805.0,
+                tips: 1000.0,
+                service_charges: 800.0,
+                gross_revenue: 13105.0,
+                refund_amount: 1000.0,
+                net_revenue: 12105.0,
+            },
+            payments: vec![DayClosePaymentDto {
+                method: "cash".to_string(),
+                amount: 13105.0,
+                transaction_count: 5,
+            }],
+            transfer_confirmations: TransferConfirmationsDto {
+                sale_total: 0.0,
+                reported: 0.0,
+                confirmed: 0.0,
+                pending: 0.0,
+                rejected: 0.0,
+                legacy: 0.0,
+                superseded: 0.0,
+                unapplied: 0.0,
+                shortfall_accepted: 0.0,
+                not_applied: NotAppliedDepositsDto {
+                    count: 1,
+                    amount: 500.0,
+                    by_reason: NotAppliedByReasonDto {
+                        tender_rejected: NotAppliedDepositBucketDto {
+                            count: 0,
+                            amount: 0.0,
+                        },
+                        tender_cancelled: NotAppliedDepositBucketDto {
+                            count: 0,
+                            amount: 0.0,
+                        },
+                        other: NotAppliedDepositBucketDto {
+                            count: 1,
+                            amount: 500.0,
+                        },
+                    },
+                },
+                by_status: TransferStatusCountsDto {
+                    pending: 0,
+                    customer_reported: 0,
+                    manual_confirmed: 0,
+                    provider_confirmed: 0,
+                    rejected: 0,
+                    needs_reconciliation: 0,
+                    cancelled: 0,
+                    legacy: 0,
+                },
+                destinations: vec![],
+            },
+            cash: DayCloseCashDto {
+                closed_sessions: 1,
+                open_sessions: 0,
+                expected: 10000.0,
+                counted: 8500.0,
+                over_short: -1500.0,
+                balanced_sessions: 0,
+                discrepancy_sessions: 1,
+                cashier_notes: Some(notes),
+            },
+            fiscal: DayCloseFiscalDto {
+                total: 2,
+                total_amount: 13105.0,
+                by_status: FiscalStatusCountsDto {
+                    pending: 0,
+                    sent: 0,
+                    accepted: 2,
+                    rejected: 0,
+                    contingency: 0,
+                    voided: 0,
+                    notified_correction: 0,
+                    partial_send: 0,
+                },
+            },
+            adjustments: DayCloseAdjustmentsDto {
+                voids: DayCloseEventSummaryDto {
+                    count: 1,
+                    amount: 500.0,
+                },
+                refunds: DayCloseEventSummaryDto {
+                    count: 1,
+                    amount: 1000.0,
+                },
+                discards: Some(DayCloseEventSummaryDto {
+                    count: 1,
+                    amount: 300.0,
+                }),
+            },
+            anomalies: DayCloseAnomaliesDto {
+                total: 1,
+                high: 1,
+                medium: 0,
+                by_kind: AnomalyKindCountsDto {
+                    tickets_per_hour_spike: 1,
+                    void_rate: 0,
+                    refund_amount: 0,
+                    no_sale_sessions: 0,
+                },
+            },
+            capabilities: DayCloseCapabilitiesDto {
+                commissions: "not_tracked",
+                waste: "not_tracked",
+            },
+            readiness: DayCloseReadinessDto {
+                ready_to_sign: true,
+                blockers: vec![],
+                warnings: vec!["commissions_not_tracked".to_string()],
+            },
+        };
+
+        let pdf = render_day_close_pdf(
+            "Tienda Central",
+            &report,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "Laura Pérez",
+            "2026-05-10T20:30:00.000Z",
+            "pin",
+            &sample_locale_es(),
+        );
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Info 5 0 R"));
+        assert!(text.contains("/Creator (Puntovivo)"));
+        assert!(text.contains("/CreationDate (D:20260510203000Z)"));
+        // Multipage (18 cashier notes overflow a single A4 page)
+        assert!(
+            text.contains("/Count 2") || text.contains("/Count 3"),
+            "pdf={text}"
+        );
+        assert!(text.contains("(1/"), "missing page 1 footer");
+        // Local Bogota time (20:30 UTC -> 15:30 America/Bogota), never raw ISO UTC
+        assert!(text.contains("10 may 2026, 15:30:00"), "missing local time");
+        assert!(!text.contains("2026-05-10T20:30:00.000Z"));
+        // All sections present
+        for needle in [
+            "Resumen de ventas",
+            "Propinas",
+            "Cargos por servicio",
+            "Conciliaci\\363n de pagos",
+            "Confirmaciones por transferencia",
+            "Conciliaci\\363n de caja",
+            "Notas de cierre del cajero",
+            "Dictamen del encargado",
+            "Documentos fiscales",
+            "Aceptados",
+            "Anulaciones y devoluciones",
+            "Cuentas descartadas",
+            "Resumen de anomal\\355as",
+            "Tickets por hora",
+            "Cobertura y preparaci\\363n",
+            "Comisiones",
+            "Mermas",
+        ] {
+            assert!(text.contains(needle), "missing PDF needle: {needle}");
+        }
+        // WinAnsi punctuation preserved as octal escapes, not '?'
+        for oct in [
+            "\\223", "\\224", "\\205", "\\200", "\\225", "\\227", "\\221", "\\222",
+        ] {
+            assert!(text.contains(oct), "missing WinAnsi escape {oct}");
+        }
+    }
 }

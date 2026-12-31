@@ -454,6 +454,7 @@ async fn telemetry_opt_in_quote_promotions_and_receipt_preview() {
                     { "type": "text", "value": "{{company.name}}", "align": "center", "bold": true },
                     { "type": "text", "value": "{{concat(\"Hola \\\"mundo, ok\\\"\", \"!\")}}", "align": "center" },
                     { "type": "totalsBlock", "show": ["subtotal", "grandTotal"] },
+                    { "type": "qr", "source": "https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=abc123" },
                     { "type": "barcode128", "source": "{{sale.saleNumber}}" }
                 ]
             },
@@ -505,6 +506,16 @@ async fn telemetry_opt_in_quote_promotions_and_receipt_preview() {
         ),
         "missing grand-total clamp rule"
     );
+    assert!(
+        html.contains("<div class=\"qr-svg\""),
+        "expected real QR SVG container"
+    );
+    assert!(
+        html.contains("<svg xmlns=\"http://www.w3.org/2000/svg\""),
+        "expected inline SVG QR code"
+    );
+    assert!(html.contains("<path d=\"M"), "expected QR path modules");
+    assert!(html.contains(".qr-svg{"), "expected .qr-svg CSS rule");
     assert!(
         html.contains("<svg"),
         "expected Code 128 SVG for sale.saleNumber"
@@ -1119,6 +1130,132 @@ async fn reports_accounting_profit_and_day_close_signoff() {
         body_verify["result"]["data"]["reportHash"],
         body_dcs["result"]["data"]["reportHash"]
     );
+
+    // Stored PDF includes /Info metadata and complete sections (no silent truncation)
+    let artifact_pdf: Vec<u8> = shop
+        .open_db()
+        .query_row(
+            "SELECT payload FROM day_close_artifacts WHERE tenant_id = 't' LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let pdf_text = String::from_utf8_lossy(&artifact_pdf);
+    assert!(pdf_text.contains("/Info 5 0 R"));
+    assert!(pdf_text.contains("/Creator (Puntovivo)"));
+    assert!(pdf_text.contains("/CreationDate (D:"));
+    assert!(
+        pdf_text.contains("Resumen de ventas") || pdf_text.contains("Sales summary"),
+        "missing sales section in PDF"
+    );
+    assert!(
+        pdf_text.contains("Propinas") || pdf_text.contains("Tips"),
+        "missing tips line in PDF"
+    );
+    assert!(
+        pdf_text.contains("Cargos por servicio") || pdf_text.contains("Service charges"),
+        "missing service charges line in PDF"
+    );
+    assert!(
+        pdf_text.contains("Confirmaciones por transferencia")
+            || pdf_text.contains("Transfer confirmations"),
+        "missing transfer confirmations section in PDF"
+    );
+    assert!(
+        pdf_text.contains("Cobertura y preparaci") || pdf_text.contains("Coverage and readiness"),
+        "missing readiness section in PDF"
+    );
+}
+
+#[tokio::test]
+async fn hybrid_proxy_delegates_day_close_push_and_fiscal_recovery() {
+    use std::sync::{Arc, Mutex};
+
+    let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let hits_srv = Arc::clone(&hits);
+    let mock_app = axum::Router::new().fallback(move |req: axum::http::Request<Body>| {
+        let hits_inner = Arc::clone(&hits_srv);
+        let path = req.uri().path().to_string();
+        async move {
+            hits_inner.lock().unwrap().push(path);
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "result": { "data": { "forwarded": true } } }).to_string(),
+                ))
+                .unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let mut shop = Shop::new(
+        "UPDATE tenants SET settings = json_set(COALESCE(settings, '{}'), '$.modules.companion', json('true')) WHERE id = 't';
+         INSERT INTO users (id, tenant_id, email, name, role, password_hash, is_active, created_at, updated_at)
+           VALUES ('owner2', 't', 'o2@t.co', 'Owner Two', 'admin', 'unused', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO push_subscriptions (id, tenant_id, user_id, endpoint, sealed_keys, language, session_version)
+           VALUES ('ps-owner2', 't', 'owner2', 'https://push.example/owner2', 'sealed', 'es', 1);",
+    );
+    shop.config.upstream_fastify_url = Some(format!("http://{addr}"));
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co").await;
+
+    // D3: fiscal retryDocument & retryIntent delegate to Fastify in hybrid mode
+    let (st_rd, body_rd) = call_mutation(
+        &app,
+        &admin,
+        "reports.fiscal.retryDocument",
+        &json!({ "fiscalDocumentId": "fd-any" }),
+        None,
+    )
+    .await;
+    assert_eq!(st_rd, StatusCode::OK, "hybrid retryDocument: {body_rd}");
+    assert_eq!(body_rd["result"]["data"]["forwarded"], json!(true));
+
+    let (st_ri, body_ri) = call_mutation(
+        &app,
+        &admin,
+        "reports.fiscal.retryIntent",
+        &json!({ "intentId": "int-any" }),
+        None,
+    )
+    .await;
+    assert_eq!(st_ri, StatusCode::OK, "hybrid retryIntent: {body_ri}");
+    assert_eq!(body_ri["result"]["data"]["forwarded"], json!(true));
+
+    // D2: dayClose.signOff delegates to Fastify when another active admin/manager has push enabled
+    let (st_dc, body_dc) = call_mutation(
+        &app,
+        &admin,
+        "reports.dayClose.signOff",
+        &json!({ "date": "2026-05-10", "attestationAccepted": true }),
+        Some("op-hybrid-sign-1"),
+    )
+    .await;
+    assert_eq!(st_dc, StatusCode::OK, "hybrid dayClose.signOff: {body_dc}");
+    assert_eq!(body_dc["result"]["data"]["forwarded"], json!(true));
+
+    let recorded = hits.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.contains("reports.fiscal.retryDocument"))
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.contains("reports.fiscal.retryIntent"))
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|p| p.contains("reports.dayClose.signOff"))
+    );
+    srv.abort();
 }
 
 // ============================================================================

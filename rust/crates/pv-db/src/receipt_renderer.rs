@@ -7,6 +7,7 @@
 //! - Thermal-grade 1-bit HTML document + Code 128 SVG + ESC/POS byte stream.
 
 use chrono::{DateTime, Datelike, Timelike, Utc};
+use qrcode::{Color, EcLevel, QrCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -767,12 +768,94 @@ fn encode_code128_escpos(source: &str, height_dots: u8, max_width_dots: usize) -
     Some(out)
 }
 
+const QR_DEFAULT_PIXEL_SIZE: u32 = 78;
+const FISCAL_QR_SIZE_MM: f64 = 33.0;
+const QR_MM_TO_PX: f64 = 3.78;
+const PAPER_58MM_DOTS: usize = 384;
+const PAPER_80MM_DOTS: usize = 576;
+
+fn encode_qr_svg(source: &str, pixel_size: u32) -> Option<String> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let code = QrCode::with_error_correction_level(trimmed.as_bytes(), EcLevel::M).ok()?;
+    let margin = 4usize;
+    let size = code.width();
+    let total_units = size + margin * 2;
+    let mut path = String::new();
+    for row in 0..size {
+        for col in 0..size {
+            if code[(col, row)] == Color::Dark {
+                let x = col + margin;
+                let y = row + margin;
+                path.push_str(&format!("M{x},{y}h1v1h-1z"));
+            }
+        }
+    }
+    if path.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total_units} {total_units}\" width=\"{pixel_size}\" height=\"{pixel_size}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"#fff\"/><path d=\"{path}\" fill=\"#000\"/></svg>"
+    ))
+}
+
+fn escpos_qr_module_size(source: &str, narrow_58mm: bool) -> u8 {
+    let preferred: u8 = if narrow_58mm { 5 } else { 6 };
+    let printable_dots = if narrow_58mm {
+        PAPER_58MM_DOTS
+    } else {
+        PAPER_80MM_DOTS
+    };
+    let Ok(code) = QrCode::with_error_correction_level(source.trim().as_bytes(), EcLevel::M) else {
+        return preferred;
+    };
+    let modules = code.width();
+    if modules == 0 {
+        return preferred;
+    }
+    let fit = (printable_dots / modules).clamp(1, 16) as u8;
+    preferred.min(fit)
+}
+
+fn qr_block_size_mm(source: &str, size_mm: Option<f64>, data: &Value) -> Option<f64> {
+    let payload = source.trim();
+    if payload.is_empty() {
+        return size_mm;
+    }
+    let is_fiscal = data
+        .get("fiscalDocuments")
+        .and_then(Value::as_array)
+        .is_some_and(|docs| {
+            docs.iter().any(|doc| {
+                doc.get("maturity").and_then(Value::as_str) == Some("certified")
+                    && doc.get("qrUrl").and_then(Value::as_str) == Some(payload)
+            })
+        })
+        || (data
+            .get("fiscal")
+            .and_then(|f| f.get("maturity"))
+            .and_then(Value::as_str)
+            == Some("certified")
+            && data
+                .get("fiscal")
+                .and_then(|f| f.get("qrUrl"))
+                .and_then(Value::as_str)
+                == Some(payload));
+    if is_fiscal {
+        Some(size_mm.unwrap_or(0.0).max(FISCAL_QR_SIZE_MM))
+    } else {
+        size_mm
+    }
+}
+
 fn encode_qr_escpos(source: &str, narrow_58mm: bool) -> Option<Vec<u8>> {
     let trimmed = source.trim();
     if trimmed.is_empty() || trimmed.len() > 2953 {
         return None;
     }
-    let module_size: u8 = if narrow_58mm { 5 } else { 6 };
+    let module_size = escpos_qr_module_size(trimmed, narrow_58mm);
     let data_len = trimmed.len() + 3;
     let mut out = Vec::with_capacity(trimmed.len() + 40);
     out.extend_from_slice(&[GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]);
@@ -1257,9 +1340,9 @@ fn render_block_html(
                 locale,
             );
             let safe = escape_html(&src);
-            let size_style = block
-                .get("sizeMm")
-                .and_then(Value::as_f64)
+            let resolved_mm =
+                qr_block_size_mm(&src, block.get("sizeMm").and_then(Value::as_f64), data);
+            let size_style = resolved_mm
                 .map(|mm| format!(" style=\"width: {mm}mm; height: {mm}mm;\""))
                 .unwrap_or_default();
             let inner = if safe.is_empty() {
@@ -1267,10 +1350,20 @@ fn render_block_html(
                     "<div class=\"qr-placeholder qr-placeholder-empty\" data-qr-source=\"\"{size_style}></div>"
                 )
             } else {
-                format!(
-                    "<div class=\"qr-placeholder\" data-qr-source=\"{safe}\"{size_style}>{}<span class=\"qr-finder qr-finder-tl\"></span><span class=\"qr-finder qr-finder-tr\"></span><span class=\"qr-finder qr-finder-bl\"></span></div>",
-                    qr_placeholder_spans()
-                )
+                let pixel_size = resolved_mm
+                    .map(|mm| (mm * QR_MM_TO_PX).round().max(1.0) as u32)
+                    .unwrap_or(QR_DEFAULT_PIXEL_SIZE);
+                match encode_qr_svg(&src, pixel_size) {
+                    Some(svg) => {
+                        format!(
+                            "<div class=\"qr-svg\" data-qr-source=\"{safe}\"{size_style}>{svg}</div>"
+                        )
+                    }
+                    None => format!(
+                        "<div class=\"qr-placeholder\" data-qr-source=\"{safe}\"{size_style}>{}<span class=\"qr-finder qr-finder-tl\"></span><span class=\"qr-finder qr-finder-tr\"></span><span class=\"qr-finder qr-finder-bl\"></span></div>",
+                        qr_placeholder_spans()
+                    ),
+                }
             };
             format!("<div class=\"block block-qr\">{inner}</div>")
         }
@@ -1775,6 +1868,8 @@ pub fn render_receipt_preview(
          .block-totals tr.grand-total td{{border-top:1px solid {PRINT_INK};border-bottom:1px solid {PRINT_INK};font-size:{PRINT_TOTAL_SIZE};font-weight:700;padding-top:4px;padding-bottom:4px;letter-spacing:0.02em;}}\n\
          .thermal .block-totals tr.grand-total .totals-value{{letter-spacing:0;font-size:clamp({PRINT_MIN_SIZE},calc(var(--receipt-text-width) / (var(--receipt-amount-characters) * 0.65)),{PRINT_TOTAL_SIZE});}}\n\
          .block-separator{{font-family:{PRINT_MONO_FACE};letter-spacing:0;white-space:nowrap;overflow:hidden;}}\n\
+         .qr-svg{{display:inline-block;max-width:100%;height:auto!important;aspect-ratio:1;line-height:0;background:{PRINT_PAPER};color:{PRINT_INK};}}\n\
+         .qr-svg svg{{width:100%;height:100%;display:block;shape-rendering:crispEdges;}}\n\
          .qr-placeholder{{display:inline-block;position:relative;width:78px;height:78px;border:4px solid {PRINT_PAPER};outline:1px solid {PRINT_INK};background:{PRINT_PAPER};}}\n\
          .qr-placeholder-empty{{background:{PRINT_PAPER};}}\n\
          .qr-module{{position:absolute;width:6px;height:6px;background:{PRINT_INK};}}\n\
@@ -1803,4 +1898,32 @@ pub fn render_receipt_preview(
         escape_html(&labels.document_title),
     );
     ReceiptRenderResult { html, escpos }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_svg_and_dynamic_escpos_module_size() {
+        let short = "https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey=abc";
+        let svg = encode_qr_svg(short, 78).expect("real QR SVG");
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.contains("<path d=\"M"));
+        assert!(encode_qr_svg("   ", 78).is_none());
+
+        assert_eq!(escpos_qr_module_size(short, false), 6);
+        assert_eq!(escpos_qr_module_size(short, true), 5);
+
+        let long_payload = "https://catalogo-vpfe.dian.gov.co/document/searchqr?documentkey="
+            .to_string()
+            + &"a".repeat(480);
+        let mod_58 = escpos_qr_module_size(&long_payload, true);
+        let mod_80 = escpos_qr_module_size(&long_payload, false);
+        assert!(mod_58 < 5, "expected shrunk 58mm module size, got {mod_58}");
+        assert!(
+            mod_80 <= 6,
+            "expected fitted 80mm module size, got {mod_80}"
+        );
+    }
 }

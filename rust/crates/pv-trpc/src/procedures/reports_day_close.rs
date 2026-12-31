@@ -6,8 +6,8 @@ use chrono::NaiveDate;
 use pv_db::auth::{check_staff_pin, register_staff_pin_failure, register_staff_pin_success};
 use pv_db::reports::has_other_active_site;
 use pv_db::reports_day_close::{
-    DayCloseActionError, compute_comprehensive_day_close_report, load_day_close_signer,
-    sign_day_close_tx,
+    DayCloseActionError, compute_comprehensive_day_close_report, has_day_sealed_push_subscriber,
+    load_day_close_signer, sign_day_close_tx,
 };
 use pv_db::{now_epoch_ms, now_iso_utc};
 use serde::Deserialize;
@@ -322,6 +322,28 @@ pub async fn sign_off(
                 )
                 .with_error_code("DEVICE_PAIRED_SITE_MISMATCH")));
             }
+            Ok(Ok(false)) => {}
+            Ok(Err(e)) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+            Err(e) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    format!("task join: {e}"),
+                )));
+            }
+        }
+    }
+
+    // Fastify owns VAPID keys and delivers the `day_sealed` owner push notification.
+    if state.proxy.is_some() {
+        let db_push = state.db.clone();
+        let tid_push = tenant_id.clone();
+        let uid_push = user.id.clone();
+        match tokio::task::spawn_blocking(move || {
+            db_push.with_conn(|conn| has_day_sealed_push_subscriber(conn, &tid_push, &uid_push))
+        })
+        .await
+        {
+            Ok(Ok(true)) => return ProcedureOutcome::FallbackToFastify,
             Ok(Ok(false)) => {}
             Ok(Err(e)) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
             Err(e) => {

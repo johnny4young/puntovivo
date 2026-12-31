@@ -228,6 +228,12 @@ pub async fn retry_document(
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
+    // In hybrid mode, Fastify owns the live `fiscalWorker` and its in-memory
+    // circuit breaker; forward so `allowProbeNow` / `reconcileOnce` / `tickOnce`
+    // run immediately after commit.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
 
     let parsed: RetryDocumentInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
@@ -293,6 +299,11 @@ pub async fn retry_intent(
         Ok(pair) => pair,
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
+    // Forward in hybrid mode so Fastify refreshes issuer contracts, re-arms
+    // clock-skew blocks, and wakes `fiscalWorker.tickOnce` immediately.
+    if state.proxy.is_some() {
+        return ProcedureOutcome::FallbackToFastify;
+    }
 
     let parsed: RetryIntentInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
