@@ -173,6 +173,15 @@ pub fn severity_from_distance(distance: f64) -> Option<AnomalySeverity> {
 // Snoozes & Site Scoping
 // ============================================================================
 
+/// A snooze made at one site stores that site in `evidence_ref`. A reader that knows nothing of
+/// sites then matches no alert, instead of hiding those of every site.
+fn snoozed_evidence(site_id: Option<&str>, evidence_ref: Option<&str>) -> Option<String> {
+    match site_id {
+        Some(site) => Some(format!("site:{site}:{}", evidence_ref.unwrap_or(""))),
+        None => evidence_ref.map(ToString::to_string),
+    }
+}
+
 pub fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&str>) -> String {
     format!(
         "{kind}|{}|{}",
@@ -650,19 +659,19 @@ pub fn detect_anomalies(
         Ok::<_, DbError>((alerts, snoozes))
     })?;
 
+    // A snooze without a site covers every site; one made at a site covers that site only.
     all_alerts.retain(|alert| {
-        let kind_str = alert.kind.as_str();
-        if snooze_keys.contains(&snooze_key(
-            kind_str,
-            alert.cashier_id.as_deref(),
-            alert.evidence_ref.as_deref(),
-        )) {
-            return false;
-        }
-        if snooze_keys.contains(&snooze_key(kind_str, alert.cashier_id.as_deref(), None)) {
-            return false;
-        }
-        true
+        ![None, site_id].into_iter().any(|site| {
+            [alert.evidence_ref.as_deref(), None]
+                .into_iter()
+                .any(|evidence| {
+                    snooze_keys.contains(&snooze_key(
+                        alert.kind.as_str(),
+                        alert.cashier_id.as_deref(),
+                        snoozed_evidence(site, evidence).as_deref(),
+                    ))
+                })
+        })
     });
 
     all_alerts.sort_by(|a, b| {
@@ -709,6 +718,7 @@ pub fn snooze_anomaly_tx(
     anchor_key: Option<&AuditAnchorKey>,
     tenant_id: &str,
     user_id: &str,
+    site_id: Option<&str>,
     kind: AnomalyKind,
     cashier_id: Option<&str>,
     evidence_ref: Option<&str>,
@@ -746,7 +756,7 @@ pub fn snooze_anomaly_tx(
             tenant_id,
             kind.as_str(),
             cashier_id,
-            evidence_ref,
+            snoozed_evidence(site_id, evidence_ref),
             snoozed_until,
             user_id,
             reason,
@@ -754,7 +764,7 @@ pub fn snooze_anomaly_tx(
         ],
     )?;
 
-    let meta = json!({
+    let mut meta = json!({
         "kind": kind.as_str(),
         "cashierId": cashier_id,
         "evidenceRef": evidence_ref,
@@ -762,6 +772,9 @@ pub fn snooze_anomaly_tx(
         "snoozedUntil": snoozed_until,
         "reason": reason,
     });
+    if let Some(site) = site_id {
+        meta["siteId"] = json!(site);
+    }
     write_audit_log_in_tx(
         tx,
         anchor_key,

@@ -1166,6 +1166,61 @@ async fn anomalies_of_a_paired_site_come_only_from_its_own_transactions() {
     assert_eq!([audited("s"), audited("b"), audited("")], [0, 4, 4]);
 }
 
+#[tokio::test]
+async fn a_snooze_silences_only_the_site_where_it_was_made() {
+    let shop = Shop::new(&cashier_at_two_sites_sql());
+    let state = AppState::open(shop.config.clone()).unwrap();
+    let now = chrono::Utc::now();
+    let detected = |site: Option<&str>| {
+        let from = now - chrono::Duration::days(30);
+        pv_db::ai_anomalies::detect_anomalies(&state.db, None, "t", from, now, site, now)
+            .unwrap()
+            .total_count
+    };
+    let snooze = |site: Option<&str>, kind, evidence: Option<&str>| {
+        state
+            .db
+            .with_immediate_tx(|tx| {
+                pv_db::ai_anomalies::snooze_anomaly_tx(
+                    tx,
+                    None,
+                    "t",
+                    "admin",
+                    site,
+                    kind,
+                    Some("both"),
+                    evidence,
+                    7,
+                    None,
+                    now,
+                )
+            })
+            .unwrap();
+    };
+    use pv_db::ai_anomalies::AnomalyKind::{NoSaleSessions, RefundAmount, VoidRate};
+    assert_eq!([detected(Some("b")), detected(None)], [4, 4]);
+
+    snooze(Some("s"), VoidRate, None);
+    assert_eq!([detected(Some("b")), detected(None)], [4, 4]);
+    snooze(Some("b"), VoidRate, None);
+    assert_eq!([detected(Some("b")), detected(None)], [3, 4]);
+    let refund: String = shop
+        .open_db()
+        .query_row(
+            "SELECT sale_id FROM sale_returns WHERE refund_amount = 90000",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    snooze(Some("b"), RefundAmount, Some("another-sale"));
+    assert_eq!(detected(Some("b")), 3);
+    snooze(Some("b"), RefundAmount, Some(&refund));
+    assert_eq!([detected(Some("b")), detected(None)], [2, 4]);
+    // Without a site, as every snooze made before sites counted.
+    snooze(None, NoSaleSessions, None);
+    assert_eq!([detected(Some("b")), detected(None)], [1, 3]);
+}
+
 // ============================================================================
 // 5. Invoice OCR (`ai.invoiceOcr.extract`, `ai.invoiceOcr.confirm`) + SigV4
 // ============================================================================

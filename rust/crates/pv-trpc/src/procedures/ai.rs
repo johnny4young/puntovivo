@@ -1300,6 +1300,7 @@ pub async fn anomalies_snooze(
             input.kind,
             input.cashier_id.as_deref(),
             input.evidence_ref.as_deref(),
+            ctx.paired_site_id.as_deref(),
             input.duration_days,
             trimmed_reason.as_deref(),
             now,
