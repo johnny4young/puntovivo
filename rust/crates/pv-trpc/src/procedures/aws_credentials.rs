@@ -299,6 +299,7 @@ mod tests {
     };
     use std::path::Path;
     use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     const CASE: &str = "PV_TEST_AWS_CREDENTIALS";
@@ -540,14 +541,27 @@ mod tests {
         let short = Duration::from_millis(200);
         let started = Instant::now();
         let first = cache.get(short, async { lookup.await.ok() });
-        let others = (0..20).map(|_| cache.get(short, async { panic!("a second lookup") }));
+        let extra = Arc::new(AtomicUsize::new(0));
+        let another = || {
+            let extra = Arc::clone(&extra);
+            async move {
+                extra.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        };
+        let others = (0..20).map(|_| cache.get(short, another()));
         let (first, others) = tokio::join!(first, futures_util::future::join_all(others));
         assert!(started.elapsed() < short * 10, "{:?}", started.elapsed());
         assert!(first.is_none() && others.iter().all(Option::is_none));
 
         answer.send(expiring("LATE", 3600)).unwrap();
-        let late = cache.get(WAIT, async { panic!("still running") }).await;
+        let late = cache.get(WAIT, another()).await;
         assert_eq!(key(late).as_deref(), Some("LATE"));
+        assert_eq!(
+            extra.load(Ordering::SeqCst),
+            0,
+            "one lookup serves everyone"
+        );
 
         cache.state().credentials = None;
         let crashed = cache.get(WAIT, async { panic!("expected") }).await;
