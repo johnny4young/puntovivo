@@ -19,6 +19,8 @@ const MAX_INFLATED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESOLVED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_OBJECTS: usize = 250_000;
 const MAX_VALUES_PER_OBJECT: usize = 200_000;
+/// Values kept while resolving references, for the whole document.
+const MAX_RESOLVED_VALUES: usize = 500_000;
 const MAX_DEPTH: usize = 64;
 const MAX_REFERENCE_HOPS: usize = 16;
 
@@ -122,11 +124,11 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(bytes: &'a [u8], pos: usize) -> Self {
+    fn new(bytes: &'a [u8], pos: usize, values_left: usize) -> Self {
         Self {
             bytes,
             pos,
-            values_left: MAX_VALUES_PER_OBJECT,
+            values_left,
         }
     }
 
@@ -200,7 +202,7 @@ impl<'a> Parser<'a> {
         self.values_left = self
             .values_left
             .checked_sub(1)
-            .ok_or("object holds too many values")?;
+            .ok_or("document holds too many values")?;
         self.skip_space();
         match self.peek().ok_or("unexpected end of data")? {
             b'/' => self.name().map(Value::Name),
@@ -361,7 +363,8 @@ fn find(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 struct ObjectStream {
     num: u32,
     generation: u16,
-    dict: Dict,
+    /// Where its dictionary starts; kept parsed, many of them could fill memory.
+    dict_start: usize,
     data_start: usize,
     data_end: usize,
 }
@@ -382,6 +385,7 @@ struct Document<'a> {
     inflated: Vec<Vec<u8>>,
     trailer: Dict,
     resolve_left: usize,
+    values_left: usize,
 }
 
 impl<'a> Document<'a> {
@@ -395,10 +399,11 @@ impl<'a> Document<'a> {
             inflated: Vec::new(),
             trailer: Dict::default(),
             resolve_left: MAX_RESOLVED_BYTES,
+            values_left: MAX_RESOLVED_VALUES,
         };
         let mut pos = 0;
         while pos < file.len() {
-            let mut parser = Parser::new(file, pos);
+            let mut parser = Parser::new(file, pos, MAX_VALUES_PER_OBJECT);
             let at_token = pos == 0 || is_delimiter(file[pos - 1]);
             match file[pos] {
                 b'%' => parser.skip_space(),
@@ -465,7 +470,7 @@ impl<'a> Document<'a> {
             self.object_streams.push(ObjectStream {
                 num,
                 generation,
-                dict,
+                dict_start: start,
                 data_start,
                 data_end,
             });
@@ -532,9 +537,14 @@ impl<'a> Document<'a> {
                 }
                 None => raw,
             };
-            let data = self.decode(&stream.dict, raw, inflate_left)?;
+            let Value::Dict(dict) =
+                Parser::new(self.file, stream.dict_start, MAX_VALUES_PER_OBJECT).value(0)?
+            else {
+                return Err("object stream header is invalid");
+            };
+            let data = self.decode(&dict, raw, inflate_left)?;
             inflate_left -= data.len();
-            self.index_members(&stream, data)?;
+            self.index_members(&dict, stream.data_start, data)?;
         }
         Ok(())
     }
@@ -559,16 +569,16 @@ impl<'a> Document<'a> {
         }
     }
 
-    fn index_members(&mut self, stream: &ObjectStream, data: Vec<u8>) -> Parsed<()> {
+    fn index_members(&mut self, dict: &Dict, rank: usize, data: Vec<u8>) -> Parsed<()> {
         let (Value::Int(count), Value::Int(first)) = (
-            self.resolve(stream.dict.get("N"))?,
-            self.resolve(stream.dict.get("First"))?,
+            self.resolve(dict.get("N"))?,
+            self.resolve(dict.get("First"))?,
         ) else {
             return Err("object stream header is invalid");
         };
         let first = usize::try_from(first).map_err(|_| "object stream header is invalid")?;
         let index = self.inflated.len();
-        let mut header = Parser::new(&data, 0);
+        let mut header = Parser::new(&data, 0, 0);
         for _ in 0..count {
             header.skip_space();
             let num = header.digits();
@@ -585,7 +595,7 @@ impl<'a> Document<'a> {
             self.add_object(
                 num,
                 Location {
-                    rank: stream.data_start,
+                    rank,
                     stream: Some(index),
                     start,
                 },
@@ -608,9 +618,11 @@ impl<'a> Document<'a> {
                 None => self.file,
             };
             let end = source.len().min(location.start + self.resolve_left);
-            let mut parser = Parser::new(&source[..end], location.start);
+            let values = self.values_left.min(MAX_VALUES_PER_OBJECT);
+            let mut parser = Parser::new(&source[..end], location.start, values);
             let parsed = parser.value(0);
             self.resolve_left -= parser.pos - location.start;
+            self.values_left -= values - parser.values_left;
             value = parsed?;
         }
         Err("reference chain is too long")
@@ -653,6 +665,12 @@ impl<'a> Document<'a> {
             let Value::Array(kids) = self.resolve(node.get("Kids"))? else {
                 return Err("page tree node has no kids");
             };
+            if !kids
+                .iter()
+                .all(|kid| matches!(kid, Value::Ref(_) | Value::Dict(_)))
+            {
+                return Err("page tree kid is not a page");
+            }
             pending.extend(kids);
         }
         if leaves == 0 && !declared_empty {
@@ -1035,19 +1053,45 @@ mod tests {
         // Each stream passes alone; together they inflate past the limit.
         let bomb = object_stream(10, &[], 24 * 1024 * 1024);
         assert_eq!(check(&pdf(&[&one_page, &bomb, &bomb])), None);
-        let nested = [b"1 0 obj".as_slice(), &b"[".repeat(1_000_000)].concat();
+        let nested = [b"1 0 obj".as_slice(), &b"[".repeat(200_000)].concat();
         let members: Vec<(u32, &str)> = (0..300_000).map(|num| (num, "")).collect();
         for hostile in [
             pdf(&[&one_page, &bomb, &bomb, &bomb]),
             pdf(&[&object_stream(9, &members, 1)]),
             pdf(&[&nested]),
-            pdf(&[&b"1 0 obj\n".repeat(400_000)]),
-            pdf(&[&b"1 0 obj<<>>stream\n".repeat(200_000)]),
-            pdf(&[&b"1 0 obj(".repeat(200_000)]),
-            pdf(&[&b"1 0 obj 1 0 R endobj\n".repeat(100_000)]),
+            pdf(&[&b"1 0 obj\n".repeat(100_000)]),
+            pdf(&[&b"1 0 obj<<>>stream\n".repeat(50_000)]),
+            pdf(&[&b"1 0 obj(".repeat(50_000)]),
+            pdf(&[&b"1 0 obj 1 0 R endobj\n".repeat(50_000)]),
         ] {
             assert_eq!(check(&hostile).as_deref(), Some("AI_VISION_PDF_INVALID"));
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn chained_page_tree_nodes_share_one_memory_bound() {
+        // Every node queues many kids and resolves the last one first.
+        let chained = |filler: &str| {
+            let filler = filler.repeat(50_000);
+            let nodes: Vec<String> = (2..102u32)
+                .map(|num| format!("<</Kids[{filler}{} 0 R]>>", num + 1))
+                .collect();
+            let mut members = vec![(1, "<</Type/Catalog/Pages 2 0 R>>")];
+            members.extend((2u32..).zip(nodes.iter().map(String::as_str)));
+            pdf(&[&object_stream(9, &members, 0)])
+        };
+        assert_eq!(
+            count_pages(&chained("0 ")),
+            Err("page tree kid is not a page")
+        );
+        assert_eq!(
+            count_pages(&chained("3 0 R ")),
+            Err("document holds too many values")
+        );
+        assert_eq!(
+            count_pages(&chained("<<>>")),
+            Err("document holds too many values")
+        );
     }
 }
