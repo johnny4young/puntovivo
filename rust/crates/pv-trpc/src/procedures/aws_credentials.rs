@@ -26,6 +26,7 @@ use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::body::SdkBody;
 use futures_util::FutureExt;
 use futures_util::future::{BoxFuture, Shared};
+use tokio::task::AbortHandle;
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
@@ -132,7 +133,8 @@ struct CacheState {
     /// Expiring credentials only; static ones are read again so an edited profile applies
     /// to the next invoice.
     credentials: Option<Credentials>,
-    lookup: Option<Lookup>,
+    /// With its task, which also ends when nobody is left to poll the shared result.
+    lookup: Option<(AbortHandle, Lookup)>,
 }
 
 /// Concurrent invoices share one lookup, which runs on its own so that none has to hold a lock.
@@ -161,13 +163,20 @@ impl CredentialCache {
             {
                 return Some(credentials.clone());
             }
-            match state.lookup.take().filter(|lookup| lookup.peek().is_none()) {
-                Some(running) => state.lookup.insert(running).clone(),
-                None => state.lookup.insert(self.start(resolve)).clone(),
+            if state
+                .lookup
+                .as_ref()
+                .is_none_or(|(task, _)| task.is_finished())
+            {
+                state.lookup = Some(self.start(resolve));
             }
+            state.lookup.as_ref().map(|(_, lookup)| lookup.clone())?
         };
         let fresh = match tokio::time::timeout(wait, lookup).await {
-            Ok(fresh) => fresh,
+            // Static credentials have no expiry.
+            Ok(fresh) => fresh.filter(|credentials| {
+                credentials.expiry().is_none() || valid_for(credentials, Duration::ZERO)
+            }),
             Err(_) => {
                 tracing::warn!("AWS credentials are still being resolved");
                 None
@@ -180,7 +189,10 @@ impl CredentialCache {
         })
     }
 
-    fn start(&self, resolve: impl Future<Output = Option<Credentials>> + Send + 'static) -> Lookup {
+    fn start(
+        &self,
+        resolve: impl Future<Output = Option<Credentials>> + Send + 'static,
+    ) -> (AbortHandle, Lookup) {
         let cache = self.clone();
         let task = tokio::spawn(async move {
             let fresh = resolve.await;
@@ -189,9 +201,9 @@ impl CredentialCache {
             }
             fresh
         });
-        task.map(|finished| finished.ok().flatten())
-            .boxed()
-            .shared()
+        let handle = task.abort_handle();
+        let lookup = task.map(|finished| finished.ok().flatten());
+        (handle, lookup.boxed().shared())
     }
 
     fn forget(&self, rejected: &Credentials) {
@@ -531,6 +543,22 @@ mod tests {
         let edited = Credentials::new("EDITED", "s", None, None, "test");
         let edited = cache.get(WAIT, async { Some(edited) }).await;
         assert_eq!(key(edited).as_deref(), Some("EDITED"));
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_ended_unwatched_is_not_joined_later() {
+        let cache = CredentialCache::default();
+        let fixed = |id| Credentials::new(id, "s", None, None, "test");
+        let (answer, lookup) = tokio::sync::oneshot::channel();
+        let first = cache.get(Duration::from_millis(20), async { lookup.await.ok() });
+        assert!(first.await.is_none());
+        answer.send(fixed("OLD")).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let next = cache.get(WAIT, async move { Some(fixed("NEW")) }).await;
+        assert_eq!(key(next).as_deref(), Some("NEW"));
+
+        let ended = cache.get(WAIT, async { Some(expiring("ENDED", 0)) }).await;
+        assert_eq!(key(ended), None);
     }
 
     /// One hung lookup must not add up across requests, nor start once per request.
