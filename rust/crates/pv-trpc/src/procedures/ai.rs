@@ -48,10 +48,11 @@ use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::ai_call::{
     AiCall, CallCost, provider_call_failed, provider_failed, require_budget, require_configured,
 };
+use crate::procedures::ai_pdf::assert_single_page_pdf;
 use crate::procedures::ai_providers::{
     AI_CALL_DEADLINE_SECS, CopilotStepMessage, FileAttachment, InvoiceOcrDto, ProviderCallError,
-    TextractPriceConfig, ToolResultMessage, assert_single_page_pdf, call_copilot_step,
-    call_embeddings_batch, call_openai_transcription, call_structured_json, call_text_completion,
+    TextractPriceConfig, ToolResultMessage, call_copilot_step, call_embeddings_batch,
+    call_openai_transcription, call_structured_json, call_text_completion,
     call_textract_analyze_expense, clear_ollama_tags_cache, is_provider_configured,
     require_textract_credentials, resolve_textract_price_config,
 };

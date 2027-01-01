@@ -1265,9 +1265,8 @@ async fn invoice_ocr_textract_sigv4_extract_and_confirm_idempotency() {
     assert_eq!(st, StatusCode::CONFLICT);
 
     // 2-page PDF rejected by preflight with AI_VISION_PDF_PAGE_LIMIT
-    let two_page_pdf = base64::engine::general_purpose::STANDARD.encode(
-        b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 2 >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj << /Type /Page >> endobj\n%%EOF",
-    );
+    let two_page_pdf = base64::engine::general_purpose::STANDARD
+        .encode(include_bytes!("fixtures/pdf/objstm-two-pages.pdf"));
     let (st, up2) = mutate(
         &app,
         &mgr,

@@ -2,6 +2,7 @@
 
 pub mod ai;
 mod ai_call;
+mod ai_pdf;
 pub mod ai_providers;
 pub mod audit_logs;
 pub mod auth;

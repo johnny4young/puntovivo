@@ -34,6 +34,8 @@ http-body-util = "0.1"
 icu_properties = "2"
 jsonwebtoken = "9"
 keyring = { version = "3.6", default-features = false }
+md-5 = "0.10"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 pbkdf2 = "0.12"
 percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false }

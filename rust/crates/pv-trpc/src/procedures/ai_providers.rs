@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use pv_db::ai::{
@@ -1731,206 +1730,8 @@ pub async fn call_openai_transcription(
 }
 
 // ============================================================================
-// 6. PDF Single-Page Preflight & AWS Textract (Native AWS SigV4)
+// 6. AWS Textract (Native AWS SigV4)
 // ============================================================================
-
-/// Validates a PDF payload before paid Textract extraction:
-/// - rejects non-PDF or structurally invalid payloads (`AI_VISION_PDF_INVALID`)
-/// - rejects PDFs whose page count is not exactly 1 (`AI_VISION_PDF_PAGE_LIMIT`)
-pub fn assert_single_page_pdf(document_base64: &str) -> Result<(), TrpcError> {
-    let invalid = || {
-        TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invoice PDF could not be validated before extraction",
-        )
-        .with_error_code("AI_VISION_PDF_INVALID")
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(document_base64.trim())
-        .map_err(|_| invalid())?;
-    if bytes.len() < 8 || !bytes.starts_with(b"%PDF-") {
-        return Err(invalid());
-    }
-    if !bytes.windows(5).any(|w| w == b"%%EOF") {
-        return Err(invalid());
-    }
-
-    // Parse indirect objects (`N G obj ... endobj`) and deduplicate by `(N, G)`
-    // so incremental updates (e.g. digitally signed 1-page LATAM invoices) overwrite
-    // earlier revisions instead of double-counting `/Type /Page` entries.
-    let objects = parse_pdf_indirect_objects(&bytes);
-    if objects.is_empty() {
-        return Err(invalid());
-    }
-
-    let mut page_obj_count = 0usize;
-    let mut pages_tree_max_count: Option<usize> = None;
-    for body in objects.values() {
-        let stripped = strip_pdf_stream_body(body);
-        if has_pdf_type_token(stripped, b"/Page") {
-            page_obj_count += 1;
-        }
-        if has_pdf_type_token(stripped, b"/Pages")
-            && let Some(count) = extract_pdf_count_in_dict(stripped)
-        {
-            pages_tree_max_count = Some(pages_tree_max_count.map_or(count, |prev| prev.max(count)));
-        }
-    }
-
-    let page_count = match (page_obj_count, pages_tree_max_count) {
-        (0, None) => return Err(invalid()),
-        (0, Some(tree_count)) => tree_count,
-        (objs, None) => objs,
-        (objs, Some(tree_count)) => {
-            if objs != 1 || tree_count != 1 {
-                objs.max(tree_count)
-            } else {
-                1
-            }
-        }
-    };
-
-    if page_count != 1 {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Synchronous invoice extraction accepts exactly one PDF page",
-        )
-        .with_error_code("AI_VISION_PDF_PAGE_LIMIT"));
-    }
-    Ok(())
-}
-
-fn is_pdf_delimiter(b: u8) -> bool {
-    b.is_ascii_whitespace()
-        || matches!(
-            b,
-            b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
-        )
-}
-
-fn parse_pdf_indirect_objects(bytes: &[u8]) -> HashMap<(u32, u32), &[u8]> {
-    let mut map = HashMap::new();
-    let mut i = 0usize;
-    let len = bytes.len();
-    while i < len {
-        if bytes[i] == b'%' {
-            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i].is_ascii_digit() && (i == 0 || is_pdf_delimiter(bytes[i - 1])) {
-            let num_start = i;
-            while i < len && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            let num_end = i;
-            if i < len && bytes[i].is_ascii_whitespace() {
-                while i < len && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                let gen_start = i;
-                while i < len && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let gen_end = i;
-                if gen_end > gen_start && i < len && bytes[i].is_ascii_whitespace() {
-                    while i < len && bytes[i].is_ascii_whitespace() {
-                        i += 1;
-                    }
-                    if bytes[i..].starts_with(b"obj")
-                        && bytes.get(i + 3).is_none_or(|&b| is_pdf_delimiter(b))
-                    {
-                        let body_start = i + 3;
-                        // With no `endobj` left, later headers would only rescan the same tail.
-                        let Some(rel_end) =
-                            bytes[body_start..].windows(6).position(|w| w == b"endobj")
-                        else {
-                            return map;
-                        };
-                        let body_end = body_start + rel_end;
-                        if let (Ok(num), Ok(gen_num)) = (
-                            std::str::from_utf8(&bytes[num_start..num_end])
-                                .unwrap_or("")
-                                .parse::<u32>(),
-                            std::str::from_utf8(&bytes[gen_start..gen_end])
-                                .unwrap_or("")
-                                .parse::<u32>(),
-                        ) {
-                            map.insert((num, gen_num), &bytes[body_start..body_end]);
-                        }
-                        i = body_end + 6;
-                        continue;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    map
-}
-
-fn strip_pdf_stream_body(body: &[u8]) -> &[u8] {
-    if let Some(pos) = body.windows(6).position(|w| w == b"stream") {
-        &body[..pos]
-    } else {
-        body
-    }
-}
-
-fn has_pdf_type_token(dict_bytes: &[u8], expected_type: &[u8]) -> bool {
-    let mut i = 0usize;
-    while i + 5 <= dict_bytes.len() {
-        if dict_bytes[i..].starts_with(b"/Type")
-            && dict_bytes.get(i + 5).is_none_or(|&b| is_pdf_delimiter(b))
-        {
-            let mut j = i + 5;
-            while j < dict_bytes.len() && dict_bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if dict_bytes[j..].starts_with(expected_type)
-                && dict_bytes
-                    .get(j + expected_type.len())
-                    .is_none_or(|&b| is_pdf_delimiter(b))
-            {
-                return true;
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    false
-}
-
-fn extract_pdf_count_in_dict(dict_bytes: &[u8]) -> Option<usize> {
-    let mut i = 0usize;
-    while i + 6 <= dict_bytes.len() {
-        if dict_bytes[i..].starts_with(b"/Count")
-            && dict_bytes.get(i + 6).is_none_or(|&b| is_pdf_delimiter(b))
-        {
-            let mut j = i + 6;
-            while j < dict_bytes.len() && dict_bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            let d_start = j;
-            while j < dict_bytes.len() && dict_bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j > d_start
-                && let Ok(n) = std::str::from_utf8(&dict_bytes[d_start..j])
-                    .unwrap_or("")
-                    .parse::<usize>()
-            {
-                return Some(n);
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
 
 pub struct TextractPriceConfig {
     pub region: String,
@@ -2452,28 +2253,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pdf_preflight_deduplicates_incremental_updates_and_rejects_fakes() {
-        // Fake payload with no indirect objects must be rejected as invalid.
-        let fake =
-            base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\n/Type /Page\n%%EOF");
-        let err = assert_single_page_pdf(&fake).unwrap_err();
-        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_INVALID"));
-
-        // Digitally signed 1-page invoice with incremental update revising obj 2 0.
-        let signed_one_page = base64::engine::general_purpose::STANDARD.encode(
-            b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF\n2 0 obj << /Type /Page /Annots [3 0 R] >> endobj\n%%EOF",
-        );
-        assert!(assert_single_page_pdf(&signed_one_page).is_ok());
-
-        // 2-page PDF with an earlier `/Outlines << /Count 1 >>` must still fail page limit.
-        let outlines_plus_two_pages = base64::engine::general_purpose::STANDARD.encode(
-            b"%PDF-1.4\n1 0 obj << /Type /Outlines /Count 1 >> endobj\n2 0 obj << /Type /Pages /Count 2 >> endobj\n%%EOF",
-        );
-        let err = assert_single_page_pdf(&outlines_plus_two_pages).unwrap_err();
-        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_PAGE_LIMIT"));
-    }
-
-    #[test]
     fn sigv4_signs_prefixed_uri_and_rejects_invalid_header_chars_without_panicking() {
         let headers = sign_aws_sigv4_headers(
             "proxy.lan",
@@ -2578,18 +2357,6 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn unclosed_pdf_objects_are_scanned_once() {
-        let mut pdf = b"%PDF-1.4\n".to_vec();
-        pdf.extend(b"1 0 obj\n".repeat(40_000));
-        pdf.extend(b"%%EOF");
-        let encoded = base64::engine::general_purpose::STANDARD.encode(pdf);
-        let started = std::time::Instant::now();
-        let err = assert_single_page_pdf(&encoded).unwrap_err();
-        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_INVALID"));
-        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]
