@@ -1039,6 +1039,133 @@ async fn anomalies_list_detects_outlier_and_snooze_silences_it() {
     assert_eq!(body["result"]["data"]["totalCount"], 0);
 }
 
+/// `both` behaves normally at site `s` and trips every detector at site `b`.
+fn cashier_at_two_sites_sql() -> String {
+    let at = |minutes: i64| {
+        (chrono::Utc::now() - chrono::Duration::days(5) + chrono::Duration::minutes(minutes))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let mut sql =
+        "INSERT INTO sites (id, tenant_id, company_id, name) VALUES ('b', 't', 'co', 'B');"
+            .to_string();
+    let mut next = 0;
+    let mut session = |sql: &mut String, site: &str, cashier: &str| {
+        next += 1;
+        *sql += &format!(
+            "INSERT INTO cash_sessions (id, tenant_id, site_id, cashier_id, register_name, status,
+                opening_float, expected_balance, opening_count_denominations, opened_at, closed_at)
+             VALUES ('cs{next}', 't', '{site}', '{cashier}', 'R{next}', 'closed', 0, 0, '[]', '{}', '{}');",
+            at(0), at(60),
+        );
+        format!("cs{next}")
+    };
+    let mut next = 0;
+    let mut sale = |sql: &mut String, session: &str, cashier: &str, status: &str, minutes: i64| {
+        next += 1;
+        *sql += &format!(
+            "INSERT INTO sales (id, tenant_id, sale_number, subtotal, total, payment_method,
+                payment_status, status, cash_session_id, created_by, created_at)
+             VALUES ('x{next}', 't', 'X-{next}', 50, 50, 'cash', 'paid', '{status}', '{session}',
+                '{cashier}', '{}');",
+            at(minutes),
+        );
+        format!("x{next}")
+    };
+    let mut next = 0;
+    let mut refund = |sql: &mut String, sale: &str, amount: i64| {
+        next += 1;
+        *sql += &format!(
+            "INSERT INTO sale_returns (id, tenant_id, sale_id, refund_amount, created_by, created_at)
+             VALUES ('r{next}', 't', '{sale}', {amount}, 'both', '{}');",
+            at(0),
+        );
+    };
+    for cashier in ["both", "c1", "c2", "c3", "c4", "c5"] {
+        sql += &format!(
+            "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+             VALUES ('{cashier}', 't', '{cashier}@t.co', '{cashier}', 'x', 'cashier');"
+        );
+        for site in ["s", "b"] {
+            let open = session(&mut sql, site, cashier);
+            let sold = sale(&mut sql, &open, cashier, "completed", 0);
+            refund(&mut sql, &sold, 50);
+            refund(&mut sql, &sold, 51);
+        }
+    }
+    let calm = session(&mut sql, "s", "both");
+    for hour in 1..8 {
+        for _ in 0..(1 + hour % 2) {
+            sale(&mut sql, &calm, "both", "completed", hour * 60);
+        }
+    }
+    let busy = session(&mut sql, "b", "both");
+    for hour in 20..40 {
+        for _ in 0..(if hour == 30 { 30 } else { 1 }) {
+            sale(&mut sql, &busy, "both", "completed", hour * 60);
+        }
+    }
+    for void in 0..25 {
+        let voided = sale(&mut sql, &busy, "both", "voided", 0);
+        sql += &format!(
+            "INSERT INTO audit_logs (id, tenant_id, actor_id, action, resource_type, resource_id, created_at)
+             VALUES ('v{void}', 't', 'both', 'sale.void', 'sale', '{voided}', '{}');",
+            at(0),
+        );
+    }
+    let sold = sale(&mut sql, &busy, "both", "completed", 0);
+    refund(&mut sql, &sold, 90_000);
+    for _ in 0..4 {
+        session(&mut sql, "b", "both");
+    }
+    sql
+}
+
+#[tokio::test]
+async fn anomalies_of_a_paired_site_come_only_from_its_own_transactions() {
+    let shop = Shop::new(&cashier_at_two_sites_sql());
+    let state = AppState::open(shop.config.clone()).unwrap();
+    let now = chrono::Utc::now();
+    let detect = |site: Option<&str>| {
+        let from = now - chrono::Duration::days(30);
+        let found =
+            pv_db::ai_anomalies::detect_anomalies(&state.db, None, "t", from, now, site, now)
+                .unwrap();
+        let mut alerts: Vec<(&str, f64)> = found
+            .alerts
+            .iter()
+            .inspect(|alert| assert_eq!(alert.cashier_id.as_deref(), Some("both")))
+            .map(|alert| (alert.kind.as_str(), alert.observed))
+            .collect();
+        alerts.sort_by(|a, b| a.0.cmp(b.0));
+        alerts
+    };
+    assert_eq!(detect(Some("s")), []);
+    // 25 voids against the 51 sales completed at this site, not the 63 of both.
+    let at_b = [
+        ("noSaleSessions", 4.0),
+        ("refundAmount", 90_000.0),
+        ("ticketsPerHourSpike", 30.0),
+        ("voidRate", 25.0 / 51.0),
+    ];
+    assert_eq!(detect(Some("b")), at_b);
+    let everywhere = detect(None);
+    assert_eq!(everywhere.len(), 4);
+    assert_eq!(everywhere[..3], at_b[..3]);
+
+    // Each scope keeps its own history, because the same day gives different numbers.
+    let audited = |site: &str| -> i64 {
+        shop.open_db()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_logs WHERE action = 'ai.anomaly.detected'
+                   AND COALESCE(json_extract(metadata, '$.siteId'), '') = ?1",
+                [site],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!([audited("s"), audited("b"), audited("")], [0, 4, 4]);
+}
+
 // ============================================================================
 // 5. Invoice OCR (`ai.invoiceOcr.extract`, `ai.invoiceOcr.confirm`) + SigV4
 // ============================================================================
