@@ -1221,6 +1221,62 @@ async fn a_snooze_silences_only_the_site_where_it_was_made() {
     assert_eq!([detected(Some("b")), detected(None)], [1, 3]);
 }
 
+/// The day close adds up every site, so it must still honor what one of them silenced.
+#[tokio::test]
+async fn the_day_close_honors_the_snoozes_of_a_site() {
+    use pv_db::ai_anomalies::AnomalyKind::{self, RefundAmount, VoidRate};
+    let shop = Shop::new(&cashier_at_two_sites_sql());
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let state = AppState::open(shop.config.clone()).unwrap();
+    let now = chrono::Utc::now();
+    let count = async |kind: &str, days_ago: i64| {
+        let bogota = now - chrono::Duration::days(days_ago) - chrono::Duration::hours(5);
+        let input = json!({ "date": bogota.format("%Y-%m-%d").to_string() });
+        let path = "reports.dayClose.preview";
+        let (st, body) = query(&app, &admin, path, Some(input), None).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        body["result"]["data"]["anomalies"]["byKind"][kind].clone()
+    };
+    let snooze = |site: &str, kind: AnomalyKind| {
+        state
+            .db
+            .with_immediate_tx(|tx| {
+                pv_db::ai_anomalies::snooze_anomaly_tx(
+                    tx,
+                    None,
+                    "t",
+                    "admin",
+                    Some(site),
+                    kind,
+                    Some("both"),
+                    None,
+                    7,
+                    None,
+                    now,
+                )
+            })
+            .unwrap();
+    };
+
+    assert_eq!(count("refundAmount", 5).await, 1);
+    snooze("s", RefundAmount);
+    assert_eq!(
+        count("refundAmount", 5).await,
+        1,
+        "the sale is from another site"
+    );
+    snooze("b", RefundAmount);
+    assert_eq!(count("refundAmount", 5).await, 0);
+
+    snooze("b", VoidRate);
+    assert_eq!(count("voidRate", 0).await, 1, "it adds up two sites");
+    shop.open_db()
+        .execute("UPDATE sites SET is_active = 0 WHERE id = 's'", [])
+        .unwrap();
+    assert_eq!(count("voidRate", 0).await, 0, "the only site silenced it");
+}
+
 // ============================================================================
 // 5. Invoice OCR (`ai.invoiceOcr.extract`, `ai.invoiceOcr.confirm`) + SigV4
 // ============================================================================

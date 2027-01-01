@@ -182,7 +182,7 @@ fn snoozed_evidence(site_id: Option<&str>, evidence_ref: Option<&str>) -> Option
     }
 }
 
-pub fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&str>) -> String {
+fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&str>) -> String {
     format!(
         "{kind}|{}|{}",
         cashier_id.unwrap_or(""),
@@ -190,30 +190,53 @@ pub fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&st
     )
 }
 
-fn load_active_snooze_keys(
-    conn: &Connection,
-    tenant_id: &str,
-    now_iso: &str,
-) -> Result<HashSet<String>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT kind, cashier_id, evidence_ref
-         FROM ai_anomaly_snoozes
-         WHERE tenant_id = ?1 AND snoozed_until > ?2",
-    )?;
-    let rows = stmt
-        .query_map(params![tenant_id, now_iso], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut keys = HashSet::with_capacity(rows.len());
-    for (kind, cid, ev) in rows {
-        keys.insert(snooze_key(&kind, cid.as_deref(), ev.as_deref()));
+/// The tenant's snoozes in force, matched the same way by the alert list and the day close.
+pub(crate) struct ActiveSnoozes {
+    keys: HashSet<String>,
+    /// The only active site: what was silenced there is silenced for the whole business.
+    only_site: Option<String>,
+}
+
+impl ActiveSnoozes {
+    pub(crate) fn load(conn: &Connection, tenant_id: &str, now_iso: &str) -> Result<Self, DbError> {
+        let keys = conn
+            .prepare(
+                "SELECT kind, cashier_id, evidence_ref
+                 FROM ai_anomaly_snoozes
+                 WHERE tenant_id = ?1 AND snoozed_until > ?2",
+            )?
+            .query_map(params![tenant_id, now_iso], |r| {
+                let (cashier, evidence): (Option<String>, Option<String>) = (r.get(1)?, r.get(2)?);
+                let kind: String = r.get(0)?;
+                Ok(snooze_key(&kind, cashier.as_deref(), evidence.as_deref()))
+            })?
+            .collect::<Result<_, _>>()?;
+        let only_site = conn.query_row(
+            "SELECT CASE WHEN COUNT(*) = 1 THEN MIN(id) END
+             FROM sites WHERE tenant_id = ?1 AND is_active = 1",
+            [tenant_id],
+            |r| r.get(0),
+        )?;
+        Ok(Self { keys, only_site })
     }
-    Ok(keys)
+
+    /// A snooze without a site covers every site; one made at a site covers that site only.
+    pub(crate) fn cover(
+        &self,
+        kind: &str,
+        cashier_id: Option<&str>,
+        evidence_ref: Option<&str>,
+        site_id: Option<&str>,
+    ) -> bool {
+        let site_id = site_id.or(self.only_site.as_deref());
+        [None, site_id].into_iter().any(|site| {
+            [evidence_ref, None].into_iter().any(|evidence| {
+                let evidence = snoozed_evidence(site, evidence);
+                self.keys
+                    .contains(&snooze_key(kind, cashier_id, evidence.as_deref()))
+            })
+        })
+    }
 }
 
 /// Keeps a sale `s` only when its cash session belongs to site `?4`, if there is one.
@@ -641,7 +664,7 @@ pub fn detect_anomalies(
     let to_iso = to.to_rfc3339_opts(SecondsFormat::Millis, true);
     let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 
-    let (mut all_alerts, snooze_keys) = pool.with_conn(|conn| {
+    let (mut all_alerts, snoozes) = pool.with_conn(|conn| {
         let mut alerts = Vec::new();
         alerts.extend(detect_tickets_per_hour_spikes(
             conn, tenant_id, &from_iso, &to_iso, site_id,
@@ -655,23 +678,17 @@ pub fn detect_anomalies(
         alerts.extend(detect_no_sale_sessions_outliers(
             conn, tenant_id, &from_iso, &to_iso, site_id,
         )?);
-        let snoozes = load_active_snooze_keys(conn, tenant_id, &now_iso)?;
+        let snoozes = ActiveSnoozes::load(conn, tenant_id, &now_iso)?;
         Ok::<_, DbError>((alerts, snoozes))
     })?;
 
-    // A snooze without a site covers every site; one made at a site covers that site only.
     all_alerts.retain(|alert| {
-        ![None, site_id].into_iter().any(|site| {
-            [alert.evidence_ref.as_deref(), None]
-                .into_iter()
-                .any(|evidence| {
-                    snooze_keys.contains(&snooze_key(
-                        alert.kind.as_str(),
-                        alert.cashier_id.as_deref(),
-                        snoozed_evidence(site, evidence).as_deref(),
-                    ))
-                })
-        })
+        !snoozes.cover(
+            alert.kind.as_str(),
+            alert.cashier_id.as_deref(),
+            alert.evidence_ref.as_deref(),
+            site_id,
+        )
     });
 
     all_alerts.sort_by(|a, b| {

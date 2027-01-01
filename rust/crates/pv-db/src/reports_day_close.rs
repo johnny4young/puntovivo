@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::ai_anomalies::ActiveSnoozes;
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::currency_format::{CurrencyStyle, currency_style};
 use crate::dashboard::{parse_supported_timezone, resolve_utc_day_window};
@@ -507,6 +508,8 @@ struct AnomalyAlert {
     distance: f64,
     occurred_at: String,
     evidence_ref: Option<String>,
+    /// Known for a refund only; the other kinds add up every site.
+    site_id: Option<String>,
 }
 
 fn mean(xs: &[f64]) -> f64 {
@@ -562,14 +565,6 @@ fn severity_from_distance(distance: f64) -> Option<&'static str> {
     } else {
         Some("medium")
     }
-}
-
-fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&str>) -> String {
-    format!(
-        "{kind}|{}|{}",
-        cashier_id.unwrap_or(""),
-        evidence_ref.unwrap_or("")
-    )
 }
 
 fn detect_anomalies_for_window(
@@ -634,6 +629,7 @@ fn detect_anomalies_for_window(
                         distance: z,
                         occurred_at: format!("{hour_bucket}:00:00.000Z"),
                         evidence_ref: None,
+                        site_id: None,
                     });
                 }
             }
@@ -710,6 +706,7 @@ fn detect_anomalies_for_window(
                         distance: z,
                         occurred_at: to_iso.to_string(),
                         evidence_ref: None,
+                        site_id: None,
                     });
                 }
             }
@@ -719,21 +716,25 @@ fn detect_anomalies_for_window(
     // 3. Refund amount outliers
     {
         let mut r_stmt = conn.prepare(
-            "SELECT sale_id, created_by, refund_amount, created_at
-             FROM sale_returns
-             WHERE tenant_id = ?1 AND created_at >= ?2 AND created_at <= ?3",
+            "SELECT sr.sale_id, sr.created_by, sr.refund_amount, sr.created_at,
+                    (SELECT cs.site_id FROM sales s
+                     JOIN cash_sessions cs ON cs.id = s.cash_session_id AND cs.tenant_id = ?1
+                     WHERE s.id = sr.sale_id AND s.tenant_id = ?1)
+             FROM sale_returns sr
+             WHERE sr.tenant_id = ?1 AND sr.created_at >= ?2 AND sr.created_at <= ?3",
         )?;
-        let rows: Vec<(String, Option<String>, f64, String)> = r_stmt
+        type RefundRow = (String, Option<String>, f64, String, Option<String>);
+        let rows: Vec<RefundRow> = r_stmt
             .query_map(params![tenant_id, from_iso, to_iso], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         if rows.len() >= MIN_SAMPLE_SIZE {
-            let amounts: Vec<f64> = rows.iter().map(|(_, _, a, _)| *a).collect();
+            let amounts: Vec<f64> = rows.iter().map(|(_, _, a, ..)| *a).collect();
             let am = mean(&amounts);
             let asd = std_dev(&amounts, am);
             let mut refund_alerts = Vec::new();
-            for (sale_id, cid, amt, created_at) in rows {
+            for (sale_id, cid, amt, created_at, site_id) in rows {
                 let z = z_score(amt, am, asd);
                 if z < 0.0 {
                     continue;
@@ -749,6 +750,7 @@ fn detect_anomalies_for_window(
                         distance: z,
                         occurred_at: created_at,
                         evidence_ref: Some(sale_id),
+                        site_id,
                     });
                 }
             }
@@ -808,40 +810,23 @@ fn detect_anomalies_for_window(
                         distance: z,
                         occurred_at: to_iso.to_string(),
                         evidence_ref: None,
+                        site_id: None,
                     });
                 }
             }
         }
     }
 
-    // Active snooze filter
-    let mut snooze_keys: HashSet<String> = HashSet::new();
-    let mut sn_stmt = conn.prepare(
-        "SELECT kind, cashier_id, evidence_ref
-         FROM ai_anomaly_snoozes
-         WHERE tenant_id = ?1 AND snoozed_until > ?2",
-    )?;
-    for row in sn_stmt.query_map(params![tenant_id, now_iso], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<String>>(1)?,
-            r.get::<_, Option<String>>(2)?,
-        ))
-    })? {
-        let (k, cid, ev) = row?;
-        snooze_keys.insert(snooze_key(&k, cid.as_deref(), ev.as_deref()));
-    }
-
-    let mut alerts: Vec<AnomalyAlert> = all_alerts
-        .into_iter()
-        .filter(|a| {
-            !snooze_keys.contains(&snooze_key(
-                a.kind,
-                a.cashier_id.as_deref(),
-                a.evidence_ref.as_deref(),
-            )) && !snooze_keys.contains(&snooze_key(a.kind, a.cashier_id.as_deref(), None))
-        })
-        .collect();
+    let snoozes = ActiveSnoozes::load(conn, tenant_id, now_iso)?;
+    let mut alerts = all_alerts;
+    alerts.retain(|a| {
+        !snoozes.cover(
+            a.kind,
+            a.cashier_id.as_deref(),
+            a.evidence_ref.as_deref(),
+            a.site_id.as_deref(),
+        )
+    });
     // The audit row of a kind, cashier and day keeps the first alert, so the worst goes first.
     alerts.sort_by(|a, b| {
         (b.severity == "high")
