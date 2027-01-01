@@ -2731,37 +2731,14 @@ async fn embed_texts_for_tenant(
         return None;
     }
 
-    let check_budget = || -> bool {
-        let st = Utc::now().timestamp_millis();
-        if settings.monthly_budget_usd <= 0.0 {
-            record_embed(
-                0,
-                0.0,
-                "not_incurred",
-                (Utc::now().timestamp_millis() - st).max(0),
-                Some("AI_BUDGET_EXCEEDED"),
-            );
-            return false;
-        }
-        let spent = state
-            .db
-            .with_conn(|conn| read_month_cost_summary(conn, tenant_id, Utc::now()))
-            .map(|s| s.known_spend_usd)
-            .unwrap_or(f64::INFINITY);
-        if spent >= settings.monthly_budget_usd {
-            record_embed(
-                0,
-                0.0,
-                "not_incurred",
-                (Utc::now().timestamp_millis() - st).max(0),
-                Some("AI_BUDGET_EXCEEDED"),
-            );
-            return false;
-        }
-        true
-    };
-
-    if !check_budget() {
+    if settings.monthly_budget_usd <= 0.0 {
+        record_embed(
+            0,
+            0.0,
+            "not_incurred",
+            (Utc::now().timestamp_millis() - started_resolve).max(0),
+            Some("AI_BUDGET_EXCEEDED"),
+        );
         return None;
     }
 
@@ -2776,65 +2753,190 @@ async fn embed_texts_for_tenant(
         return None;
     }
 
+    let remote_cost = provider != AiProviderId::Ollama;
     let mut all_embeddings = Vec::with_capacity(values.len());
-    for (chunk_idx, chunk) in values.chunks(256).enumerate() {
-        if chunk_idx > 0 && !check_budget() {
-            return None;
-        }
+    for chunk in values.chunks(256) {
         let st = Utc::now().timestamp_millis();
-        match call_embeddings_batch(provider, model_id, chunk).await {
-            Ok(out) => {
-                let dur = (Utc::now().timestamp_millis() - st).max(0);
-                let expected_dims = out.embeddings.first().map(Vec::len).unwrap_or(0);
-                let valid = out.embeddings.len() == chunk.len()
-                    && expected_dims > 0
-                    && out
-                        .embeddings
-                        .iter()
-                        .all(|v| v.len() == expected_dims && v.iter().all(|x| x.is_finite()));
-                if !valid {
-                    let cs = if provider == AiProviderId::Ollama {
+        let reservation = match reserve_ai_budget(
+            &state.db,
+            tenant_id,
+            Utc::now(),
+            &AiBudgetAdmissionOptions::default(),
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                let err_code = match &err {
+                    AiDbError::BadRequest {
+                        error_code: Some(code),
+                        ..
+                    }
+                    | AiDbError::Conflict {
+                        error_code: Some(code),
+                        ..
+                    } => *code,
+                    _ => "AI_BUDGET_EXCEEDED",
+                };
+                record_embed(
+                    0,
+                    0.0,
+                    "not_incurred",
+                    (Utc::now().timestamp_millis() - st).max(0),
+                    Some(err_code),
+                );
+                return None;
+            }
+        };
+
+        let db = state.db.clone();
+        let tenant_id_owned = tenant_id.to_string();
+        let site_id_owned = site_id.map(ToString::to_string);
+        let user_id_owned = user_id.map(ToString::to_string);
+        let capability_owned = capability.to_string();
+        let chunk_owned = chunk.to_vec();
+
+        let chunk_res = run_detached_reserved(async move {
+            match call_embeddings_batch(provider, model_id, &chunk_owned).await {
+                Ok(out) => {
+                    let dur = (Utc::now().timestamp_millis() - st).max(0);
+                    let expected_dims = out.embeddings.first().map(Vec::len).unwrap_or(0);
+                    let valid = out.embeddings.len() == chunk_owned.len()
+                        && expected_dims > 0
+                        && out
+                            .embeddings
+                            .iter()
+                            .all(|v| v.len() == expected_dims && v.iter().all(|x| x.is_finite()));
+                    if !valid {
+                        let (cs, uncertain) = if remote_cost {
+                            ("unknown", true)
+                        } else {
+                            ("local_zero", false)
+                        };
+                        let _ = settle_completion(
+                            &db,
+                            &reservation,
+                            &RecordAiCallArgs {
+                                id: None,
+                                tenant_id: &tenant_id_owned,
+                                site_id: site_id_owned.as_deref(),
+                                scope_site_ids: None,
+                                user_id: user_id_owned.as_deref(),
+                                feature: &capability_owned,
+                                response_mode: None,
+                                provider_id: provider.as_str(),
+                                model_id,
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                cache_read_tokens: 0,
+                                cache_write_tokens: 0,
+                                cost_usd: 0.0,
+                                cost_state: cs,
+                                duration_ms: dur,
+                                error_code: Some("AI_PROVIDER_ERROR"),
+                                created_at: None,
+                            },
+                            uncertain,
+                        );
+                        return Ok(None);
+                    }
+
+                    let (tokens, cost_usd, cost_state, uncertain, err_code) = if !remote_cost {
+                        (out.tokens.unwrap_or(0), 0.0, "local_zero", false, None)
+                    } else if let Some(toks) = out.tokens
+                        && toks > 0
+                        && has_explicit_model_pricing(provider, model_id)
+                    {
+                        let c = calculate_cost_usd(
+                            provider,
+                            model_id,
+                            TokenUsage {
+                                input_tokens: toks,
+                                ..Default::default()
+                            },
+                        );
+                        if c.is_finite() && c >= 0.0 {
+                            (toks, c, "estimated", false, None)
+                        } else {
+                            (toks, 0.0, "unknown", true, Some("AI_PROVIDER_ERROR"))
+                        }
+                    } else {
+                        (0, 0.0, "unknown", true, Some("AI_PROVIDER_ERROR"))
+                    };
+
+                    let settled = settle_completion(
+                        &db,
+                        &reservation,
+                        &RecordAiCallArgs {
+                            id: None,
+                            tenant_id: &tenant_id_owned,
+                            site_id: site_id_owned.as_deref(),
+                            scope_site_ids: None,
+                            user_id: user_id_owned.as_deref(),
+                            feature: &capability_owned,
+                            response_mode: None,
+                            provider_id: provider.as_str(),
+                            model_id,
+                            input_tokens: tokens,
+                            output_tokens: 0,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            cost_usd,
+                            cost_state,
+                            duration_ms: dur,
+                            error_code: err_code,
+                            created_at: None,
+                        },
+                        uncertain,
+                    );
+                    if settled.is_err() || err_code.is_some() {
+                        return Ok(None);
+                    }
+                    Ok(Some(out.embeddings))
+                }
+                Err(err) => {
+                    let dur = (Utc::now().timestamp_millis() - st).max(0);
+                    let not_incurred = err.is_definitive_rejection();
+                    let uncertain = remote_cost && !not_incurred;
+                    let cs = if err.is_ollama_cloud_refusal() || (remote_cost && not_incurred) {
+                        "not_incurred"
+                    } else if !remote_cost {
                         "local_zero"
                     } else {
                         "unknown"
                     };
-                    record_embed(0, 0.0, cs, dur, Some("AI_PROVIDER_ERROR"));
-                    return None;
-                }
-                let (cost_usd, cost_state) = if provider == AiProviderId::Ollama {
-                    (0.0, "local_zero")
-                } else if has_explicit_model_pricing(provider, model_id) {
-                    let c = calculate_cost_usd(
-                        provider,
-                        model_id,
-                        TokenUsage {
-                            input_tokens: out.tokens,
-                            ..Default::default()
+                    let _ = settle_completion(
+                        &db,
+                        &reservation,
+                        &RecordAiCallArgs {
+                            id: None,
+                            tenant_id: &tenant_id_owned,
+                            site_id: site_id_owned.as_deref(),
+                            scope_site_ids: None,
+                            user_id: user_id_owned.as_deref(),
+                            feature: &capability_owned,
+                            response_mode: None,
+                            provider_id: provider.as_str(),
+                            model_id,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            cost_usd: 0.0,
+                            cost_state: cs,
+                            duration_ms: dur,
+                            error_code: Some(err.error_code("AI_PROVIDER_ERROR")),
+                            created_at: None,
                         },
+                        uncertain,
                     );
-                    if c.is_finite() && c >= 0.0 {
-                        (c, "estimated")
-                    } else {
-                        (0.0, "unknown")
-                    }
-                } else {
-                    (0.0, "unknown")
-                };
-                record_embed(out.tokens, cost_usd, cost_state, dur, None);
-                all_embeddings.extend(out.embeddings);
+                    Ok(None)
+                }
             }
-            Err(err) => {
-                let dur = (Utc::now().timestamp_millis() - st).max(0);
-                let cs = if err.is_ollama_cloud_refusal() {
-                    "not_incurred"
-                } else if provider == AiProviderId::Ollama {
-                    "local_zero"
-                } else {
-                    "unknown"
-                };
-                record_embed(0, 0.0, cs, dur, Some(err.error_code("AI_PROVIDER_ERROR")));
-                return None;
-            }
+        })
+        .await;
+
+        match chunk_res {
+            Ok(Some(vecs)) => all_embeddings.extend(vecs),
+            _ => return None,
         }
     }
 
@@ -3496,23 +3598,6 @@ pub async fn parse_cart_command(
         )
         .with_error_code("AI_BUDGET_EXCEEDED")));
     }
-    let spent = match state
-        .db
-        .with_conn(|conn| read_month_cost_summary(conn, &tenant_id, now))
-    {
-        Ok(s) => s.known_spend_usd,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-    };
-    if spent >= settings.monthly_budget_usd {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            format!(
-                "AI monthly budget exhausted (${spent:.4} of ${:.2})",
-                settings.monthly_budget_usd
-            ),
-        )
-        .with_error_code("AI_BUDGET_EXCEEDED")));
-    }
 
     let model_id = settings.effective_model_id();
     let started_at = Utc::now().timestamp_millis();
@@ -3550,159 +3635,236 @@ pub async fn parse_cart_command(
         })));
     }
 
+    let reservation = match reserve_ai_budget(
+        &state.db,
+        &tenant_id,
+        now,
+        &AiBudgetAdmissionOptions::default(),
+    ) {
+        Ok(r) => r,
+        Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
+    };
+
     let user_prompt = format!(
         "{VOICE_CART_USER_PROMPT_PREFIX}{}",
         serde_json::to_string(transcript).unwrap_or_else(|_| "\"\"".to_string())
     );
-    let structured = match call_structured_json(
-        provider,
-        &model_id,
-        VOICE_CART_SYSTEM_PROMPT,
-        &user_prompt,
-        None,
-        "parse_voice_cart_command",
-        voice_cart_json_schema(),
-    )
-    .await
-    {
-        Ok(s) => s,
-        Err(err) => {
-            let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-            let cost_state = if err.is_ollama_cloud_refusal() {
-                "not_incurred"
-            } else if provider == AiProviderId::Ollama {
-                "local_zero"
-            } else {
-                "estimated"
-            };
-            let _ = state.db.with_conn(|conn| {
-                record_ai_call(
-                    conn,
+    let db = state.db.clone();
+    let tenant_id_owned = tenant_id.clone();
+    let site_id_owned = ctx.site_id.clone();
+    let user_id_owned = user.id.clone();
+    let model_id_owned = model_id.clone();
+    let remote_cost = provider != AiProviderId::Ollama;
+
+    let (parsed, cost_usd, duration_ms, audit_log_id) = match run_detached_reserved(async move {
+        let structured = match call_structured_json(
+            provider,
+            &model_id_owned,
+            VOICE_CART_SYSTEM_PROMPT,
+            &user_prompt,
+            None,
+            "parse_voice_cart_command",
+            voice_cart_json_schema(),
+        )
+        .await
+        {
+            Ok(s) => s,
+            Err(err) => {
+                let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+                let usage_opt = match &err {
+                    ProviderCallError::ParseFailure { usage, .. } => *usage,
+                    _ => None,
+                };
+                let u = usage_opt.unwrap_or_default();
+                let (cost_state, cost_usd, uncertain) = if err.is_ollama_cloud_refusal() {
+                    ("not_incurred", 0.0, false)
+                } else if !remote_cost {
+                    ("local_zero", 0.0, false)
+                } else if has_usable_remote_usage(usage_opt.as_ref()) {
+                    (
+                        "estimated",
+                        calculate_cost_usd(provider, &model_id_owned, u),
+                        false,
+                    )
+                } else if err.is_definitive_rejection() {
+                    ("not_incurred", 0.0, false)
+                } else {
+                    ("unknown", 0.0, true)
+                };
+                settle_completion(
+                    &db,
+                    &reservation,
                     &RecordAiCallArgs {
                         id: None,
-                        tenant_id: &tenant_id,
-                        site_id: ctx.site_id.as_deref(),
+                        tenant_id: &tenant_id_owned,
+                        site_id: site_id_owned.as_deref(),
                         scope_site_ids: None,
-                        user_id: Some(&user.id),
+                        user_id: Some(&user_id_owned),
                         feature: "voiceCartCommand",
                         response_mode: None,
                         provider_id: provider.as_str(),
-                        model_id: &model_id,
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        cache_read_tokens: 0,
-                        cache_write_tokens: 0,
-                        cost_usd: 0.0,
+                        model_id: &model_id_owned,
+                        input_tokens: u.input_tokens,
+                        output_tokens: u.output_tokens,
+                        cache_read_tokens: u.cache_read_tokens,
+                        cache_write_tokens: u.cache_write_tokens,
+                        cost_usd,
                         cost_state,
                         duration_ms,
                         error_code: Some(err.error_code("AI_PROVIDER_ERROR")),
                         created_at: None,
                     },
-                )
-            });
-            return ProcedureOutcome::Handled(Err(err.to_domain_trpc_error().unwrap_or_else(
-                || {
+                    uncertain,
+                )?;
+                return Err(err.to_domain_trpc_error().unwrap_or_else(|| {
                     TrpcError::new(TrpcCode::BadGateway, "Voice parser call failed")
                         .with_error_code("AI_PROVIDER_ERROR")
-                },
-            )));
-        }
-    };
-
-    let parsed: ParsedVoiceCartCommand =
-        match serde_json::from_value::<ParsedVoiceCartCommand>(structured.object) {
-            Ok(p)
-                if matches!(p.confidence.as_str(), "high" | "medium" | "low")
-                    && p.items.len() <= 50
-                    && p.items.iter().all(|item| {
-                        let hint_len = item.product_hint.trim().chars().count();
-                        (1..=200).contains(&hint_len)
-                            && item.quantity.is_none_or(f64::is_finite)
-                            && item
-                                .note
-                                .as_deref()
-                                .is_none_or(|n| n.chars().count() <= 200)
-                    }) =>
-            {
-                p
+                }));
             }
-            _ => {
-                let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-                let _ = state.db.with_conn(|conn| {
-                    record_ai_call(
-                        conn,
+        };
+
+        let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+        let usage = structured.usage.unwrap_or_default();
+        let usable_remote = !remote_cost || has_usable_remote_usage(structured.usage.as_ref());
+
+        let parsed: ParsedVoiceCartCommand =
+            match serde_json::from_value::<ParsedVoiceCartCommand>(structured.object) {
+                Ok(p)
+                    if matches!(p.confidence.as_str(), "high" | "medium" | "low")
+                        && p.items.len() <= 50
+                        && p.items.iter().all(|item| {
+                            let hint_len = item.product_hint.trim().chars().count();
+                            (1..=200).contains(&hint_len)
+                                && item.quantity.is_none_or(f64::is_finite)
+                                && item
+                                    .note
+                                    .as_deref()
+                                    .is_none_or(|n| n.chars().count() <= 200)
+                        }) =>
+                {
+                    p
+                }
+                _ => {
+                    let (cost_state, cost_usd, uncertain) = if !remote_cost {
+                        ("local_zero", 0.0, false)
+                    } else if usable_remote {
+                        (
+                            "estimated",
+                            calculate_cost_usd(provider, &model_id_owned, usage),
+                            false,
+                        )
+                    } else {
+                        ("unknown", 0.0, true)
+                    };
+                    settle_completion(
+                        &db,
+                        &reservation,
                         &RecordAiCallArgs {
                             id: None,
-                            tenant_id: &tenant_id,
-                            site_id: ctx.site_id.as_deref(),
+                            tenant_id: &tenant_id_owned,
+                            site_id: site_id_owned.as_deref(),
                             scope_site_ids: None,
-                            user_id: Some(&user.id),
+                            user_id: Some(&user_id_owned),
                             feature: "voiceCartCommand",
                             response_mode: None,
                             provider_id: provider.as_str(),
-                            model_id: &model_id,
-                            input_tokens: 0,
-                            output_tokens: 0,
-                            cache_read_tokens: 0,
-                            cache_write_tokens: 0,
-                            cost_usd: 0.0,
-                            cost_state: if provider == AiProviderId::Ollama {
-                                "local_zero"
-                            } else {
-                                "estimated"
-                            },
+                            model_id: &model_id_owned,
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                            cache_read_tokens: usage.cache_read_tokens,
+                            cache_write_tokens: usage.cache_write_tokens,
+                            cost_usd,
+                            cost_state,
                             duration_ms,
                             error_code: Some("AI_PROVIDER_ERROR"),
                             created_at: None,
                         },
-                    )
-                });
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadGateway,
-                    "Voice parser call failed",
-                )
-                .with_error_code("AI_PROVIDER_ERROR")));
-            }
-        };
+                        uncertain,
+                    )?;
+                    return Err(
+                        TrpcError::new(TrpcCode::BadGateway, "Voice parser call failed")
+                            .with_error_code("AI_PROVIDER_ERROR"),
+                    );
+                }
+            };
 
-    let usage = structured.usage.unwrap_or_default();
-    let cost_usd = calculate_cost_usd(provider, &model_id, usage);
-    let cost_state = if provider == AiProviderId::Ollama {
-        "local_zero"
-    } else {
-        "estimated"
-    };
-
-    if parsed.items.is_empty() {
-        let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-        let audit_log_id = match state.db.with_conn(|conn| {
-            record_ai_call(
-                conn,
+        if !usable_remote {
+            settle_completion(
+                &db,
+                &reservation,
                 &RecordAiCallArgs {
                     id: None,
-                    tenant_id: &tenant_id,
-                    site_id: ctx.site_id.as_deref(),
+                    tenant_id: &tenant_id_owned,
+                    site_id: site_id_owned.as_deref(),
                     scope_site_ids: None,
-                    user_id: Some(&user.id),
+                    user_id: Some(&user_id_owned),
                     feature: "voiceCartCommand",
                     response_mode: None,
                     provider_id: provider.as_str(),
-                    model_id: &model_id,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_tokens: 0,
-                    cache_write_tokens: 0,
-                    cost_usd,
-                    cost_state,
+                    model_id: &model_id_owned,
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cache_read_tokens: usage.cache_read_tokens,
+                    cache_write_tokens: usage.cache_write_tokens,
+                    cost_usd: 0.0,
+                    cost_state: "unknown",
                     duration_ms,
-                    error_code: None,
+                    error_code: Some("AI_PROVIDER_ERROR"),
                     created_at: None,
                 },
+                true,
+            )?;
+            return Err(TrpcError::new(
+                TrpcCode::BadGateway,
+                "Voice parser returned missing or unpriceable token usage",
             )
-        }) {
-            Ok(id) => id,
-            Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+            .with_error_code("AI_PROVIDER_ERROR"));
+        }
+
+        let cost_usd = if remote_cost {
+            calculate_cost_usd(provider, &model_id_owned, usage)
+        } else {
+            0.0
         };
+        let cost_state = if remote_cost {
+            "estimated"
+        } else {
+            "local_zero"
+        };
+        let audit_log_id = settle_completion(
+            &db,
+            &reservation,
+            &RecordAiCallArgs {
+                id: None,
+                tenant_id: &tenant_id_owned,
+                site_id: site_id_owned.as_deref(),
+                scope_site_ids: None,
+                user_id: Some(&user_id_owned),
+                feature: "voiceCartCommand",
+                response_mode: None,
+                provider_id: provider.as_str(),
+                model_id: &model_id_owned,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_read_tokens: usage.cache_read_tokens,
+                cache_write_tokens: usage.cache_write_tokens,
+                cost_usd,
+                cost_state,
+                duration_ms,
+                error_code: None,
+                created_at: None,
+            },
+            false,
+        )?;
+        Ok((parsed, cost_usd, duration_ms, audit_log_id))
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
+    };
+
+    if parsed.items.is_empty() {
         return ok_json(json!({
             "mode": "unrecognized",
             "transcript": transcript,
@@ -3803,43 +3965,14 @@ pub async fn parse_cart_command(
         })
         .collect();
 
-    let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-    let audit_log_id = match state.db.with_conn(|conn| {
-        record_ai_call(
-            conn,
-            &RecordAiCallArgs {
-                id: None,
-                tenant_id: &tenant_id,
-                site_id: ctx.site_id.as_deref(),
-                scope_site_ids: None,
-                user_id: Some(&user.id),
-                feature: "voiceCartCommand",
-                response_mode: None,
-                provider_id: provider.as_str(),
-                model_id: &model_id,
-                input_tokens: 0,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                cost_usd,
-                cost_state,
-                duration_ms,
-                error_code: None,
-                created_at: None,
-            },
-        )
-    }) {
-        Ok(id) => id,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-    };
-
+    let total_duration_ms = (Utc::now().timestamp_millis() - started_at).max(duration_ms);
     ok_json(json!({
         "mode": "parsed",
         "transcript": transcript,
         "matches": matches,
         "confidence": parsed.confidence,
         "costUsd": cost_usd,
-        "durationMs": duration_ms,
+        "durationMs": total_duration_ms,
         "provider": provider.as_str(),
         "model": model_id,
         "auditLogId": audit_log_id,

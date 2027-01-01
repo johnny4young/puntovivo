@@ -1355,7 +1355,7 @@ pub async fn call_structured_json(
 
 pub struct EmbeddingsBatchOutput {
     pub embeddings: Vec<Vec<f64>>,
-    pub tokens: i64,
+    pub tokens: Option<i64>,
 }
 
 pub async fn call_embeddings_batch(
@@ -1421,9 +1421,8 @@ pub async fn call_embeddings_batch(
             let tokens = parsed
                 .get("usage")
                 .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("total_tokens")))
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .max(0);
+                .and_then(|v| parse_non_neg_i64(Some(v)))
+                .filter(|&t| t > 0);
             Ok(EmbeddingsBatchOutput { embeddings, tokens })
         }
         AiProviderId::Ollama => {
@@ -1476,7 +1475,10 @@ pub async fn call_embeddings_batch(
                 .and_then(Value::as_i64)
                 .unwrap_or(0)
                 .max(0);
-            Ok(EmbeddingsBatchOutput { embeddings, tokens })
+            Ok(EmbeddingsBatchOutput {
+                embeddings,
+                tokens: Some(tokens),
+            })
         }
         AiProviderId::Anthropic => Err(ProviderCallError::DefinitiveRejection {
             status: None,

@@ -1579,6 +1579,8 @@ async fn ai_review_regressions_security_durability_and_isolation() {
 
     let mode = Arc::new(AtomicUsize::new(0));
     let mode_srv = Arc::clone(&mode);
+    let openai_chat_mode = Arc::new(AtomicUsize::new(0));
+    let openai_chat_mode_srv = Arc::clone(&openai_chat_mode);
     let leak_target = format!("http://{leak_addr}/v1/messages");
     let mock_router = Router::new()
         .route(
@@ -1617,20 +1619,53 @@ async fn ai_review_regressions_security_durability_and_isolation() {
         )
         .route(
             "/v1/chat/completions",
+            post(move || {
+                let m = openai_chat_mode_srv.load(Ordering::SeqCst);
+                async move {
+                    match m {
+                        0 => (
+                            StatusCode::OK,
+                            json!({
+                                "choices": [{
+                                    "message": {
+                                        "content": json!({
+                                            "items": [{ "productHint": "   ", "quantity": 1, "note": null }],
+                                            "confidence": "high",
+                                            "reason": null
+                                        }).to_string()
+                                    }
+                                }],
+                                "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+                            })
+                            .to_string(),
+                        ),
+                        1 => (StatusCode::INTERNAL_SERVER_ERROR, "openai boom".to_string()),
+                        _ => (
+                            StatusCode::OK,
+                            json!({
+                                "choices": [{
+                                    "message": {
+                                        "content": json!({
+                                            "items": [],
+                                            "confidence": "low",
+                                            "reason": "Sin productos"
+                                        }).to_string()
+                                    }
+                                }]
+                            })
+                            .to_string(),
+                        ),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/embeddings",
             post(|| async move {
                 (
                     StatusCode::OK,
                     json!({
-                        "choices": [{
-                            "message": {
-                                "content": json!({
-                                    "items": [{ "productHint": "   ", "quantity": 1, "note": null }],
-                                    "confidence": "high",
-                                    "reason": null
-                                }).to_string()
-                            }
-                        }],
-                        "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+                        "data": [{ "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0] }]
                     })
                     .to_string(),
                 )
@@ -1799,7 +1834,11 @@ async fn ai_review_regressions_security_durability_and_isolation() {
         )
         .unwrap();
 
-    // 6. ai.parseCartCommand rejects blank productHint with 502 BAD_GATEWAY / AI_PROVIDER_ERROR.
+    // 6. ai.parseCartCommand accounting & validation:
+    // - blank productHint fails with 502 AND preserves billable token usage
+    // - remote 500 records unknown cost and locks budget hold (preventing embedding bypass)
+    // - valid response without usage fails with 502 and records unknown cost
+    // - OpenAI embeddings missing usage records unknown cost instead of $0 estimated
     let (st, _) = mutate(
         &app,
         &admin,
@@ -1809,6 +1848,7 @@ async fn ai_review_regressions_security_durability_and_isolation() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+    openai_chat_mode.store(0, Ordering::SeqCst);
     let (st, parse_err) = mutate(
         &app,
         &cashier,
@@ -1823,6 +1863,142 @@ async fn ai_review_regressions_security_durability_and_isolation() {
         "blank productHint must fail: {parse_err}"
     );
     assert_eq!(parse_err["error"]["data"]["errorCode"], "AI_PROVIDER_ERROR");
+    {
+        let db = shop.open_db();
+        let (in_toks, out_toks, state_str): (i64, i64, String) = db
+            .query_row(
+                "SELECT input_tokens, output_tokens, cost_state FROM ai_audit_log
+                 WHERE tenant_id = 't' AND feature = 'voiceCartCommand'
+                 ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (in_toks, out_toks, state_str.as_str()),
+            (20, 10, "estimated")
+        );
+    }
+
+    // Remote 500 on parseCartCommand must record `unknown` and lock budget hold.
+    openai_chat_mode.store(1, Ordering::SeqCst);
+    let (st, _) = mutate(
+        &app,
+        &cashier,
+        "ai.parseCartCommand",
+        json!({ "transcript": "dos cocas" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let (st, locked_err) = mutate(
+        &app,
+        &cashier,
+        "ai.parseCartCommand",
+        json!({ "transcript": "dos cocas" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "must lock hold: {locked_err}");
+    assert_eq!(
+        locked_err["error"]["data"]["errorCode"],
+        "AI_BUDGET_EXCEEDED"
+    );
+    {
+        let db = shop.open_db();
+        let unknown_holds: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM ai_budget_reservations WHERE tenant_id = 't' AND state = 'unknown'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unknown_holds, 1);
+    }
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.reconcileBudgetHold",
+        json!({ "costUsd": 0.0, "note": "reconcile parse 500" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Valid response without token usage must fail with 502 and record `unknown`.
+    openai_chat_mode.store(2, Ordering::SeqCst);
+    let (st, no_usage_err) = mutate(
+        &app,
+        &cashier,
+        "ai.parseCartCommand",
+        json!({ "transcript": "hola" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_GATEWAY,
+        "missing usage must fail: {no_usage_err}"
+    );
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.reconcileBudgetHold",
+        json!({ "costUsd": 0.0, "note": "reconcile missing parse usage" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Embeddings missing OpenAI usage must record `unknown` (not $0 estimated) and fall back.
+    {
+        let db = shop.open_db();
+        let vec_blob = encode_embedding_vector(&[1.0, 0.0, 0.0, 0.0]).unwrap();
+        db.execute(
+            "UPDATE products SET embedding_blob = ?1 WHERE id = 'p' AND tenant_id = 't'",
+            params![vec_blob],
+        )
+        .unwrap();
+    }
+    let (st, match_body) = mutate(
+        &app,
+        &mgr,
+        "ai.matchInvoiceLines",
+        json!({
+            "lines": [{
+                "description": "Producto sin uso",
+                "quantity": 1,
+                "unitPrice": 1000,
+                "totalLine": 1000
+            }]
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "matchInvoiceLines failed: {match_body}");
+    assert_eq!(match_body["result"]["data"]["mode"], "unavailable");
+    {
+        let db = shop.open_db();
+        let emb_state: String = db
+            .query_row(
+                "SELECT cost_state FROM ai_audit_log
+                 WHERE tenant_id = 't' AND feature = 'invoiceLineMatch'
+                 ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(emb_state, "unknown");
+    }
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.reconcileBudgetHold",
+        json!({ "costUsd": 0.0, "note": "reconcile missing embed usage" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
 
     // 7. ai.invoiceOcr.confirm rejects tracks_serials products (whole and fractional).
     let (st, _) = mutate(
