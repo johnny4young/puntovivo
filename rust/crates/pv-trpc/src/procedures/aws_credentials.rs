@@ -3,6 +3,7 @@
 //! `credential_process`), web identity, container role and instance role.
 
 use std::future::Future;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use aws_config::Region;
@@ -23,29 +24,44 @@ use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_runtime_api::client::runtime_components::RuntimeComponents;
 use aws_smithy_types::body::SdkBody;
-use tokio::sync::Mutex;
+use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared};
+use tracing::instrument::WithSubscriber;
+use tracing::subscriber::NoSubscriber;
 
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::ai_providers::{
     provider_client_builder, read_response_bytes_capped, textract_env_credentials,
 };
 
-/// Covers an SSO refresh or an assumed role; the invoice request waits for it.
+/// Covers an SSO refresh or an assumed role; no invoice request waits longer.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The SDK cannot stop a hung `credential_process`, so later requests join that lookup
+/// instead of starting another process, until it is given up.
+const RESOLVE_LIFETIME: Duration = Duration::from_secs(60);
 /// Outside AWS nothing answers the instance metadata address.
 const METADATA_TIMEOUT: Duration = Duration::from_secs(1);
 /// Same margin as the JavaScript SDK.
 const REFRESH_BEFORE: Duration = Duration::from_secs(5 * 60);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
+static CACHE: LazyLock<CredentialCache> = LazyLock::new(CredentialCache::default);
+
+/// Textract rejected these, so the next call must not reuse them until they expire.
+pub(super) fn forget_credentials(rejected: &Credentials) {
+    CACHE.forget(rejected);
+}
+
 /// Credentials for one Textract call, or a configuration error when there are none.
 pub(super) async fn require_textract_credentials(region: &str) -> Result<Credentials, TrpcError> {
-    static CACHE: CredentialCache = CredentialCache::new();
     let resolved = match textract_env_credentials() {
         Some(credentials) => credentials,
         None => {
+            let region = region.to_string();
             CACHE
-                .get(resolve_from_chain(region, ProviderHttp, RESOLVE_TIMEOUT))
+                .get(RESOLVE_TIMEOUT, async move {
+                    resolve_from_chain(&region, ProviderHttp).await
+                })
                 .await
         }
     };
@@ -58,11 +74,7 @@ pub(super) async fn require_textract_credentials(region: &str) -> Result<Credent
     })
 }
 
-async fn resolve_from_chain(
-    region: &str,
-    http: impl HttpClient + 'static,
-    timeout: Duration,
-) -> Option<Credentials> {
+async fn resolve_from_chain(region: &str, http: impl HttpClient + 'static) -> Option<Credentials> {
     let config = ProviderConfig::without_region()
         .with_region(Some(Region::new(region.to_string())))
         .with_http_client(http);
@@ -74,31 +86,35 @@ async fn resolve_from_chain(
         .operation_timeout(METADATA_TIMEOUT)
         .max_attempts(1)
         .build();
-    let chain = CredentialsProviderChain::first_try(
-        "Profile",
-        ProfileFileCredentialsProvider::builder()
-            .configure(&config)
-            .build(),
-    )
-    .or_else(
-        "WebIdentityToken",
-        WebIdentityTokenCredentialsProvider::builder()
-            .configure(&config)
-            .build(),
-    )
-    .or_else(
-        "Container",
-        EcsCredentialsProvider::builder().configure(&config).build(),
-    )
-    .or_else(
-        "InstanceMetadata",
-        ImdsCredentialsProvider::builder()
-            .configure(&config)
-            .imds_client(metadata)
-            .build(),
-    );
-    // Only the kind is logged: a source can quote a profile, a URL or a token.
-    let kind = match tokio::time::timeout(timeout, chain.provide_credentials()).await {
+    let mut profile = ProfileFileCredentialsProvider::builder().configure(&config);
+    // An empty AWS_PROFILE means the default one, as in the JavaScript SDK.
+    if std::env::var_os("AWS_PROFILE").is_some_and(|name| name.is_empty()) {
+        profile = profile.profile_name("default");
+    }
+    let chain = CredentialsProviderChain::first_try("Profile", profile.build())
+        .or_else(
+            "WebIdentityToken",
+            WebIdentityTokenCredentialsProvider::builder()
+                .configure(&config)
+                .build(),
+        )
+        .or_else(
+            "Container",
+            EcsCredentialsProvider::builder().configure(&config).build(),
+        )
+        .or_else(
+            "InstanceMetadata",
+            ImdsCredentialsProvider::builder()
+                .configure(&config)
+                .imds_client(metadata)
+                .build(),
+        );
+    // The SDK logs access key ids and what a credential process prints, so its log is dropped
+    // whatever the configured level, and only the kind of failure is logged here.
+    let resolving = chain
+        .provide_credentials()
+        .with_subscriber(NoSubscriber::default());
+    let kind = match tokio::time::timeout(RESOLVE_LIFETIME, resolving).await {
         Ok(Ok(credentials)) => return Some(credentials),
         Ok(Err(CredentialsError::CredentialsNotLoaded(_))) => return None,
         Ok(Err(CredentialsError::InvalidConfiguration(_))) => "invalid configuration",
@@ -109,37 +125,79 @@ async fn resolve_from_chain(
     None
 }
 
-/// Keeps expiring credentials only; static ones are read again so an edited
-/// profile applies to the next invoice.
-struct CredentialCache(Mutex<Option<Credentials>>);
+type Lookup = Shared<BoxFuture<'static, Option<Credentials>>>;
+
+#[derive(Default)]
+struct CacheState {
+    /// Expiring credentials only; static ones are read again so an edited profile applies
+    /// to the next invoice.
+    credentials: Option<Credentials>,
+    lookup: Option<Lookup>,
+}
+
+/// Concurrent invoices share one lookup, which runs on its own so that none has to hold a lock.
+#[derive(Clone, Default)]
+struct CredentialCache(Arc<Mutex<CacheState>>);
 
 impl CredentialCache {
-    const fn new() -> Self {
-        Self(Mutex::const_new(None))
+    fn state(&self) -> MutexGuard<'_, CacheState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn get(&self, resolve: impl Future<Output = Option<Credentials>>) -> Option<Credentials> {
-        // Held while resolving, so concurrent invoices refresh once.
-        let mut cached = self.0.lock().await;
+    async fn get(
+        &self,
+        wait: Duration,
+        resolve: impl Future<Output = Option<Credentials>> + Send + 'static,
+    ) -> Option<Credentials> {
         let valid_for = |credentials: &Credentials, margin: Duration| {
             credentials
                 .expiry()
                 .is_some_and(|expiry| expiry > SystemTime::now() + margin)
         };
-        if let Some(credentials) = cached.as_ref()
-            && valid_for(credentials, REFRESH_BEFORE)
-        {
-            return Some(credentials.clone());
-        }
-        let fresh = resolve.await;
-        if let Some(credentials) = &fresh {
-            *cached = Some(credentials.clone());
-            return fresh;
-        }
+        let lookup = {
+            let mut state = self.state();
+            if let Some(credentials) = state.credentials.as_ref()
+                && valid_for(credentials, REFRESH_BEFORE)
+            {
+                return Some(credentials.clone());
+            }
+            match state.lookup.take().filter(|lookup| lookup.peek().is_none()) {
+                Some(running) => state.lookup.insert(running).clone(),
+                None => state.lookup.insert(self.start(resolve)).clone(),
+            }
+        };
+        let fresh = match tokio::time::timeout(wait, lookup).await {
+            Ok(fresh) => fresh,
+            Err(_) => {
+                tracing::warn!("AWS credentials are still being resolved");
+                None
+            }
+        };
         // A failed refresh does not waste credentials that still work.
-        cached
-            .clone()
-            .filter(|credentials| valid_for(credentials, Duration::ZERO))
+        fresh.or_else(|| {
+            let kept = self.state().credentials.clone();
+            kept.filter(|credentials| valid_for(credentials, Duration::ZERO))
+        })
+    }
+
+    fn start(&self, resolve: impl Future<Output = Option<Credentials>> + Send + 'static) -> Lookup {
+        let cache = self.clone();
+        let task = tokio::spawn(async move {
+            let fresh = resolve.await;
+            if fresh.is_some() {
+                cache.state().credentials.clone_from(&fresh);
+            }
+            fresh
+        });
+        task.map(|finished| finished.ok().flatten())
+            .boxed()
+            .shared()
+    }
+
+    fn forget(&self, rejected: &Credentials) {
+        self.state()
+            .credentials
+            .take_if(|kept| kept.access_key_id() == rejected.access_key_id());
     }
 }
 
@@ -186,8 +244,7 @@ async fn send(
             ConnectorError::io(err.into())
         }
     };
-    let mut client = provider_client_builder(RESOLVE_TIMEOUT)
-        .map_err(|err| ConnectorError::user(format!("{err:?}").into()))?;
+    let mut client = provider_client_builder(RESOLVE_TIMEOUT);
     if let Some(timeout) = connect_timeout {
         client = client.connect_timeout(timeout);
     }
@@ -236,6 +293,10 @@ async fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::procedures::ai_providers::{
+        AiProviderEnvOverrides, TEST_OVERRIDES, call_textract_analyze_expense,
+        set_ai_provider_env_overrides,
+    };
     use std::path::Path;
     use std::process::Command;
     use std::time::Instant;
@@ -305,6 +366,11 @@ mod tests {
         let Ok(case) = std::env::var(CASE) else {
             return;
         };
+        // The application's own log, with every level on.
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .init();
         let started = Instant::now();
         let credentials = match textract_env_credentials() {
             Some(credentials) => credentials,
@@ -312,7 +378,7 @@ mod tests {
                 let http = FakeAws {
                     silent: case == "silent",
                 };
-                resolve_from_chain("us-east-1", http, RESOLVE_TIMEOUT).await
+                resolve_from_chain("us-east-1", http).await
             }
         };
         assert!(started.elapsed() < RESOLVE_TIMEOUT);
@@ -322,7 +388,8 @@ mod tests {
         println!("\nRESOLVED={key};");
     }
 
-    fn resolved_with(home: &Path, case: &str, env: &[(&str, &str)]) -> String {
+    /// The resolved key and everything logged on the way.
+    fn resolved_with(home: &Path, case: &str, env: &[(&str, &str)]) -> (String, String) {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -338,10 +405,9 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        text.split_once("RESOLVED=")
-            .and_then(|(_, rest)| rest.split_once(';'))
-            .map(|(key, _)| key.to_string())
-            .unwrap_or(text)
+        let (log, rest) = text.split_once("RESOLVED=").unwrap_or((&text, ""));
+        let key = rest.split_once(';').map_or("", |(key, _)| key);
+        (key.to_string(), log.to_string())
     }
 
     #[test]
@@ -359,7 +425,8 @@ mod tests {
             "[profile till]\nrole_arn = arn:aws:iam::123456789012:role/till\nsource_profile = shop\n\
              [profile staff]\nsso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\n\
              sso_account_id = 123456789012\nsso_role_name = till\n\
-             [profile helper]\ncredential_process = echo '{\"Version\":1,\"AccessKeyId\":\"AKIAPROCESS\",\"SecretAccessKey\":\"s\"}'\n",
+             [profile helper]\ncredential_process = echo '{\"Version\":1,\"AccessKeyId\":\"AKIAPROCESS\",\"SecretAccessKey\":\"s\"}'\n\
+             [profile broken]\ncredential_process = echo LEAKED-TOKEN >&2 && false\n",
         )
         .unwrap();
         let cached_session = sha1_hex(b"https://example.awsapps.com/start");
@@ -400,10 +467,23 @@ mod tests {
                 "AKIACONTAINER",
             ),
             ("instance", vec![], "AKIAINSTANCE"),
+            (
+                "an empty profile",
+                vec![("AWS_PROFILE", "")],
+                "AKIAINSTANCE",
+            ),
+            ("failing process", vec![("AWS_PROFILE", "broken")], "none"),
             ("silent", vec![], "none"),
         ];
         for (case, env, expected) in cases {
-            assert_eq!(resolved_with(home.path(), case, &env), expected, "{case}");
+            let (key, log) = resolved_with(home.path(), case, &env);
+            assert_eq!(key, expected, "{case}: {log}");
+            for secret in ["AKIA", "LEAKED-TOKEN"] {
+                assert!(!log.contains(secret), "{case}: {log}");
+            }
+            if case == "failing process" {
+                assert!(log.contains("could not be resolved"), "{log}");
+            }
         }
     }
 
@@ -417,29 +497,96 @@ mod tests {
         Credentials::new(key, "s", None, Some(expiry), "test")
     }
 
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn key(found: Option<Credentials>) -> Option<String> {
+        found.map(|c| c.access_key_id().to_string())
+    }
+
     #[tokio::test]
     async fn expiring_credentials_are_refreshed_before_they_end() {
-        let cache = CredentialCache::new();
-        let key = |found: Option<Credentials>| found.map(|c| c.access_key_id().to_string());
-        let first = cache.get(async { Some(expiring("FIRST", 3600)) }).await;
+        let cache = CredentialCache::default();
+        let keep = |credentials| cache.state().credentials = Some(credentials);
+        let first = cache
+            .get(WAIT, async { Some(expiring("FIRST", 3600)) })
+            .await;
         assert_eq!(key(first).as_deref(), Some("FIRST"));
-        let reused = cache.get(async { panic!("still valid") }).await;
+        let reused = cache.get(WAIT, async { panic!("still valid") }).await;
         assert_eq!(key(reused).as_deref(), Some("FIRST"));
 
-        *cache.0.lock().await = Some(expiring("ENDING", 60));
-        let kept = cache.get(async { None }).await;
+        keep(expiring("ENDING", 60));
+        let kept = cache.get(WAIT, async { None }).await;
         assert_eq!(key(kept).as_deref(), Some("ENDING"));
-        let renewed = cache.get(async { Some(expiring("SECOND", 3600)) }).await;
+        let renewed = cache
+            .get(WAIT, async { Some(expiring("SECOND", 3600)) })
+            .await;
         assert_eq!(key(renewed).as_deref(), Some("SECOND"));
 
-        *cache.0.lock().await = Some(expiring("ENDED", 0));
-        assert_eq!(key(cache.get(async { None }).await), None);
+        keep(expiring("ENDED", 0));
+        assert_eq!(key(cache.get(WAIT, async { None }).await), None);
 
         let fixed = Credentials::new("STATIC", "s", None, None, "test");
-        cache.get(async { Some(fixed) }).await;
+        cache.get(WAIT, async { Some(fixed) }).await;
         let edited = Credentials::new("EDITED", "s", None, None, "test");
-        let edited = cache.get(async { Some(edited) }).await;
+        let edited = cache.get(WAIT, async { Some(edited) }).await;
         assert_eq!(key(edited).as_deref(), Some("EDITED"));
+    }
+
+    /// One hung lookup must not add up across requests, nor start once per request.
+    #[tokio::test]
+    async fn requests_wait_together_for_one_hung_lookup() {
+        let cache = CredentialCache::default();
+        let (answer, lookup) = tokio::sync::oneshot::channel();
+        let short = Duration::from_millis(200);
+        let started = Instant::now();
+        let first = cache.get(short, async { lookup.await.ok() });
+        let others = (0..20).map(|_| cache.get(short, async { panic!("a second lookup") }));
+        let (first, others) = tokio::join!(first, futures_util::future::join_all(others));
+        assert!(started.elapsed() < short * 10, "{:?}", started.elapsed());
+        assert!(first.is_none() && others.iter().all(Option::is_none));
+
+        answer.send(expiring("LATE", 3600)).unwrap();
+        let late = cache.get(WAIT, async { panic!("still running") }).await;
+        assert_eq!(key(late).as_deref(), Some("LATE"));
+
+        cache.state().credentials = None;
+        let crashed = cache.get(WAIT, async { panic!("expected") }).await;
+        assert!(crashed.is_none());
+        let next = cache
+            .get(WAIT, async { Some(expiring("NEXT", 3600)) })
+            .await;
+        assert_eq!(key(next).as_deref(), Some("NEXT"));
+    }
+
+    #[tokio::test]
+    async fn credentials_that_textract_rejects_are_resolved_again() {
+        let _guard = TEST_OVERRIDES.lock().await;
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::post(|| async {
+                let kind = [("x-amzn-errortype", "ExpiredTokenException")];
+                (axum::http::StatusCode::BAD_REQUEST, kind, "{}")
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+            textract_base_url: Some(endpoint),
+            ..Default::default()
+        }));
+
+        let revoked = expiring("REVOKED", 3600);
+        CACHE.state().credentials = Some(revoked.clone());
+        forget_credentials(&expiring("ANOTHER", 3600));
+        assert_eq!(
+            key(CACHE.state().credentials.clone()).as_deref(),
+            Some("REVOKED")
+        );
+        let answer = call_textract_analyze_expense("AAAA", "us-east-1", 0.01, &revoked).await;
+        set_ai_provider_env_overrides(None);
+        assert!(answer.is_err_and(|err| err.is_definitive_rejection()));
+        assert_eq!(key(CACHE.state().credentials.clone()), None);
     }
 
     #[tokio::test]

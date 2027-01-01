@@ -5,6 +5,7 @@ pub mod edge;
 pub mod envelope;
 pub mod error;
 pub mod first_run;
+mod http_client;
 pub mod procedures;
 pub mod proxy;
 pub mod security;

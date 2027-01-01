@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use aws_credential_types::Credentials;
@@ -15,12 +15,12 @@ use pv_db::ai::{
     normalize_ollama_base_url,
 };
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::aws_credentials::forget_credentials;
 
 pub const AI_CALL_DEADLINE_SECS: u64 = 60;
 /// A 100-line invoice needs about 5,000 tokens. At the 128,000 tokens per hour that Anthropic's SDK
@@ -48,6 +48,12 @@ const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
 
 const NOT_BILLED_HTTP_STATUSES: &[u16] = &[400, 401, 403, 404, 422, 429];
 
+const TEXTRACT_REJECTED_CREDENTIALS: &[&str] = &[
+    "ExpiredTokenException",
+    "UnrecognizedClientException",
+    "InvalidSignatureException",
+    "InvalidClientTokenId",
+];
 const TEXTRACT_NOT_BILLED_ERRORS: &[&str] = &[
     "ThrottlingException",
     "ProvisionedThroughputExceededException",
@@ -122,7 +128,7 @@ impl ProviderCallError {
 // `x-api-key` or `x-amz-security-token` on cross-host redirects, and 307/308
 // POST redirects risk double-billing.
 fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
-    provider_client_builder(timeout)?
+    provider_client_builder(timeout)
         .build()
         .map_err(client_build_failed)
 }
@@ -134,30 +140,8 @@ fn client_build_failed(err: impl std::fmt::Display) -> ProviderCallError {
     }
 }
 
-pub(super) fn provider_client_builder(
-    timeout: Duration,
-) -> Result<reqwest::ClientBuilder, ProviderCallError> {
-    Ok(reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .use_preconfigured_tls(tls_config().map_err(client_build_failed)?))
-}
-
-/// Checks certificates with the operating system, so a store behind an
-/// inspecting proxy works once its root certificate is installed.
-// ring is deprecated only for lacking post-quantum key exchange; aws-lc-rs adds a C build.
-#[allow(deprecated)]
-fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
-    static CONFIG: OnceLock<rustls::ClientConfig> = OnceLock::new();
-    if let Some(config) = CONFIG.get() {
-        return Ok(config.clone());
-    }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_platform_verifier()?
-        .with_no_client_auth();
-    Ok(CONFIG.get_or_init(|| config).clone())
+pub(super) fn provider_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
+    crate::http_client::builder_with_timeout(timeout).redirect(reqwest::redirect::Policy::none())
 }
 
 pub(super) async fn read_response_bytes_capped(
@@ -287,6 +271,10 @@ static PROVIDER_OVERRIDES: OnceLock<RwLock<Option<AiProviderEnvOverrides>>> = On
 fn overrides_lock() -> &'static RwLock<Option<AiProviderEnvOverrides>> {
     PROVIDER_OVERRIDES.get_or_init(|| RwLock::new(None))
 }
+
+/// Held by unit tests while they set the overrides, which are global.
+#[cfg(test)]
+pub(super) static TEST_OVERRIDES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Replaces the process-local provider config overrides (used by contract tests
 /// to point at local mock HTTP servers without calling unsafe `set_var`).
@@ -2300,6 +2288,9 @@ pub async fn call_textract_analyze_expense(
         .and_then(|a| a.first())
         .cloned()
         .unwrap_or_else(|| json!({}));
+        if TEXTRACT_REJECTED_CREDENTIALS.contains(&err_name.as_str()) {
+            forget_credentials(credentials);
+        }
 
     let invoice = parse_textract_expense_document(&first_doc);
     let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
