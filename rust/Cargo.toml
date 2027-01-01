@@ -12,12 +12,17 @@ version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 authors = ["johnny4young <asesordeprogramacion@gmail.com>"]
-rust-version = "1.88"
+rust-version = "1.91.1"
 
 [workspace.dependencies]
 aes = "0.8"
 aes-gcm = "0.10"
 argon2 = "0.5"
+# Without default features: the default HTTP client adds a second TLS stack.
+aws-config = { version = "1.8", default-features = false, features = ["credentials-process", "rt-tokio", "sso"] }
+aws-credential-types = "1"
+aws-smithy-runtime-api = { version = "1", features = ["client"] }
+aws-smithy-types = "1"
 axum = "0.8"
 base64 = "0.22"
 bytes = "1"

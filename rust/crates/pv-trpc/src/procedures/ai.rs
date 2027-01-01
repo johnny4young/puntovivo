@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use aws_credential_types::Credentials;
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use pv_db::DbPool;
@@ -54,8 +55,9 @@ use crate::procedures::ai_providers::{
     TextractPriceConfig, ToolResultMessage, call_copilot_step, call_embeddings_batch,
     call_openai_transcription, call_structured_json, call_text_completion,
     call_textract_analyze_expense, clear_ollama_tags_cache, is_provider_configured,
-    require_textract_credentials, resolve_textract_price_config,
+    resolve_textract_price_config,
 };
+use crate::procedures::aws_credentials::require_textract_credentials;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 const INVOICE_OCR_MIME_TYPES: &[&str] =
@@ -1428,9 +1430,10 @@ pub async fn invoice_ocr_extract(
         Ok(p) => p,
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
-    if let Err(e) = require_textract_credentials() {
-        return ProcedureOutcome::Handled(Err(e));
-    }
+    let credentials = match require_textract_credentials(&price_cfg.region).await {
+        Ok(credentials) => credentials,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
+    };
 
     let reservation = match reserve_ai_budget(
         &state.db,
@@ -1455,6 +1458,7 @@ pub async fn invoice_ocr_extract(
         site_id.to_string(),
         upload,
         price_cfg,
+        credentials,
         reservation,
     );
     match run_detached_reserved(extraction).await {
@@ -1463,6 +1467,7 @@ pub async fn invoice_ocr_extract(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn extract_reserved_invoice(
     state: AppState,
     tenant_id: String,
@@ -1470,6 +1475,7 @@ async fn extract_reserved_invoice(
     site_id: String,
     upload: InvoiceUploadRow,
     price_cfg: TextractPriceConfig,
+    credentials: Credentials,
     reservation: AiBudgetReservation,
 ) -> Result<Value, TrpcError> {
     let call = AiCall {
@@ -1488,6 +1494,7 @@ async fn extract_reserved_invoice(
         &upload.payload_base64,
         &price_cfg.region,
         price_cfg.usd_per_page,
+        &credentials,
     )
     .await
     {

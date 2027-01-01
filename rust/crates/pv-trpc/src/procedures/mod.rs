@@ -8,6 +8,7 @@ pub mod audit_logs;
 pub mod auth;
 pub mod auth_recovery;
 pub mod authority;
+mod aws_credentials;
 pub mod bootstrap;
 pub mod cash_session_controls;
 pub mod cash_sessions;

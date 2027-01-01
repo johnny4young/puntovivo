@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
+use aws_credential_types::Credentials;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use pv_db::ai::{
@@ -120,17 +121,26 @@ impl ProviderCallError {
 // Never follow HTTP redirects on AI provider clients: reqwest does not strip
 // `x-api-key` or `x-amz-security-token` on cross-host redirects, and 307/308
 // POST redirects risk double-billing.
-pub(super) fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
-    let failed = |message: String| ProviderCallError::DefinitiveRejection {
+fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
+    provider_client_builder(timeout)?
+        .build()
+        .map_err(client_build_failed)
+}
+
+fn client_build_failed(err: impl std::fmt::Display) -> ProviderCallError {
+    ProviderCallError::DefinitiveRejection {
         status: None,
-        message: format!("HTTP client build failed: {message}"),
-    };
-    reqwest::Client::builder()
+        message: format!("HTTP client build failed: {err}"),
+    }
+}
+
+pub(super) fn provider_client_builder(
+    timeout: Duration,
+) -> Result<reqwest::ClientBuilder, ProviderCallError> {
+    Ok(reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
-        .use_preconfigured_tls(tls_config().map_err(|e| failed(e.to_string()))?)
-        .build()
-        .map_err(|e| failed(e.to_string()))
+        .use_preconfigured_tls(tls_config().map_err(client_build_failed)?))
 }
 
 /// Checks certificates with the operating system, so a store behind an
@@ -150,7 +160,7 @@ fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
     Ok(CONFIG.get_or_init(|| config).clone())
 }
 
-async fn read_response_bytes_capped(
+pub(super) async fn read_response_bytes_capped(
     mut resp: reqwest::Response,
     max_bytes: usize,
     label: &str,
@@ -2112,40 +2122,33 @@ fn parse_textract_expense_document(doc: &Value) -> InvoiceOcrDto {
     }
 }
 
-fn textract_credentials() -> Option<(String, String)> {
-    let access_key = env_or_override("AWS_ACCESS_KEY_ID", |o| o.aws_access_key_id.as_ref())?;
-    let secret_key = env_or_override("AWS_SECRET_ACCESS_KEY", |o| {
-        o.aws_secret_access_key.as_ref()
-    })?;
-    Some((access_key, secret_key))
-}
-
-pub fn require_textract_credentials() -> Result<(), TrpcError> {
-    if textract_credentials().is_some() {
-        return Ok(());
+/// Access keys from the environment; `None` means the rest of the chain decides.
+/// `AWS_PROFILE` wins over them, as in the AWS SDK for JavaScript.
+pub(super) fn textract_env_credentials() -> Option<Option<Credentials>> {
+    let has_overrides = overrides_lock().read().is_ok_and(|guard| guard.is_some());
+    let profile = std::env::var("AWS_PROFILE").unwrap_or_default();
+    if !has_overrides && !profile.is_empty() {
+        return None;
     }
-    Err(TrpcError::new(
-        TrpcCode::BadRequest,
-        "Textract is not configured (set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)",
-    )
-    .with_error_code("AI_PROVIDER_ERROR"))
+    let keys = env_or_override("AWS_ACCESS_KEY_ID", |o| o.aws_access_key_id.as_ref()).zip(
+        env_or_override("AWS_SECRET_ACCESS_KEY", |o| {
+            o.aws_secret_access_key.as_ref()
+        }),
+    );
+    let session_token = env_or_override("AWS_SESSION_TOKEN", |o| o.aws_session_token.as_ref());
+    let keys = keys.map(|(access_key, secret_key)| {
+        Credentials::new(access_key, secret_key, session_token, None, "Environment")
+    });
+    // Test overrides never fall through to the credentials of the machine.
+    (keys.is_some() || has_overrides).then_some(keys)
 }
 
 pub async fn call_textract_analyze_expense(
     document_base64: &str,
     region: &str,
     usd_per_page: f64,
+    credentials: &Credentials,
 ) -> Result<TextractExtractionOutput, ProviderCallError> {
-    let session_token = env_or_override("AWS_SESSION_TOKEN", |o| o.aws_session_token.as_ref());
-
-    let Some((ak, sk)) = textract_credentials() else {
-        // CredentialsProviderError happens before any request is sent -> not billed.
-        return Err(ProviderCallError::DefinitiveRejection {
-            status: None,
-            message: "AWS credentials are not configured for Textract".to_string(),
-        });
-    };
-
     let endpoint = env_or_override("TEXTRACT_BASE_URL", |o| o.textract_base_url.as_ref())
         .map(|s| s.trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
@@ -2184,9 +2187,9 @@ pub async fn call_textract_analyze_expense(
         "textract",
         "Textract.AnalyzeExpense",
         payload.as_bytes(),
-        &ak,
-        &sk,
-        session_token.as_deref(),
+        credentials.access_key_id(),
+        credentials.secret_access_key(),
+        credentials.session_token(),
     )?;
 
     let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
