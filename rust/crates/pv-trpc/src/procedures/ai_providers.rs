@@ -1,9 +1,9 @@
 //! Native Rust HTTP clients for Anthropic, OpenAI, Ollama, and AWS Textract
-//! (SigV4), plus Ollama local-only enforcement and PDF single-page preflight.
+//! (SigV4), plus Ollama local-only enforcement.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -14,6 +14,7 @@ use pv_db::ai::{
     normalize_ollama_base_url,
 };
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -119,15 +120,32 @@ impl ProviderCallError {
 // Never follow HTTP redirects on AI provider clients: reqwest does not strip
 // `x-api-key` or `x-amz-security-token` on cross-host redirects, and 307/308
 // POST redirects risk double-billing.
-fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
+pub(super) fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
+    let failed = |message: String| ProviderCallError::DefinitiveRejection {
+        status: None,
+        message: format!("HTTP client build failed: {message}"),
+    };
     reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
+        .use_preconfigured_tls(tls_config().map_err(|e| failed(e.to_string()))?)
         .build()
-        .map_err(|e| ProviderCallError::DefinitiveRejection {
-            status: None,
-            message: format!("HTTP client build failed: {e}"),
-        })
+        .map_err(|e| failed(e.to_string()))
+}
+
+/// Checks certificates with the operating system, so a store behind an
+/// inspecting proxy works once its root certificate is installed.
+fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
+    static CONFIG: OnceLock<rustls::ClientConfig> = OnceLock::new();
+    if let Some(config) = CONFIG.get() {
+        return Ok(config.clone());
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    Ok(CONFIG.get_or_init(|| config).clone())
 }
 
 async fn read_response_bytes_capped(
@@ -2251,6 +2269,25 @@ pub async fn call_textract_analyze_expense(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_provider_client_speaks_tls() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        let client = build_http_client(Duration::from_secs(5)).unwrap();
+        let request = tokio::spawn(async move { client.get(url).send().await });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .expect("the client never connected")
+            .unwrap();
+        let mut first = [0u8; 1];
+        socket.read_exact(&mut first).await.unwrap();
+        // 0x16 opens a TLS handshake record.
+        assert_eq!(first[0], 0x16);
+        drop(socket);
+        assert!(request.await.unwrap().is_err());
+    }
 
     #[test]
     fn sigv4_signs_prefixed_uri_and_rejects_invalid_header_chars_without_panicking() {

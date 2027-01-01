@@ -40,10 +40,12 @@ pbkdf2 = "0.12"
 percent-encoding = "2"
 qrcode = { version = "0.15", default-features = false }
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots", "stream"] }
 rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
 ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled-sqlcipher-vendored-openssl", "modern_sqlite"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.6"
 serde = { version = "1", features = ["derive"] }
 # Audit hashes cover JSON in insertion order, as JavaScript serializes it.
 serde_json = { version = "1", features = ["preserve_order"] }
