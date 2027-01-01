@@ -29,9 +29,7 @@ use crate::now_iso_utc;
 use crate::restaurant_services::{
     RESTAURANT_MAX_OPEN_CHECKS, RESTAURANT_MAX_OPEN_LINES, RESTAURANT_MAX_OPEN_MODIFIERS,
 };
-use crate::sales_read::{
-    create_sale_resource_command_result_ref, sale_record_needs_fastify_fallback,
-};
+use crate::sales_read::create_sale_resource_command_result_ref;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 
 const MAX_TICKET_COPIES: usize = 3;
@@ -1826,9 +1824,6 @@ pub fn is_suspend_fast_path_eligible(
     requested_table_id: Option<&str>,
 ) -> Result<bool, DbError> {
     if requested_table_id.is_some() {
-        return Ok(false);
-    }
-    if sale_record_needs_fastify_fallback(conn, tenant_id, sale_id)? {
         return Ok(false);
     }
     if is_module_active_for_tenant(conn, tenant_id, "kds")? {

@@ -1427,7 +1427,11 @@ fn freeze_fiscal_settings(settings: &Value, country_code: &str) -> Value {
     Value::Object(snapshot)
 }
 
-fn resolve_fiscal_issuer_tax_id(country_code: &str, settings: &Value, fallback: &str) -> String {
+pub fn resolve_fiscal_issuer_tax_id(
+    country_code: &str,
+    settings: &Value,
+    fallback: &str,
+) -> String {
     match country_code.to_ascii_uppercase().as_str() {
         "CO" => {
             let co = read_co_fiscal_settings(settings);

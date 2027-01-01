@@ -1469,24 +1469,17 @@ pub struct EmbeddingsBatchOutput {
     pub tokens: Option<i64>,
 }
 
-/// One failed chunk discards the whole batch, so transient errors are retried here.
-async fn post_embeddings(
-    label: &str,
-    request: impl Fn() -> reqwest::RequestBuilder,
-) -> Result<(u16, Vec<u8>), ProviderCallError> {
-    retry_transient(
-        Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS),
-        EMBEDDING_RETRY_DELAYS,
-        |status| matches!(status, 408 | 409 | 429) || status >= 500,
-        || async {
-            let resp = request().send().await.map_err(classify_reqwest_error)?;
-            let status = resp.status().as_u16();
-            if !(200..300).contains(&status) {
-                return Err(classify_http_status(status, label));
-            }
-            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, label).await?;
-            Ok((status, raw))
-        },
+pub async fn call_embedding_one(
+    provider: AiProviderId,
+    model_id: &str,
+    value: &str,
+) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
+    call_embeddings_impl(
+        provider,
+        model_id,
+        &[value.to_string()],
+        Duration::from_secs(AI_EMBEDDING_DEADLINE_SECS),
+        false,
     )
     .await
 }
@@ -1496,21 +1489,58 @@ pub async fn call_embeddings_batch(
     model_id: &str,
     values: &[String],
 ) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
+    call_embeddings_impl(
+        provider,
+        model_id,
+        values,
+        Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS),
+        true,
+    )
+    .await
+}
+
+async fn call_embeddings_impl(
+    provider: AiProviderId,
+    model_id: &str,
+    values: &[String],
+    timeout: Duration,
+    retry: bool,
+) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
+    let delays: &[Duration] = if retry { EMBEDDING_RETRY_DELAYS } else { &[] };
     match provider {
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
+            let client = build_http_client(timeout)?;
             let body = json!({
                 "model": model_id,
                 "input": values,
             });
-            let (status, raw) = post_embeddings("OpenAI embeddings", || {
-                client
-                    .post(format!("{}/embeddings", openai_base_url()))
-                    .header(AUTHORIZATION, format!("Bearer {api_key}"))
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(body.to_string())
-            })
+            let (status, raw) = retry_transient(
+                timeout,
+                delays,
+                |status| matches!(status, 408 | 409 | 429) || status >= 500,
+                || async {
+                    let resp = client
+                        .post(format!("{}/embeddings", openai_base_url()))
+                        .header(AUTHORIZATION, format!("Bearer {api_key}"))
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(body.to_string())
+                        .send()
+                        .await
+                        .map_err(classify_reqwest_error)?;
+                    let status = resp.status().as_u16();
+                    if !(200..300).contains(&status) {
+                        return Err(classify_http_status(status, "OpenAI embeddings"));
+                    }
+                    let raw = read_response_bytes_capped(
+                        resp,
+                        AI_MAX_RESPONSE_BYTES,
+                        "OpenAI embeddings",
+                    )
+                    .await?;
+                    Ok((status, raw))
+                },
+            )
             .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
@@ -1553,18 +1583,34 @@ pub async fn call_embeddings_batch(
             Ok(EmbeddingsBatchOutput { embeddings, tokens })
         }
         AiProviderId::Ollama => {
-            let base_url = verify_ollama_model_locality(model_id, true).await?;
-            let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
+            let base_url = verify_ollama_model_locality(model_id, retry).await?;
+            let client = build_http_client(timeout)?;
             let body = json!({
                 "model": model_id.trim(),
                 "input": values,
             });
-            let (status, raw) = post_embeddings("Ollama embed", || {
-                client
-                    .post(format!("{base_url}/api/embed"))
-                    .header(CONTENT_TYPE, "application/json")
-                    .body(body.to_string())
-            })
+            let (status, raw) = retry_transient(
+                timeout,
+                delays,
+                |status| matches!(status, 408 | 409 | 429) || status >= 500,
+                || async {
+                    let resp = client
+                        .post(format!("{base_url}/api/embed"))
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(body.to_string())
+                        .send()
+                        .await
+                        .map_err(classify_reqwest_error)?;
+                    let status = resp.status().as_u16();
+                    if !(200..300).contains(&status) {
+                        return Err(classify_http_status(status, "Ollama embed"));
+                    }
+                    let raw =
+                        read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama embed")
+                            .await?;
+                    Ok((status, raw))
+                },
+            )
             .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {

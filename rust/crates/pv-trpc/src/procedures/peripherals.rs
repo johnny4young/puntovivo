@@ -527,19 +527,16 @@ pub async fn render_receipt_html(
     };
 
     let db = state.db.clone();
-    let has_proxy = state.proxy.is_some();
     match tokio::task::spawn_blocking(move || {
-        db.with_conn(|conn| -> Result<Option<Value>, TrpcError> {
+        db.with_conn(|conn| -> Result<Value, TrpcError> {
             let sale = match get_sale_record(conn, &tenant_id, &parsed.sale_id)? {
                 GetSaleRecordOutcome::Found(s) => s,
                 GetSaleRecordOutcome::NotFound => return Err(sale_not_found()),
-                GetSaleRecordOutcome::FallbackToFastify if has_proxy => return Ok(None),
-                GetSaleRecordOutcome::FallbackToFastify => return Err(sale_not_found()),
             };
             if !ensure_tenant_site(conn, &tenant_id, &parsed.site_id)? {
                 return Err(site_not_found());
             }
-            let out = render_sale_receipt_html_response(
+            render_sale_receipt_html_response(
                 conn,
                 &tenant_id,
                 &parsed.site_id,
@@ -547,14 +544,12 @@ pub async fn render_receipt_html(
                 &user.role,
                 &sale,
             )
-            .map_err(map_err)?;
-            Ok(Some(out))
+            .map_err(map_err)
         })
     })
     .await
     {
-        Ok(Ok(Some(data))) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(data))),
-        Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+        Ok(Ok(data)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(data))),
         Ok(Err(e)) => ProcedureOutcome::Handled(Err(e)),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
@@ -605,19 +600,16 @@ pub async fn render_receipt_share(
     };
 
     let db = state.db.clone();
-    let has_proxy = state.proxy.is_some();
     match tokio::task::spawn_blocking(move || {
-        db.with_conn(|conn| -> Result<Option<Value>, TrpcError> {
+        db.with_conn(|conn| -> Result<Value, TrpcError> {
             let sale = match get_sale_record(conn, &tenant_id, &parsed.sale_id)? {
                 GetSaleRecordOutcome::Found(s) => s,
                 GetSaleRecordOutcome::NotFound => return Err(sale_not_found()),
-                GetSaleRecordOutcome::FallbackToFastify if has_proxy => return Ok(None),
-                GetSaleRecordOutcome::FallbackToFastify => return Err(sale_not_found()),
             };
             if !ensure_tenant_site(conn, &tenant_id, &parsed.site_id)? {
                 return Err(site_not_found());
             }
-            let out = render_sale_receipt_share_response(
+            render_sale_receipt_share_response(
                 conn,
                 &tenant_id,
                 &parsed.site_id,
@@ -625,14 +617,12 @@ pub async fn render_receipt_share(
                 &user.role,
                 &sale,
             )
-            .map_err(map_err)?;
-            Ok(Some(out))
+            .map_err(map_err)
         })
     })
     .await
     {
-        Ok(Ok(Some(data))) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(data))),
-        Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+        Ok(Ok(data)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(data))),
         Ok(Err(e)) => ProcedureOutcome::Handled(Err(e)),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
@@ -683,14 +673,11 @@ pub async fn build_receipt_bytes(
     };
 
     let db = state.db.clone();
-    let has_proxy = state.proxy.is_some();
     match tokio::task::spawn_blocking(move || {
-        db.with_conn(|conn| -> Result<Option<Value>, TrpcError> {
+        db.with_conn(|conn| -> Result<Value, TrpcError> {
             let sale = match get_sale_record(conn, &tenant_id, &parsed.sale_id)? {
                 GetSaleRecordOutcome::Found(s) => s,
                 GetSaleRecordOutcome::NotFound => return Err(sale_not_found()),
-                GetSaleRecordOutcome::FallbackToFastify if has_proxy => return Ok(None),
-                GetSaleRecordOutcome::FallbackToFastify => return Err(sale_not_found()),
             };
             if !ensure_tenant_site(conn, &tenant_id, &parsed.site_id)? {
                 return Err(site_not_found());
@@ -713,22 +700,22 @@ pub async fn build_receipt_bytes(
             let printer = find_active_peripheral(conn, &tenant_id, &parsed.site_id, "printer")
                 .map_err(map_err)?;
             let Some(printer) = printer else {
-                return Ok(Some(json!({
+                return Ok(json!({
                     "status": "system-fallback",
                     "bytes": [],
                     "paperWidth": Value::Null,
                     "characterSet": Value::Null,
                     "transportHint": Value::Null,
-                })));
+                }));
             };
             if printer.driver != "escpos" {
-                return Ok(Some(json!({
+                return Ok(json!({
                     "status": "system-fallback",
                     "bytes": [],
                     "paperWidth": Value::Null,
                     "characterSet": Value::Null,
                     "transportHint": Value::Null,
-                })));
+                }));
             }
             let cfg = parse_escpos_printer_config(&printer.config).map_err(|_| {
                 TrpcError::new(
@@ -740,19 +727,18 @@ pub async fn build_receipt_bytes(
                 render_sale_receipt_escpos_bytes(conn, &tenant_id, &parsed.site_id, &sale, &cfg)
                     .map_err(map_err)?;
             let byte_nums: Vec<u8> = bytes;
-            Ok(Some(json!({
+            Ok(json!({
                 "status": "ready",
                 "bytes": byte_nums,
                 "paperWidth": cfg.paper_width,
                 "characterSet": cfg.character_set,
                 "transportHint": cfg.to_transport_hint(),
-            })))
+            }))
         })
     })
     .await
     {
-        Ok(Ok(Some(data))) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(data))),
-        Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+        Ok(Ok(data)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(data))),
         Ok(Err(e)) => ProcedureOutcome::Handled(Err(e)),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
@@ -1477,7 +1463,6 @@ pub async fn print_receipt(
     };
 
     enum PrintPrep {
-        FallbackToFastify,
         SystemFallback,
         DriverNotImplemented,
         Ready {
@@ -1492,17 +1477,12 @@ pub async fn print_receipt(
     let tid = tenant_id.clone();
     let sale_id = parsed.sale_id.clone();
     let site_id = parsed.site_id.clone();
-    let has_proxy = state.proxy.is_some();
 
     let prep = match tokio::task::spawn_blocking(move || {
         db.with_conn(|conn| -> Result<PrintPrep, TrpcError> {
             let sale = match get_sale_record(conn, &tid, &sale_id)? {
                 GetSaleRecordOutcome::Found(s) => s,
                 GetSaleRecordOutcome::NotFound => return Err(sale_not_found()),
-                GetSaleRecordOutcome::FallbackToFastify if has_proxy => {
-                    return Ok(PrintPrep::FallbackToFastify);
-                }
-                GetSaleRecordOutcome::FallbackToFastify => return Err(sale_not_found()),
             };
             if !ensure_tenant_site(conn, &tid, &site_id)? {
                 return Err(site_not_found());
@@ -1568,7 +1548,6 @@ pub async fn print_receipt(
     };
 
     match prep {
-        PrintPrep::FallbackToFastify => ProcedureOutcome::FallbackToFastify,
         PrintPrep::SystemFallback => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
             "status": "system-fallback"
         })))),

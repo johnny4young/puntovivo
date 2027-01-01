@@ -9,7 +9,15 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::DbError;
+use crate::companies::read_tenant_settings_json;
+use crate::fiscal_numbering::colombian_day;
+use crate::fiscal_settings::{
+    read_cl_fiscal_settings, read_co_fiscal_settings, read_mx_fiscal_settings,
+    resolve_fiscal_issuer_tax_id,
+};
+use crate::locale::resolve_tenant_locale;
 use crate::money::{is_unit_price_override, round_money};
+use crate::payments_reconciliation::{SaleTenderRef, accumulate_sale_deposits};
 
 fn round_quantity_12(val: f64) -> f64 {
     let factor = 1e12_f64;
@@ -259,6 +267,30 @@ pub struct SalePaymentDto {
     pub destination_snapshot: Option<Value>,
     pub returned_amount: f64,
     pub remaining_amount: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_amount: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surplus_amount: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaleFiscalDocumentDto {
+    pub id: String,
+    pub source: String,
+    pub kind: String,
+    pub cufe: String,
+    pub document_number: String,
+    pub ordinary_document_number: Option<String>,
+    pub contingency_type: Option<String>,
+    pub status: String,
+    pub maturity: &'static str,
+    pub xml_ref: Option<String>,
+    pub resolution: String,
+    pub credit_due_date: Option<String>,
+    pub emitted_at: String,
+    pub country_code: String,
+    pub qr_payload: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -335,9 +367,6 @@ pub struct SaleRecord {
 pub enum GetSaleRecordOutcome {
     Found(Box<SaleRecord>),
     NotFound,
-    /// Sale has fiscal documents or transfer-confirmation lifecycle deposits;
-    /// delegate to upstream Fastify until Wave 4 ports fiscal/payment packs.
-    FallbackToFastify,
 }
 
 /// Marks a command result stored inside the sale transaction, before the full response
@@ -379,44 +408,335 @@ pub fn create_sale_split_command_result_ref(source_sale_id: &str, created_sale_i
     })
 }
 
-/// Returns true when reading this sale requires Fastify-only enrichment
-/// (fiscal documents or transfer-confirmation lifecycle deposits).
-pub fn sale_record_needs_fastify_fallback(
+fn describe_fiscal_provider(provider_id: &str) -> Option<(&'static str, &'static str)> {
+    match provider_id {
+        "mock-co" => Some(("mock", "CO")),
+        "dian-co-direct" => Some(("draft", "CO")),
+        "cfdi-mx" => Some(("draft", "MX")),
+        "sii-cl" => Some(("draft", "CL")),
+        _ => None,
+    }
+}
+
+fn resolve_fiscal_document_country_code(locale_code: Option<&str>, fallback: &str) -> String {
+    if let Some(code) = locale_code {
+        for part in code.split('-').skip(1) {
+            if part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
+                return part.to_ascii_uppercase();
+            }
+        }
+    }
+    fallback.to_ascii_uppercase()
+}
+
+fn resolve_fiscal_verification_environment(
+    country_code: &str,
+    tenant_settings: &Value,
+) -> &'static str {
+    let is_prod = match country_code.to_ascii_uppercase().as_str() {
+        "CO" => read_co_fiscal_settings(tenant_settings).environment == "produccion",
+        "MX" => read_mx_fiscal_settings(tenant_settings).environment == "production",
+        "CL" => read_cl_fiscal_settings(tenant_settings).environment == "produccion",
+        _ => false,
+    };
+    if is_prod {
+        "production"
+    } else {
+        "habilitation"
+    }
+}
+
+fn format_fiscal_resolution(
+    number: &str,
+    prefix: &str,
+    from: i64,
+    to: i64,
+    valid_from: &str,
+    valid_until: &str,
+) -> String {
+    let from_day = colombian_day(valid_from).unwrap_or_else(|| valid_from.to_string());
+    let until_day = colombian_day(valid_until).unwrap_or_else(|| valid_until.to_string());
+    format!("{number} | {prefix} {from}-{to} | {from_day} - {until_day}")
+}
+
+fn percent_encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn encode_url_search_param(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte == b' ' {
+            out.push('+');
+        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn extract_sello_digital(provider_response: Option<&Value>) -> Option<&str> {
+    let obj = provider_response?.as_object()?;
+    let sello = obj
+        .get("sello")
+        .or_else(|| obj.get("selloDigital"))?
+        .as_str()?;
+    (!sello.is_empty()).then_some(sello)
+}
+
+fn build_fiscal_qr_payload(
+    country_code: &str,
+    maturity: &str,
+    environment: &str,
+    doc: &RawFiscalDocRow,
+    issuer_tax_id: &str,
+) -> Option<String> {
+    if maturity != "certified" {
+        return None;
+    }
+    if !matches!(doc.status.as_str(), "accepted" | "sent") {
+        return None;
+    }
+    if doc.cufe.is_empty() || doc.cufe.starts_with("pending-") {
+        return None;
+    }
+    match country_code.to_ascii_uppercase().as_str() {
+        "CO" => {
+            let host = if environment == "habilitation" {
+                "catalogo-vpfe-hab.dian.gov.co"
+            } else {
+                "catalogo-vpfe.dian.gov.co"
+            };
+            Some(format!(
+                "https://{host}/document/searchqr?documentkey={}",
+                percent_encode_uri_component(&doc.cufe)
+            ))
+        }
+        "MX" => {
+            let tt_raw = format!("{:.6}", doc.total_amount);
+            let (tt_int, tt_dec) = tt_raw.split_once('.').unwrap_or((&tt_raw, "000000"));
+            let tt = format!("{tt_int:0>10}.{tt_dec}");
+            let mut qs = format!(
+                "id={}&re={}&rr={}&tt={}",
+                encode_url_search_param(&doc.cufe),
+                encode_url_search_param(issuer_tax_id),
+                encode_url_search_param(&doc.buyer_tax_id),
+                encode_url_search_param(&tt),
+            );
+            if let Some(sello) = extract_sello_digital(doc.provider_response.as_ref()) {
+                let chars: Vec<char> = sello.chars().collect();
+                if chars.len() >= 8 {
+                    let tail: String = chars[chars.len() - 8..].iter().collect();
+                    qs.push_str("&fe=");
+                    qs.push_str(&encode_url_search_param(&tail));
+                }
+            }
+            Some(format!(
+                "https://verificacfdi.facturaelectronica.sat.gob.mx/?{qs}"
+            ))
+        }
+        _ => None,
+    }
+}
+
+struct RawFiscalDocRow {
+    id: String,
+    source: String,
+    kind: String,
+    cufe: String,
+    document_number: String,
+    ordinary_document_number: Option<String>,
+    contingency_type: Option<String>,
+    contingency_resolution_number: Option<String>,
+    status: String,
+    xml_ref: Option<String>,
+    provider_response: Option<Value>,
+    buyer_tax_id: String,
+    total_amount: f64,
+    emitted_at: String,
+    locale_code: Option<String>,
+    provider_id: String,
+    resolution_number: String,
+    resolution_prefix: String,
+    resolution_from: i64,
+    resolution_to: i64,
+    resolution_valid_from: String,
+    resolution_valid_until: String,
+}
+
+fn load_fiscal_documents_for_sale(
     conn: &Connection,
     tenant_id: &str,
     sale_id: &str,
-) -> Result<bool, DbError> {
-    let has_fiscal_doc: Option<String> = conn
-        .query_row(
-            "SELECT fd.id FROM fiscal_documents fd
-             WHERE fd.tenant_id = ?1
-               AND (
-                 (fd.source IN ('sale', 'void') AND fd.source_id = ?2)
-                 OR (fd.source = 'return' AND fd.source_id IN (
-                     SELECT sr.id FROM sale_returns sr
-                     WHERE sr.tenant_id = ?1 AND sr.sale_id = ?2
-                 ))
-               )
-             LIMIT 1",
-            params![tenant_id, sale_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if has_fiscal_doc.is_some() {
-        return Ok(true);
+    return_ids: &[String],
+) -> Result<Vec<Value>, DbError> {
+    let return_ids_json = serde_json::to_string(return_ids).unwrap_or_else(|_| "[]".into());
+    let mut stmt = conn.prepare_cached(
+        "SELECT
+            fd.id,
+            fd.source,
+            fd.kind,
+            fd.cufe,
+            fd.document_number,
+            NULLIF((
+                SELECT json_extract(fo.payload, '$.adapterInput.resolution.documentNumber')
+                FROM fiscal_outbox fo
+                WHERE fo.fiscal_document_id = fd.id AND fo.tenant_id = fd.tenant_id
+                ORDER BY fo.created_at
+                LIMIT 1
+            ), fd.document_number) AS ordinary_document_number,
+            json_extract(fd.provider_response, '$.contingencyType') AS contingency_type,
+            json_extract(fd.provider_response, '$.contingencyResolutionNumber') AS contingency_resolution_number,
+            fd.status,
+            fd.xml_ref,
+            fd.provider_response,
+            fd.buyer_tax_id,
+            fd.total_amount,
+            fd.emitted_at,
+            fd.locale_code,
+            fd.provider_id,
+            r.resolution_number,
+            r.prefix,
+            r.from_number,
+            r.to_number,
+            r.valid_from,
+            r.valid_until
+         FROM fiscal_documents fd
+         INNER JOIN fiscal_numbering_resolutions r
+           ON r.id = fd.resolution_id AND r.tenant_id = ?1
+         WHERE fd.tenant_id = ?1
+           AND (
+             (fd.source IN ('sale', 'void') AND fd.source_id = ?2)
+             OR (fd.source = 'return' AND fd.source_id IN (SELECT value FROM json_each(?3)))
+           )
+         ORDER BY fd.emitted_at ASC, fd.id ASC",
+    )?;
+
+    let raw_docs: Vec<RawFiscalDocRow> = stmt
+        .query_map(params![tenant_id, sale_id, return_ids_json], |r| {
+            let provider_resp_raw: Option<String> = r.get(10)?;
+            Ok(RawFiscalDocRow {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                kind: r.get(2)?,
+                cufe: r.get(3)?,
+                document_number: r.get(4)?,
+                ordinary_document_number: r.get(5)?,
+                contingency_type: r.get(6)?,
+                contingency_resolution_number: r.get(7)?,
+                status: r.get(8)?,
+                xml_ref: r.get(9)?,
+                provider_response: provider_resp_raw
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok()),
+                buyer_tax_id: r.get(11)?,
+                total_amount: r.get(12)?,
+                emitted_at: r.get(13)?,
+                locale_code: r.get(14)?,
+                provider_id: r.get(15)?,
+                resolution_number: r.get(16)?,
+                resolution_prefix: r.get(17)?,
+                resolution_from: r.get(18)?,
+                resolution_to: r.get(19)?,
+                resolution_valid_from: r.get(20)?,
+                resolution_valid_until: r.get(21)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if raw_docs.is_empty() {
+        return Ok(Vec::new());
     }
 
-    let has_transfer_lifecycle: Option<String> = conn
-        .query_row(
-            "SELECT id FROM sale_payments
-             WHERE tenant_id = ?1 AND sale_id = ?2
-               AND method = 'transfer' AND confirmation_status IS NOT NULL
-             LIMIT 1",
-            params![tenant_id, sale_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(has_transfer_lifecycle.is_some())
+    let locale = resolve_tenant_locale(conn, tenant_id)?;
+    let tenant_settings = read_tenant_settings_json(conn, tenant_id)?;
+
+    let mut out = Vec::with_capacity(raw_docs.len());
+    for doc in raw_docs {
+        let provider = describe_fiscal_provider(&doc.provider_id);
+        let country_code = provider.map(|(_, cc)| cc.to_string()).unwrap_or_else(|| {
+            resolve_fiscal_document_country_code(doc.locale_code.as_deref(), &locale.country_code)
+        });
+        let maturity = provider.map(|(m, _)| m).unwrap_or("mock");
+        let resolution = match (
+            doc.ordinary_document_number
+                .as_deref()
+                .filter(|s| !s.is_empty()),
+            doc.contingency_resolution_number
+                .as_deref()
+                .filter(|s| !s.is_empty()),
+        ) {
+            (Some(_), Some(contingency_res)) => contingency_res.to_string(),
+            _ => format_fiscal_resolution(
+                &doc.resolution_number,
+                &doc.resolution_prefix,
+                doc.resolution_from,
+                doc.resolution_to,
+                &doc.resolution_valid_from,
+                &doc.resolution_valid_until,
+            ),
+        };
+        let env = resolve_fiscal_verification_environment(&country_code, &tenant_settings);
+        let issuer_tax_id =
+            resolve_fiscal_issuer_tax_id(&country_code, &tenant_settings, tenant_id);
+        let qr_payload =
+            build_fiscal_qr_payload(&country_code, maturity, env, &doc, &issuer_tax_id);
+        let credit_due_date = if doc.source == "sale" && country_code == "CO" {
+            let mut due_stmt = conn.prepare_cached(
+                "SELECT MAX(
+                    json_extract(payload, '$.adapterInput.creditDueDate'),
+                    json_extract(payload, '$.adapterInput.issueDate')
+                 )
+                 FROM fiscal_outbox
+                 WHERE fiscal_document_id = ?1 AND tenant_id = ?2
+                 ORDER BY (cufe IS ?3) DESC, rowid DESC
+                 LIMIT 1",
+            )?;
+            due_stmt
+                .query_row(params![doc.id, tenant_id, doc.cufe], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .optional()?
+                .flatten()
+        } else {
+            None
+        };
+        let dto = SaleFiscalDocumentDto {
+            id: doc.id,
+            source: doc.source,
+            kind: doc.kind,
+            cufe: doc.cufe,
+            document_number: doc.document_number,
+            ordinary_document_number: doc.ordinary_document_number,
+            contingency_type: doc.contingency_type,
+            status: doc.status,
+            maturity,
+            xml_ref: doc.xml_ref,
+            resolution,
+            credit_due_date,
+            emitted_at: doc.emitted_at,
+            country_code,
+            qr_payload,
+        };
+        out.push(serde_json::to_value(dto).unwrap_or(Value::Null));
+    }
+    Ok(out)
 }
 
 /// Rebuilds the response of an already committed sale command from its stored reference.
@@ -698,11 +1018,6 @@ pub fn get_sale_record(
     let Some(mut sale) = header_opt else {
         return Ok(GetSaleRecordOutcome::NotFound);
     };
-
-    // Fast-check Strangler fallback triggers before hydrating lines and payments.
-    if sale_record_needs_fastify_fallback(conn, tenant_id, sale_id)? {
-        return Ok(GetSaleRecordOutcome::FallbackToFastify);
-    }
 
     // Load sale items in rowid order.
     let mut item_stmt = conn.prepare_cached(
@@ -1254,7 +1569,7 @@ pub fn get_sale_record(
          WHERE tenant_id = ?1 AND sale_id = ?2
          ORDER BY created_at ASC, id ASC",
     )?;
-    let payments: Vec<SalePaymentDto> = pay_stmt
+    let mut payments: Vec<SalePaymentDto> = pay_stmt
         .query_map(params![tenant_id, sale_id], |r| {
             let id: String = r.get(0)?;
             let amount: f64 = r.get(2)?;
@@ -1273,9 +1588,31 @@ pub fn get_sale_record(
                 destination_snapshot: dest_raw.and_then(|s| serde_json::from_str(&s).ok()),
                 returned_amount: ret_amt,
                 remaining_amount: round_money((amount - ret_amt).max(0.0)),
+                applied_amount: None,
+                surplus_amount: None,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+
+    let lifecycle_tenders: Vec<SaleTenderRef<'_>> = payments
+        .iter()
+        .filter(|p| p.method == "transfer" && p.confirmation_status.is_some())
+        .map(|p| SaleTenderRef {
+            id: p.id.as_str(),
+            amount: p.amount,
+            confirmation_status: p.confirmation_status.as_deref(),
+        })
+        .collect();
+    if !lifecycle_tenders.is_empty() {
+        let deposits_by_tender =
+            accumulate_sale_deposits(conn, tenant_id, sale_id, &lifecycle_tenders)?;
+        for payment in &mut payments {
+            if let Some(acc) = deposits_by_tender.get(&payment.id) {
+                payment.applied_amount = Some(acc.applied_amount);
+                payment.surplus_amount = Some(acc.surplus_amount);
+            }
+        }
+    }
 
     // Cash session metadata
     if let Some(ref cs_id) = sale.cash_session_id {
@@ -1323,12 +1660,14 @@ pub fn get_sale_record(
         sale.refund_amount = Some(latest.refund_amount);
         sale.returned_at = Some(latest.created_at.clone());
     }
+    let return_ids: Vec<String> = return_headers.iter().map(|r| r.id.clone()).collect();
+    let fiscal_documents = load_fiscal_documents_for_sale(conn, tenant_id, sale_id, &return_ids)?;
     sale.returned_amount = returned_amount;
     sale.returnable_amount = round_money((sale.total - returned_amount).max(0.0));
     sale.returns = return_headers;
     sale.items = items;
     sale.payments = payments;
-    sale.fiscal_documents = Vec::new();
+    sale.fiscal_documents = fiscal_documents;
 
     Ok(GetSaleRecordOutcome::Found(Box::new(sale)))
 }

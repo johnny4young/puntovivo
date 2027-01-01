@@ -35,7 +35,6 @@ use crate::sales_drafts::{
 };
 use crate::sales_read::{
     COMMAND_RESULT_REF_KEY, GetSaleRecordOutcome, SaleRecord, get_sale_record,
-    sale_record_needs_fastify_fallback,
 };
 use crate::sales_void::{VoidSaleError, credit_inventory_balance_and_valuation_in_tx};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -635,9 +634,6 @@ pub fn is_complete_draft_fast_path_eligible(
     input: &CompleteDraftInput,
 ) -> Result<bool, DbError> {
     if !is_complete_draft_fast_path_input(input) {
-        return Ok(false);
-    }
-    if sale_record_needs_fastify_fallback(conn, tenant_id, &input.sale_id)? {
         return Ok(false);
     }
 
