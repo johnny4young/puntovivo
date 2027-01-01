@@ -737,9 +737,14 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "inventory.approveCountSession"
         | "inventory.rejectCountSession" => Some(("inventory_count_sessions", "id")),
         "sales.quotePromotions" => Some(("sales", "saleId")),
-        "inventoryLots.adjustUntouchedUnitCost" | "inventoryLots.suggestDiscount" => {
-            Some(("inventory_lots", "lotId"))
-        }
+        "inventoryLots.adjustUntouchedUnitCost"
+        | "inventoryLots.suggestDiscount"
+        | "pharmacy.transitionLot"
+        | "pharmacy.destroyLot"
+        | "pharmacy.createRecall" => Some(("inventory_lots", "lotId")),
+        "pharmacy.fractionateLot" => Some(("inventory_lots", "sourceLotId")),
+        "pharmacy.revokeAuthorization" => Some(("pharmacy_professional_authorizations", "id")),
+        "pharmacy.revokeFneAuthorization" => Some(("pharmacy_fne_authorizations", "id")),
         "inventoryLots.dismissSuggestion" | "promotions.activateExpirySuggestion" => {
             Some(("price_suggestions", "suggestionId"))
         }
@@ -773,6 +778,22 @@ fn record_site_guard_for_path(path: &str) -> Option<(&'static str, &'static str)
         | "workforce.schedulePlans.regenerate"
         | "workforce.schedulePlans.discard"
         | "workforce.schedulePlans.publish" => Some(("employee_schedule_plans", "id")),
+        "peripherals.renderReceiptHtml"
+        | "peripherals.renderReceiptShare"
+        | "peripherals.buildReceiptBytes"
+        | "peripherals.printReceipt" => Some(("sales", "saleId")),
+        "peripherals.update"
+        | "peripherals.setActive"
+        | "peripherals.test"
+        | "peripherals.remove" => Some(("site_peripherals", "id")),
+        "peripherals.retryHardwareOutbox" => Some(("hardware_outbox", "id")),
+        "payments.walletChargeStatus" | "payments.cancelWalletCharge" => {
+            Some(("payment_outbox", "chargeId"))
+        }
+        "payments.presentation" | "payments.closePresentation" => {
+            Some(("payment_outbox", "presentationId"))
+        }
+        "payments.retryOutbox" | "payments.markSettled" => Some(("payment_outbox", "outboxId")),
         _ => None,
     }
 }
@@ -797,26 +818,40 @@ fn is_optional_site_filter_path(path: &str) -> bool {
             | "inventoryTransformations.listRecipes"
             | "kds.list"
             | "managerApprovals.queue"
+            | "payments.pendingTransfers"
+            | "payments.transferReconciliation"
             | "registerIncidents.listOpen"
             | "sales.listDrafts"
             | "sequentials.list"
             | "workforce.assignments"
             | "workforce.contracts.list"
             | "workforce.timeOff.list"
+            | "pharmacy.listAuthorizations"
+            | "pharmacy.listFneAuthorizations"
+            | "pharmacy.listFractionations"
     )
 }
 
 fn is_business_wide_procedure(path: &str) -> bool {
-    matches!(
+    if matches!(
         path,
-        "companion.snapshot"
-            | "operations.morningRecap"
-            | "payments.listProposals"
-            | "payments.methodBreakdown"
-            | "payments.peekOutbox"
-            | "payments.reconciliation"
-            | "payments.reviewProposal"
-    )
+        "events.getContract" | "sync.getContract" | "sync.push" | "sync.status"
+    ) {
+        return false;
+    }
+    path.starts_with("events.")
+        || path.starts_with("sync.")
+        || path.starts_with("workforce.payroll.")
+        || matches!(
+            path,
+            "companion.snapshot"
+                | "operations.morningRecap"
+                | "payments.listProposals"
+                | "payments.methodBreakdown"
+                | "payments.peekOutbox"
+                | "payments.reconciliation"
+                | "payments.reviewProposal"
+        )
 }
 
 /// Centralized paired-terminal site confinement mirroring `confineToPairedSite`

@@ -3,10 +3,9 @@
 
 use pv_db::inventory_lots::{
     AdjustUntouchedUnitCostInput, InventoryLotsError, LotCommandMeta, ReceiveLotCommandInput,
-    ReceiveLotCommandOutcome, adjust_untouched_lot_unit_cost, create_expiry_suggestion,
-    dismiss_suggestion, ensure_tenant_site_exists, is_valid_iso_date_field,
-    list_active_suggestions, list_expiring_lots, list_lots_for_product, needs_fne_fastify_fallback,
-    receive_lot_command,
+    ReceiveLotResult, adjust_untouched_lot_unit_cost, create_expiry_suggestion, dismiss_suggestion,
+    ensure_tenant_site_exists, is_valid_iso_date_field, list_active_suggestions,
+    list_expiring_lots, list_lots_for_product, receive_lot_command,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,9 +13,8 @@ use serde_json::{Value, json};
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
-    CriticalCommandGate, JournalEffect, abort_critical_command_for_fallback,
-    begin_critical_command_async, finish_critical_command_err, finish_critical_command_err_async,
-    finish_critical_command_ok,
+    CriticalCommandGate, JournalEffect, begin_critical_command_async, finish_critical_command_err,
+    finish_critical_command_err_async, finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
@@ -187,32 +185,6 @@ pub async fn receive(
             Err(err) => return ProcedureOutcome::Handled(Err(err)),
         };
 
-    // Check FNE controlled-medicine fallback before reserving idempotency key.
-    if let Some(ref preview) = parsed_preview
-        && !preview.site_id.is_empty()
-        && !preview.product_id.is_empty()
-    {
-        let db = state.db.clone();
-        let tid = tenant_id.clone();
-        let sid = preview.site_id.clone();
-        let pid = preview.product_id.clone();
-        let fallback_check = tokio::task::spawn_blocking(move || {
-            db.with_conn(|conn| needs_fne_fastify_fallback(conn, &tid, &sid, &pid).map_err(map_err))
-        })
-        .await;
-        match fallback_check {
-            Ok(Ok(true)) => return ProcedureOutcome::FallbackToFastify,
-            Ok(Ok(false)) => {}
-            Ok(Err(err)) => return ProcedureOutcome::Handled(Err(err)),
-            Err(e) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::InternalServerError,
-                    format!("task join: {e}"),
-                )));
-            }
-        }
-    }
-
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let cmd = match begin_critical_command_async(
         &state.db,
@@ -334,7 +306,7 @@ pub async fn receive(
     let anchor = state.audit_anchor.clone();
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let exec = db.with_conn(|conn| -> Result<ReceiveLotCommandOutcome, TrpcError> {
+        let exec = db.with_conn(|conn| -> Result<ReceiveLotResult, TrpcError> {
             ensure_site_sync(conn, &tenant_id, &cmd_input.site_id)?;
             let meta = LotCommandMeta {
                 lookup: cmd.lookup(&tenant_id, "inventoryLots.receive"),
@@ -355,7 +327,7 @@ pub async fn receive(
             .map_err(map_err)
         });
         match exec {
-            Ok(ReceiveLotCommandOutcome::Executed(lot)) => {
+            Ok(lot) => {
                 let val = match serde_json::to_value(&lot) {
                     Ok(v) => v,
                     Err(e) => {
@@ -379,10 +351,6 @@ pub async fn receive(
                     }],
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
-            }
-            Ok(ReceiveLotCommandOutcome::FallbackToFastify) => {
-                abort_critical_command_for_fallback(&db, &tenant_id, "inventoryLots.receive", &cmd);
-                ProcedureOutcome::FallbackToFastify
             }
             Err(err) => {
                 finish_critical_command_err(&db, &tenant_id, "inventoryLots.receive", &cmd, &err);

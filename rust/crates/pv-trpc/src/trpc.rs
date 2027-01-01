@@ -576,8 +576,153 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ),
     ("workforce.schedulePlans.discard", ProcedureKind::Mutation),
     ("workforce.schedulePlans.publish", ProcedureKind::Mutation),
+    ("workforce.payroll.policy.status", ProcedureKind::Query),
+    (
+        "workforce.payroll.policy.setAnnualOverride",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.payroll.profiles.list", ProcedureKind::Query),
+    ("workforce.payroll.profiles.get", ProcedureKind::Query),
+    ("workforce.payroll.profiles.events", ProcedureKind::Query),
+    ("workforce.payroll.profiles.create", ProcedureKind::Mutation),
+    ("workforce.payroll.profiles.end", ProcedureKind::Mutation),
+    (
+        "workforce.payroll.profiles.replace",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.payroll.profiles.void", ProcedureKind::Mutation),
+    ("workforce.payroll.periods.list", ProcedureKind::Query),
+    ("workforce.payroll.periods.get", ProcedureKind::Query),
+    ("workforce.payroll.periods.create", ProcedureKind::Mutation),
+    ("workforce.payroll.periods.close", ProcedureKind::Mutation),
+    ("workforce.payroll.runs.list", ProcedureKind::Query),
+    ("workforce.payroll.runs.get", ProcedureKind::Query),
+    ("workforce.payroll.runs.revision", ProcedureKind::Query),
+    ("workforce.payroll.runs.preparation", ProcedureKind::Query),
+    ("workforce.payroll.runs.create", ProcedureKind::Mutation),
+    (
+        "workforce.payroll.runs.recalculate",
+        ProcedureKind::Mutation,
+    ),
+    ("workforce.payroll.runs.review", ProcedureKind::Mutation),
+    ("workforce.payroll.runs.approve", ProcedureKind::Mutation),
     ("operations.acknowledgeAlert", ProcedureKind::Mutation),
     ("operations.retryAlertDelivery", ProcedureKind::Mutation),
+    ("ownerPush.status", ProcedureKind::Query),
+    ("ownerPush.subscribe", ProcedureKind::Mutation),
+    ("ownerPush.unsubscribe", ProcedureKind::Mutation),
+    ("events.getContract", ProcedureKind::Query),
+    ("events.listSubscriptions", ProcedureKind::Query),
+    ("events.createSubscription", ProcedureKind::Mutation),
+    ("events.disableSubscription", ProcedureKind::Mutation),
+    ("events.revokeSubscription", ProcedureKind::Mutation),
+    ("events.listDeliveries", ProcedureKind::Query),
+    ("events.retryDelivery", ProcedureKind::Mutation),
+    ("events.peekOutbox", ProcedureKind::Query),
+    ("sync.getContract", ProcedureKind::Query),
+    ("sync.status", ProcedureKind::Query),
+    ("sync.pull", ProcedureKind::Query),
+    ("sync.listQueue", ProcedureKind::Query),
+    ("sync.addToQueue", ProcedureKind::Mutation),
+    ("sync.removeFromQueue", ProcedureKind::Mutation),
+    ("sync.listConflicts", ProcedureKind::Query),
+    ("sync.resolve", ProcedureKind::Mutation),
+    ("sync.push", ProcedureKind::Mutation),
+    ("sync.peekOutbox", ProcedureKind::Query),
+    ("sync.retry", ProcedureKind::Mutation),
+    ("peripherals.list", ProcedureKind::Query),
+    ("peripherals.activeForSite", ProcedureKind::Query),
+    ("peripherals.renderReceiptHtml", ProcedureKind::Query),
+    ("peripherals.renderReceiptShare", ProcedureKind::Query),
+    ("peripherals.buildReceiptBytes", ProcedureKind::Query),
+    ("peripherals.buildDrawerKickBytes", ProcedureKind::Mutation),
+    ("peripherals.peekHardwareOutbox", ProcedureKind::Query),
+    ("peripherals.register", ProcedureKind::Mutation),
+    ("peripherals.update", ProcedureKind::Mutation),
+    ("peripherals.setActive", ProcedureKind::Mutation),
+    ("peripherals.test", ProcedureKind::Mutation),
+    ("peripherals.remove", ProcedureKind::Mutation),
+    ("peripherals.printReceipt", ProcedureKind::Mutation),
+    ("peripherals.kickCashDrawer", ProcedureKind::Mutation),
+    ("peripherals.retryHardwareOutbox", ProcedureKind::Mutation),
+    ("fiscalSettings.getByCountry", ProcedureKind::Query),
+    ("fiscalSettings.getActiveCaf", ProcedureKind::Query),
+    ("fiscalSettings.updateCo", ProcedureKind::Mutation),
+    ("fiscalSettings.updateMx", ProcedureKind::Mutation),
+    ("fiscalSettings.updateCl", ProcedureKind::Mutation),
+    ("fiscalSettings.checkDianClock", ProcedureKind::Mutation),
+    ("products.embeddingHealth", ProcedureKind::Query),
+    ("products.semanticSearch", ProcedureKind::Query),
+    ("products.regenerateEmbeddings", ProcedureKind::Mutation),
+    ("products.suggestCategory", ProcedureKind::Mutation),
+    ("upload.uploadInvoice", ProcedureKind::Mutation),
+    ("externalOrders.connectors", ProcedureKind::Query),
+    ("externalOrders.createConnector", ProcedureKind::Mutation),
+    ("externalOrders.updateConnector", ProcedureKind::Mutation),
+    ("externalOrders.list", ProcedureKind::Query),
+    ("externalOrders.get", ProcedureKind::Query),
+    ("externalOrders.quote", ProcedureKind::Query),
+    ("externalOrders.receive", ProcedureKind::Mutation),
+    ("externalOrders.accept", ProcedureKind::Mutation),
+    ("externalOrders.reject", ProcedureKind::Mutation),
+    (
+        "externalOrders.resolveCancellation",
+        ProcedureKind::Mutation,
+    ),
+    ("payments.getContract", ProcedureKind::Query),
+    ("payments.peekOutbox", ProcedureKind::Query),
+    ("payments.retryOutbox", ProcedureKind::Mutation),
+    ("payments.markSettled", ProcedureKind::Mutation),
+    ("payments.reconciliation", ProcedureKind::Query),
+    ("payments.methodBreakdown", ProcedureKind::Query),
+    ("payments.listProposals", ProcedureKind::Query),
+    ("payments.reviewProposal", ProcedureKind::Mutation),
+    ("payments.pendingTransfers", ProcedureKind::Query),
+    ("payments.transferReconciliation", ProcedureKind::Query),
+    ("payments.registerManualDeposit", ProcedureKind::Mutation),
+    (
+        "payments.resolveTransferReconciliation",
+        ProcedureKind::Mutation,
+    ),
+    ("payments.startPresentation", ProcedureKind::Mutation),
+    ("payments.presentation", ProcedureKind::Query),
+    ("payments.openPresentations", ProcedureKind::Query),
+    ("payments.closePresentation", ProcedureKind::Mutation),
+    ("payments.linkPresentation", ProcedureKind::Mutation),
+    ("payments.startWalletCharge", ProcedureKind::Mutation),
+    ("payments.walletChargeStatus", ProcedureKind::Query),
+    ("payments.cancelWalletCharge", ProcedureKind::Mutation),
+    ("pharmacy.context", ProcedureKind::Query),
+    ("pharmacy.checkoutRequirements", ProcedureKind::Query),
+    ("pharmacy.genericAlternatives", ProcedureKind::Query),
+    ("pharmacy.listAuthorizations", ProcedureKind::Query),
+    ("pharmacy.createAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.revokeAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.listEvidence", ProcedureKind::Query),
+    ("pharmacy.recordEvidence", ProcedureKind::Mutation),
+    ("pharmacy.approveEvidence", ProcedureKind::Mutation),
+    ("pharmacy.revokeEvidence", ProcedureKind::Mutation),
+    ("pharmacy.listRecalls", ProcedureKind::Query),
+    ("pharmacy.getRecall", ProcedureKind::Query),
+    ("pharmacy.affectedSales", ProcedureKind::Query),
+    ("pharmacy.createRecall", ProcedureKind::Mutation),
+    ("pharmacy.closeRecall", ProcedureKind::Mutation),
+    ("pharmacy.transitionLot", ProcedureKind::Mutation),
+    ("pharmacy.destroyLot", ProcedureKind::Mutation),
+    ("pharmacy.fractionateLot", ProcedureKind::Mutation),
+    ("pharmacy.listFractionations", ProcedureKind::Query),
+    ("pharmacy.recordEnvironmentalLog", ProcedureKind::Mutation),
+    ("pharmacy.listEnvironmentalLogs", ProcedureKind::Query),
+    ("pharmacy.getEnvironmentalReport", ProcedureKind::Query),
+    ("pharmacy.importInvimaCatalog", ProcedureKind::Mutation),
+    ("pharmacy.searchInvimaCatalog", ProcedureKind::Query),
+    ("pharmacy.listFneAuthorizations", ProcedureKind::Query),
+    ("pharmacy.createFneAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.revokeFneAuthorization", ProcedureKind::Mutation),
+    ("pharmacy.getFneMonthlyReport", ProcedureKind::Query),
+    ("pharmacy.listCustomerAllergies", ProcedureKind::Query),
+    ("pharmacy.addCustomerAllergy", ProcedureKind::Mutation),
+    ("pharmacy.removeCustomerAllergy", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -929,6 +1074,7 @@ async fn dispatch_rust_procedure(
     // Same order as `tenantProcedure`: settle identity before reading the input.
     if path != "health.check"
         && path != "observability.reportWebVital"
+        && path != "externalOrders.receive"
         && !path.starts_with("auth.")
         && let Err(err) = require_tenant(&state.db, ctx, path, None)
     {
@@ -1835,6 +1981,284 @@ async fn dispatch_rust_procedure(
         }
         "workforce.schedulePlans.publish" => {
             procedures::workforce_schedule_plans::publish(state, ctx, input).await
+        }
+        "workforce.payroll.policy.status" => {
+            procedures::workforce_payroll::policy_status(state, ctx).await
+        }
+        "workforce.payroll.policy.setAnnualOverride" => {
+            procedures::workforce_payroll::policy_set_annual_override(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.list" => {
+            procedures::workforce_payroll::profiles_list(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.get" => {
+            procedures::workforce_payroll::profiles_get(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.events" => {
+            procedures::workforce_payroll::profiles_events(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.create" => {
+            procedures::workforce_payroll::profiles_create(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.end" => {
+            procedures::workforce_payroll::profiles_end(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.replace" => {
+            procedures::workforce_payroll::profiles_replace(state, ctx, input).await
+        }
+        "workforce.payroll.profiles.void" => {
+            procedures::workforce_payroll::profiles_void(state, ctx, input).await
+        }
+        "workforce.payroll.periods.list" => {
+            procedures::workforce_payroll::periods_list(state, ctx, input).await
+        }
+        "workforce.payroll.periods.get" => {
+            procedures::workforce_payroll::periods_get(state, ctx, input).await
+        }
+        "workforce.payroll.periods.create" => {
+            procedures::workforce_payroll::periods_create(state, ctx, input).await
+        }
+        "workforce.payroll.periods.close" => {
+            procedures::workforce_payroll::periods_close(state, ctx, input).await
+        }
+        "workforce.payroll.runs.list" => {
+            procedures::workforce_payroll::runs_list(state, ctx, input).await
+        }
+        "workforce.payroll.runs.get" => {
+            procedures::workforce_payroll::runs_get(state, ctx, input).await
+        }
+        "workforce.payroll.runs.revision" => {
+            procedures::workforce_payroll::runs_revision(state, ctx, input).await
+        }
+        "workforce.payroll.runs.preparation" => {
+            procedures::workforce_payroll::runs_preparation(state, ctx, input).await
+        }
+        "workforce.payroll.runs.create" => {
+            procedures::workforce_payroll::runs_create(state, ctx, input).await
+        }
+        "workforce.payroll.runs.recalculate" => {
+            procedures::workforce_payroll::runs_recalculate(state, ctx, input).await
+        }
+        "workforce.payroll.runs.review" => {
+            procedures::workforce_payroll::runs_review(state, ctx, input).await
+        }
+        "workforce.payroll.runs.approve" => {
+            procedures::workforce_payroll::runs_approve(state, ctx, input).await
+        }
+        "ownerPush.status" => procedures::owner_push::status(state, ctx, input).await,
+        "ownerPush.subscribe" => procedures::owner_push::subscribe(state, ctx, input).await,
+        "ownerPush.unsubscribe" => procedures::owner_push::unsubscribe(state, ctx, input).await,
+        "events.getContract" => procedures::events::get_contract(state, ctx).await,
+        "events.listSubscriptions" => procedures::events::list_subscriptions(state, ctx).await,
+        "events.createSubscription" => {
+            procedures::events::create_subscription(state, ctx, input).await
+        }
+        "events.disableSubscription" => {
+            procedures::events::disable_subscription(state, ctx, input).await
+        }
+        "events.revokeSubscription" => {
+            procedures::events::revoke_subscription(state, ctx, input).await
+        }
+        "events.listDeliveries" => procedures::events::list_deliveries(state, ctx, input).await,
+        "events.retryDelivery" => procedures::events::retry_delivery(state, ctx, input).await,
+        "events.peekOutbox" => procedures::events::peek_outbox(state, ctx, input).await,
+        "sync.getContract" => procedures::sync::get_contract(state, ctx).await,
+        "sync.status" => procedures::sync::status(state, ctx).await,
+        "sync.pull" => procedures::sync::pull(state, ctx, input).await,
+        "sync.listQueue" => procedures::sync::list_queue(state, ctx, input).await,
+        "sync.addToQueue" => procedures::sync::add_to_queue(state, ctx, input).await,
+        "sync.removeFromQueue" => procedures::sync::remove_from_queue(state, ctx, input).await,
+        "sync.listConflicts" => procedures::sync::list_conflicts(state, ctx, input).await,
+        "sync.resolve" => procedures::sync::resolve(state, ctx, input).await,
+        "sync.push" => procedures::sync::push(state, ctx, input).await,
+        "sync.peekOutbox" => procedures::sync::peek_outbox(state, ctx, input).await,
+        "sync.retry" => procedures::sync::retry(state, ctx, input).await,
+        "peripherals.list" => procedures::peripherals::list(state, ctx, input).await,
+        "peripherals.activeForSite" => {
+            procedures::peripherals::active_for_site(state, ctx, input).await
+        }
+        "peripherals.renderReceiptHtml" => {
+            procedures::peripherals::render_receipt_html(state, ctx, input).await
+        }
+        "peripherals.renderReceiptShare" => {
+            procedures::peripherals::render_receipt_share(state, ctx, input).await
+        }
+        "peripherals.buildReceiptBytes" => {
+            procedures::peripherals::build_receipt_bytes(state, ctx, input).await
+        }
+        "peripherals.buildDrawerKickBytes" => {
+            procedures::peripherals::build_drawer_kick_bytes(state, ctx, input).await
+        }
+        "peripherals.peekHardwareOutbox" => {
+            procedures::peripherals::peek_hardware_outbox_proc(state, ctx, input).await
+        }
+        "peripherals.register" => procedures::peripherals::register(state, ctx, input).await,
+        "peripherals.update" => procedures::peripherals::update(state, ctx, input).await,
+        "peripherals.setActive" => procedures::peripherals::set_active(state, ctx, input).await,
+        "peripherals.test" => procedures::peripherals::test(state, ctx, input).await,
+        "peripherals.remove" => procedures::peripherals::remove(state, ctx, input).await,
+        "peripherals.printReceipt" => {
+            procedures::peripherals::print_receipt(state, ctx, input).await
+        }
+        "peripherals.kickCashDrawer" => {
+            procedures::peripherals::kick_cash_drawer(state, ctx, input).await
+        }
+        "peripherals.retryHardwareOutbox" => {
+            procedures::peripherals::retry_hardware_outbox_proc(state, ctx, input).await
+        }
+        "fiscalSettings.getByCountry" => {
+            procedures::fiscal_settings::get_by_country(state, ctx, input)
+        }
+        "fiscalSettings.getActiveCaf" => {
+            procedures::fiscal_settings::get_active_caf(state, ctx, input)
+        }
+        "fiscalSettings.updateCo" => procedures::fiscal_settings::update_co(state, ctx, input),
+        "fiscalSettings.updateMx" => procedures::fiscal_settings::update_mx(state, ctx, input),
+        "fiscalSettings.updateCl" => procedures::fiscal_settings::update_cl(state, ctx, input),
+        "fiscalSettings.checkDianClock" => {
+            procedures::fiscal_settings::check_dian_clock(state, ctx).await
+        }
+        "products.embeddingHealth" => procedures::product_semantic::embedding_health(state, ctx),
+        "products.semanticSearch" => {
+            procedures::product_semantic::semantic_search(state, ctx, input)
+        }
+        "products.regenerateEmbeddings" => {
+            procedures::product_semantic::regenerate_embeddings(state, ctx)
+        }
+        "products.suggestCategory" => {
+            procedures::product_semantic::suggest_category(state, ctx, input)
+        }
+        "upload.uploadInvoice" => procedures::upload::upload_invoice(state, ctx, input),
+        "externalOrders.connectors" => {
+            procedures::external_orders::connectors(state, ctx, input).await
+        }
+        "externalOrders.createConnector" => {
+            procedures::external_orders::create_connector(state, ctx, input).await
+        }
+        "externalOrders.updateConnector" => {
+            procedures::external_orders::update_connector(state, ctx, input).await
+        }
+        "externalOrders.list" => procedures::external_orders::list(state, ctx, input).await,
+        "externalOrders.get" => procedures::external_orders::get(state, ctx, input).await,
+        "externalOrders.quote" => procedures::external_orders::quote(state, ctx, input).await,
+        "externalOrders.receive" => procedures::external_orders::receive(state, ctx, input).await,
+        "externalOrders.accept" => procedures::external_orders::accept(state, ctx, input).await,
+        "externalOrders.reject" => procedures::external_orders::reject(state, ctx, input).await,
+        "externalOrders.resolveCancellation" => {
+            procedures::external_orders::resolve_cancellation(state, ctx, input).await
+        }
+        "payments.getContract" => procedures::payments::get_contract(state, ctx).await,
+        "payments.peekOutbox" => procedures::payments::peek_outbox(state, ctx, input).await,
+        "payments.retryOutbox" => procedures::payments::retry_outbox(state, ctx, input).await,
+        "payments.markSettled" => procedures::payments::mark_settled(state, ctx, input).await,
+        "payments.reconciliation" => procedures::payments::reconciliation(state, ctx, input).await,
+        "payments.methodBreakdown" => {
+            procedures::payments::method_breakdown(state, ctx, input).await
+        }
+        "payments.listProposals" => procedures::payments::list_proposals(state, ctx, input).await,
+        "payments.reviewProposal" => procedures::payments::review_proposal(state, ctx, input).await,
+        "payments.pendingTransfers" => {
+            procedures::payments::pending_transfers(state, ctx, input).await
+        }
+        "payments.transferReconciliation" => {
+            procedures::payments::transfer_reconciliation(state, ctx, input).await
+        }
+        "payments.registerManualDeposit" => {
+            procedures::payments::register_manual_deposit(state, ctx, input).await
+        }
+        "payments.resolveTransferReconciliation" => {
+            procedures::payments::resolve_transfer_reconciliation(state, ctx, input).await
+        }
+        "payments.startPresentation" => {
+            procedures::payments::start_presentation(state, ctx, input).await
+        }
+        "payments.presentation" => procedures::payments::presentation(state, ctx, input).await,
+        "payments.openPresentations" => {
+            procedures::payments::open_presentations(state, ctx, input).await
+        }
+        "payments.closePresentation" => {
+            procedures::payments::close_presentation(state, ctx, input).await
+        }
+        "payments.linkPresentation" => {
+            procedures::payments::link_presentation(state, ctx, input).await
+        }
+        "payments.startWalletCharge" => {
+            procedures::payments::start_wallet_charge_proc(state, ctx, input).await
+        }
+        "payments.walletChargeStatus" => {
+            procedures::payments::wallet_charge_status(state, ctx, input).await
+        }
+        "payments.cancelWalletCharge" => {
+            procedures::payments::cancel_wallet_charge_proc(state, ctx, input).await
+        }
+        "pharmacy.context" => procedures::pharmacy::context(state, ctx).await,
+        "pharmacy.checkoutRequirements" => {
+            procedures::pharmacy::checkout_requirements(state, ctx, input).await
+        }
+        "pharmacy.genericAlternatives" => {
+            procedures::pharmacy::generic_alternatives(state, ctx, input).await
+        }
+        "pharmacy.listAuthorizations" => {
+            procedures::pharmacy::list_authorizations(state, ctx, input).await
+        }
+        "pharmacy.createAuthorization" => {
+            procedures::pharmacy::create_authorization(state, ctx, input).await
+        }
+        "pharmacy.revokeAuthorization" => {
+            procedures::pharmacy::revoke_authorization(state, ctx, input).await
+        }
+        "pharmacy.listEvidence" => procedures::pharmacy::list_evidence(state, ctx, input).await,
+        "pharmacy.recordEvidence" => procedures::pharmacy::record_evidence(state, ctx, input).await,
+        "pharmacy.approveEvidence" => {
+            procedures::pharmacy::approve_evidence(state, ctx, input).await
+        }
+        "pharmacy.revokeEvidence" => procedures::pharmacy::revoke_evidence(state, ctx, input).await,
+        "pharmacy.listRecalls" => procedures::pharmacy::list_recalls(state, ctx, input).await,
+        "pharmacy.getRecall" => procedures::pharmacy::get_recall(state, ctx, input).await,
+        "pharmacy.affectedSales" => procedures::pharmacy::affected_sales(state, ctx, input).await,
+        "pharmacy.createRecall" => procedures::pharmacy::create_recall(state, ctx, input).await,
+        "pharmacy.closeRecall" => procedures::pharmacy::close_recall(state, ctx, input).await,
+        "pharmacy.transitionLot" => procedures::pharmacy::transition_lot(state, ctx, input).await,
+        "pharmacy.destroyLot" => procedures::pharmacy::destroy_lot(state, ctx, input).await,
+        "pharmacy.fractionateLot" => procedures::pharmacy::fractionate_lot(state, ctx, input).await,
+        "pharmacy.listFractionations" => {
+            procedures::pharmacy::list_fractionations(state, ctx, input).await
+        }
+        "pharmacy.recordEnvironmentalLog" => {
+            procedures::pharmacy::record_environmental_log(state, ctx, input).await
+        }
+        "pharmacy.listEnvironmentalLogs" => {
+            procedures::pharmacy::list_environmental_logs(state, ctx, input).await
+        }
+        "pharmacy.getEnvironmentalReport" => {
+            procedures::pharmacy::get_environmental_report(state, ctx, input).await
+        }
+        "pharmacy.importInvimaCatalog" => {
+            procedures::pharmacy::import_invima_catalog(state, ctx, input).await
+        }
+        "pharmacy.searchInvimaCatalog" => {
+            procedures::pharmacy::search_invima_catalog(state, ctx, input).await
+        }
+        "pharmacy.listFneAuthorizations" => {
+            procedures::pharmacy::list_fne_authorizations(state, ctx, input).await
+        }
+        "pharmacy.createFneAuthorization" => {
+            procedures::pharmacy::create_fne_authorization(state, ctx, input).await
+        }
+        "pharmacy.revokeFneAuthorization" => {
+            procedures::pharmacy::revoke_fne_authorization(state, ctx, input).await
+        }
+        "pharmacy.getFneMonthlyReport" => {
+            procedures::pharmacy::get_fne_monthly_report(state, ctx, input).await
+        }
+        "pharmacy.listCustomerAllergies" => {
+            procedures::pharmacy::list_customer_allergies(state, ctx, input).await
+        }
+        "pharmacy.addCustomerAllergy" => {
+            procedures::pharmacy::add_customer_allergy(state, ctx, input).await
+        }
+        "pharmacy.removeCustomerAllergy" => {
+            procedures::pharmacy::remove_customer_allergy(state, ctx, input).await
         }
         _ => {
             if let Some((router, operation)) = path.split_once('.')

@@ -2734,6 +2734,7 @@ dependencies = [
  "icu_properties",
  "qrcode",
  "rand 0.8.8",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

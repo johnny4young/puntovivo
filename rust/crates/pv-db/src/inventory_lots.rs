@@ -28,6 +28,11 @@ use crate::locale::{
     assert_tenant_business_clock_current, resolve_tenant_business_clock,
 };
 use crate::money::round_money;
+use crate::pharmacy::PharmacyError;
+use crate::pharmacy_compliance::{
+    FneLedgerMovement, FneLedgerScope, append_fne_ledger_entry_in_tx,
+    find_effective_fne_authorization,
+};
 use crate::provider_payables::find_linked_payable_invoice_id;
 use crate::sales_create::allocate_inventory_value_cents;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -73,6 +78,57 @@ pub enum InventoryLotsError {
 impl From<DbError> for InventoryLotsError {
     fn from(value: DbError) -> Self {
         Self::Db(value)
+    }
+}
+
+impl From<PharmacyError> for InventoryLotsError {
+    fn from(value: PharmacyError) -> Self {
+        match value {
+            PharmacyError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::NotFound {
+                error_code,
+                message,
+                details,
+            } => Self::NotFound {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::Forbidden {
+                error_code,
+                message,
+                ..
+            } => Self::Forbidden {
+                error_code,
+                message,
+            },
+            PharmacyError::Conflict {
+                error_code,
+                message,
+                details,
+            } => Self::Conflict {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::PreconditionFailed {
+                error_code,
+                message,
+                ..
+            } => Self::PreconditionFailed {
+                error_code,
+                message,
+            },
+            PharmacyError::Db(err) => Self::Db(err),
+        }
     }
 }
 
@@ -1550,119 +1606,6 @@ fn apply_recall_custody_overlays_in_tx(
     })
 }
 
-fn has_active_fne_authorization_candidate(
-    conn: &Connection,
-    tenant_id: &str,
-    site_id: &str,
-    country_code: &str,
-    business_date: &str,
-) -> Result<bool, DbError> {
-    let found: Option<String> = conn
-        .query_row(
-            "SELECT a.id
-             FROM pharmacy_fne_authorizations a
-             INNER JOIN users u
-               ON u.id = a.responsible_user_id AND u.tenant_id = ?1 AND u.is_active = 1
-             WHERE a.tenant_id = ?1
-               AND a.country_code = ?2
-               AND a.status = 'active'
-               AND a.valid_from <= ?3
-               AND (a.valid_until IS NULL OR a.valid_until >= ?3)
-               AND (a.site_id IS NULL OR a.site_id = ?4)
-             LIMIT 1",
-            params![tenant_id, country_code, business_date, site_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn append_fne_receipt_ledger_in_tx(
-    tx: &Transaction<'_>,
-    tenant_id: &str,
-    site_id: &str,
-    product_id: &str,
-    lot_id: &str,
-    lot_number: &str,
-    business_date: &str,
-    quantity_delta: f64,
-    actor_id: &str,
-    notes: &str,
-    occurred_at: &str,
-) -> Result<(), DbError> {
-    let delta = round_quantity(quantity_delta, 12);
-    let lot_stock: f64 = tx.query_row(
-        "SELECT COALESCE(SUM(on_hand), 0) FROM inventory_lots
-         WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3",
-        params![tenant_id, site_id, product_id],
-        |r| r.get(0),
-    )?;
-    let balance_before = round_quantity(lot_stock - delta, 12);
-    let prev_balance: Option<f64> = tx
-        .query_row(
-            "SELECT balance_after FROM pharmacy_fne_ledger
-             WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3
-             ORDER BY rowid DESC LIMIT 1",
-            params![tenant_id, site_id, product_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let ledger_before = prev_balance.unwrap_or(0.0);
-    let gap = round_quantity(balance_before - ledger_before, 12);
-    if gap != 0.0 {
-        let gap_type = if prev_balance.is_none() && gap > 0.0 {
-            "opening_balance"
-        } else {
-            "reconciliation"
-        };
-        tx.execute(
-            "INSERT INTO pharmacy_fne_ledger (
-                id, tenant_id, site_id, product_id, lot_id, lot_number,
-                business_date, movement_type, quantity_delta, balance_after,
-                fne_authorization_id, sale_id, evidence_id, retained_formula_digest,
-                actor_id, notes, occurred_at, created_at
-             ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, ?8, NULL, NULL, NULL, NULL, ?9, NULL, ?10, ?10)",
-            params![
-                nanoid_21(),
-                tenant_id,
-                site_id,
-                product_id,
-                business_date,
-                gap_type,
-                gap,
-                balance_before,
-                actor_id,
-                occurred_at,
-            ],
-        )?;
-    }
-    let balance_after = round_quantity(balance_before + delta, 12);
-    tx.execute(
-        "INSERT INTO pharmacy_fne_ledger (
-            id, tenant_id, site_id, product_id, lot_id, lot_number,
-            business_date, movement_type, quantity_delta, balance_after,
-            fne_authorization_id, sale_id, evidence_id, retained_formula_digest,
-            actor_id, notes, occurred_at, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'receipt', ?8, ?9, NULL, NULL, NULL, NULL, ?10, ?11, ?12, ?12)",
-        params![
-            nanoid_21(),
-            tenant_id,
-            site_id,
-            product_id,
-            lot_id,
-            lot_number,
-            business_date,
-            delta,
-            balance_after,
-            actor_id,
-            notes,
-            occurred_at,
-        ],
-    )?;
-    Ok(())
-}
-
 // ============================================================================
 // 1. inventoryLots.receive
 // ============================================================================
@@ -1678,12 +1621,6 @@ pub struct ReceiveLotCommandInput {
     pub notes: Option<String>,
 }
 
-#[derive(Debug)]
-pub enum ReceiveLotCommandOutcome {
-    Executed(Box<ReceiveLotResult>),
-    FallbackToFastify,
-}
-
 #[derive(Debug, Clone)]
 pub struct LotCommandMeta<'a> {
     pub lookup: IdempotencyLookup<'a>,
@@ -1691,35 +1628,6 @@ pub struct LotCommandMeta<'a> {
     pub reservation_id: &'a str,
     pub request_hash: &'a str,
     pub operation_id: &'a str,
-}
-
-/// Checks before reserving an idempotency key whether `inventoryLots.receive`
-/// must fall back to Fastify to verify a sealed pharmacy FNE authorization.
-pub fn needs_fne_fastify_fallback(
-    conn: &Connection,
-    tenant_id: &str,
-    site_id: &str,
-    product_id: &str,
-) -> Result<bool, InventoryLotsError> {
-    let classification: Option<String> = conn
-        .query_row(
-            "SELECT classification FROM pharmacy_product_profiles
-             WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
-            params![tenant_id, product_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if classification.as_deref() != Some("controlled") {
-        return Ok(false);
-    }
-    let clock = resolve_tenant_business_clock(conn, tenant_id, Utc::now())?;
-    Ok(has_active_fne_authorization_candidate(
-        conn,
-        tenant_id,
-        site_id,
-        &clock.country_code,
-        &clock.business_date,
-    )?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1731,7 +1639,7 @@ pub fn receive_lot_command(
     meta: &LotCommandMeta<'_>,
     anchor_key: Option<&AuditAnchorKey>,
     input: &ReceiveLotCommandInput,
-) -> Result<ReceiveLotCommandOutcome, InventoryLotsError> {
+) -> Result<ReceiveLotResult, InventoryLotsError> {
     let business_clock = resolve_tenant_business_clock(conn, tenant_id, Utc::now())?;
     let now = business_clock.now_iso.clone();
     let received_qty = round_quantity(input.quantity, 12);
@@ -1799,19 +1707,6 @@ pub fn receive_lot_command(
             message: "Lot tracking must be enabled before receiving a lot".to_string(),
             details: Some(json!({ "productId": input.product_id })),
         });
-    }
-
-    if prod.pharmacy_classification.as_deref() == Some("controlled")
-        && has_active_fne_authorization_candidate(
-            &tx,
-            tenant_id,
-            &input.site_id,
-            &business_clock.country_code,
-            &business_clock.business_date,
-        )?
-    {
-        // Controlled-medicine FNE authorization verification requires sealed pharmacy evidence keys.
-        return Ok(ReceiveLotCommandOutcome::FallbackToFastify);
     }
 
     let previous_stock = get_product_stock_total_in_tx(&tx, tenant_id, &input.product_id)?;
@@ -1884,18 +1779,34 @@ pub fn receive_lot_command(
     )?;
 
     if prod.pharmacy_classification.as_deref() == Some("controlled") {
-        append_fne_receipt_ledger_in_tx(
+        let authorization = find_effective_fne_authorization(
             &tx,
             tenant_id,
-            &input.site_id,
-            &input.product_id,
-            &lot.lot_id,
-            &input.lot_number,
+            Some(&input.site_id),
+            &business_clock.country_code,
             &business_clock.business_date,
-            received_qty,
-            actor_id,
-            input.notes.as_deref().unwrap_or("Inventory lot receipt"),
-            &now,
+        )?;
+        append_fne_ledger_entry_in_tx(
+            &tx,
+            &FneLedgerScope {
+                tenant_id,
+                site_id: &input.site_id,
+                product_id: &input.product_id,
+                business_date: &business_clock.business_date,
+                actor_id,
+                occurred_at: &now,
+            },
+            &FneLedgerMovement {
+                lot_id: Some(&lot.lot_id),
+                lot_number: Some(&input.lot_number),
+                movement_type: "receipt",
+                quantity_delta: received_qty,
+                fne_authorization_id: authorization.as_ref().map(|auth| auth.id.as_str()),
+                sale_id: None,
+                evidence_id: None,
+                retained_formula_digest: None,
+                notes: Some(input.notes.as_deref().unwrap_or("Inventory lot receipt")),
+            },
         )?;
     }
 
@@ -2012,7 +1923,7 @@ pub fn receive_lot_command(
         &result_json,
     )?;
     tx.commit()?;
-    Ok(ReceiveLotCommandOutcome::Executed(Box::new(lot)))
+    Ok(lot)
 }
 
 // ============================================================================

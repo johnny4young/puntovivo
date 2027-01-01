@@ -549,6 +549,24 @@ fn assert_registry_free(
     Ok(())
 }
 
+/// Refuses a CO contingency range whose remaining numbers overlap a registered
+/// numbering resolution or an already-issued fiscal document.
+pub fn assert_contingency_range_free_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    settings: &Value,
+) -> Result<(), FiscalNumberingError> {
+    if let Some((prefix, from, to)) = read_contingency_interval(settings) {
+        let ours = PrefixedInterval {
+            prefix: &prefix,
+            from,
+            to,
+        };
+        assert_registry_free(tx, tenant_id, &ours)?;
+    }
+    Ok(())
+}
+
 // ============================================================================
 // Repository queries & mutations
 // ============================================================================

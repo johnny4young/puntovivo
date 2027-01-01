@@ -6,7 +6,7 @@ use pv_db::DbPool;
 use pv_db::idempotency::{
     CommandActorIdentity, CommandIdentity, DeviceClaimStatus, IdempotencyLookup,
     IdempotencyReservation, assert_current_identity, complete_idempotency_key,
-    fail_idempotency_key, hash_command_request, mark_operation_completed,
+    fail_idempotency_key, has_committed_result, hash_command_request, mark_operation_completed,
     read_completed_result_ref, record_operation_effect, record_operation_error,
     record_operation_start, refine_idempotency_result_ref, reserve_idempotency_key,
     validate_and_claim_device,
@@ -127,6 +127,26 @@ fn parse_command_envelope(raw: Option<&str>) -> Result<CommandEnvelope, TrpcErro
 /// the events API it must run every command that maps to a public event.
 pub fn publishes_public_event(db: &DbPool, tenant_id: &str) -> Result<bool, TrpcError> {
     Ok(db.with_conn(|conn| is_module_active_for_tenant(conn, tenant_id, "events-api"))?)
+}
+
+/// Whether `begin_critical_command` would find this command already committed. Reserves nothing.
+pub fn has_committed_command(
+    db: &DbPool,
+    ctx: &RequestContext,
+    tenant_id: &str,
+    operation_kind: &str,
+) -> Result<bool, TrpcError> {
+    let Some(device_id) = ctx.request_device_id.as_deref() else {
+        return Ok(false);
+    };
+    let envelope = parse_command_envelope(ctx.command_envelope_header.as_deref())?;
+    let lookup = IdempotencyLookup {
+        tenant_id,
+        device_id,
+        idempotency_key: &envelope.idempotency_key,
+        operation_kind,
+    };
+    Ok(db.with_conn(|conn| has_committed_result(conn, &lookup, now_epoch_ms()))?)
 }
 
 /// Validates device registration + Command Envelope + atomic idempotency reservation.

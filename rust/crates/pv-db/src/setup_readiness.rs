@@ -13,7 +13,7 @@ use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 
@@ -21,6 +21,7 @@ use crate::DbError;
 use crate::companies::{is_dian_flag_on, parse_tenant_settings};
 use crate::locale::resolve_tenant_locale;
 use crate::modules::{VERTICAL_PRESET_IDS, resolve_modules_state};
+use crate::pharmacy::{PharmacyEvidenceKeys, load_pharmacy_evidence_keys};
 
 pub const SYNC_BACKLOG_WARN_THRESHOLD: i64 = 25;
 
@@ -1243,39 +1244,6 @@ fn is_weighted_wedge_scanner_config(raw: Option<&str>) -> bool {
     gs1_scheme != "none"
 }
 
-struct PharmacyKeys {
-    encryption: [u8; 32],
-    digest: [u8; 32],
-}
-
-fn load_pharmacy_evidence_keys(conn: &Connection) -> Result<Option<PharmacyKeys>, DbError> {
-    let secret: Option<String> = conn
-        .query_row(
-            "SELECT secret_material FROM pharmacy_evidence_keys WHERE id = 'evidence-v1' LIMIT 1",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(secret) = secret else {
-        return Ok(None);
-    };
-    if secret.trim() != secret || secret.len() < 32 {
-        return Ok(None);
-    }
-
-    let mut enc_hasher = Sha256::new();
-    enc_hasher.update(b"puntovivo:pharmacy-evidence:encryption:v1");
-    enc_hasher.update(secret.as_bytes());
-    let encryption: [u8; 32] = enc_hasher.finalize().into();
-
-    let mut dig_hasher = Sha256::new();
-    dig_hasher.update(b"puntovivo:pharmacy-evidence:digest:v1");
-    dig_hasher.update(secret.as_bytes());
-    let digest: [u8; 32] = dig_hasher.finalize().into();
-
-    Ok(Some(PharmacyKeys { encryption, digest }))
-}
-
 fn decode_canonical_base64url(value: &str, expected_bytes: Option<usize>) -> Option<Vec<u8>> {
     if value.is_empty()
         || !value
@@ -1324,7 +1292,10 @@ struct PharmacyAuthRow {
     sealed_credential: String,
 }
 
-fn verify_pharmacy_professional_credential(keys: &PharmacyKeys, row: &PharmacyAuthRow) -> bool {
+fn verify_pharmacy_professional_credential(
+    keys: &PharmacyEvidenceKeys,
+    row: &PharmacyAuthRow,
+) -> bool {
     if row.sealed_credential.len() > MAX_SEALED_EVIDENCE_CHARS {
         return false;
     }
