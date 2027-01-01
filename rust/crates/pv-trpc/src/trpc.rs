@@ -2164,13 +2164,13 @@ async fn dispatch_rust_procedure(
         }
         "products.embeddingHealth" => procedures::product_semantic::embedding_health(state, ctx),
         "products.semanticSearch" => {
-            procedures::product_semantic::semantic_search(state, ctx, input)
+            procedures::product_semantic::semantic_search(state, ctx, input).await
         }
         "products.regenerateEmbeddings" => {
-            procedures::product_semantic::regenerate_embeddings(state, ctx)
+            procedures::product_semantic::regenerate_embeddings(state, ctx).await
         }
         "products.suggestCategory" => {
-            procedures::product_semantic::suggest_category(state, ctx, input)
+            procedures::product_semantic::suggest_category(state, ctx, input).await
         }
         "upload.uploadInvoice" => procedures::upload::upload_invoice(state, ctx, input),
         "externalOrders.connectors" => {

@@ -2911,3 +2911,318 @@ async fn openai_structured_calls_send_strict_schemas_and_enforce_limits() {
     );
     set_ai_provider_env_overrides(None);
 }
+
+const WINE_CATALOG_SQL: &str = "
+    INSERT INTO categories (id, tenant_id, name) VALUES ('wines', 't', 'Vinos'), ('foreign', 't2', 'Ajena');
+    INSERT INTO products (id, tenant_id, name, description, sku, price, embedding, embedding_model) VALUES
+      ('red', 't', 'Vino tinto reserva', 'Botella 750 ml', 'VIN-1', 50000, '[0.5,0.5]', 'old-model'),
+      ('white', 't', 'Vino blanco', NULL, 'VIN-2', 40000, NULL, NULL),
+      ('soda', 't', 'Gaseosa sabor vino', NULL, 'GAS-1', 3000, NULL, NULL),
+      ('other', 't2', 'Vino reserva ajeno', NULL, 'VIN-1', 1, NULL, NULL);";
+
+/// Embeds wine names near each other and records what each embeddings request sent.
+async fn start_wine_provider(
+    inputs: Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    chat_answer: Arc<std::sync::Mutex<Value>>,
+) -> String {
+    let embeddings = post(move |body: String| {
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let texts: Vec<String> = serde_json::from_value(request["input"].clone()).unwrap();
+        let data: Vec<Value> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let vector = if text.contains("reserva") {
+                    [1.0, 0.0]
+                } else if text.contains("blanco") {
+                    [0.6, 0.8]
+                } else {
+                    [0.0, 1.0]
+                };
+                json!({ "index": index, "embedding": vector })
+            })
+            .collect();
+        inputs.lock().unwrap().push(texts);
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            axum::Json(json!({ "data": data, "usage": { "prompt_tokens": 12 } }))
+        }
+    });
+    let chat = post(move || {
+        let content = chat_answer.lock().unwrap().to_string();
+        async move {
+            axum::Json(json!({
+                "choices": [{ "message": { "content": content } }],
+                "usage": { "prompt_tokens": 180, "completion_tokens": 20 }
+            }))
+        }
+    });
+    let base = start_mock_server(
+        Router::new()
+            .route("/v1/embeddings", embeddings)
+            .route("/v1/chat/completions", chat),
+    )
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        openai_base_url: Some(format!("{base}/v1")),
+        openai_api_key: Some("sk-openai-wine".to_string()),
+        ..Default::default()
+    }));
+    base
+}
+
+async fn enable_openai(app: &Router, admin: &Session) {
+    let settings = json!({ "enabled": true, "monthlyBudgetUsd": 5.0, "providerId": "openai" });
+    let (st, body) = mutate(app, admin, "ai.settings.update", settings, Some("s")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn product_embeddings_and_search_work_without_fastify() {
+    let _guard = lock_provider_env().await;
+    let inputs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    start_wine_provider(Arc::clone(&inputs), Arc::default()).await;
+    let shop = Shop::new(WINE_CATALOG_SQL);
+    let mut conn = shop.open_db();
+    set_module_active(&mut conn, "t", "semantic-search", true);
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let manager = login(&app, "mgr@t.co").await;
+    enable_openai(&app, &admin).await;
+    let search = async |text: &str| {
+        let input = json!({ "query": text });
+        let (st, body) = query(
+            &app,
+            &manager,
+            "products.semanticSearch",
+            Some(input),
+            Some("s"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        body["result"]["data"].clone()
+    };
+
+    // A vector of another model does not count, so the screen keeps its text search.
+    assert_eq!(
+        search("vino").await,
+        json!({ "mode": "unavailable", "results": [] })
+    );
+
+    inputs.lock().unwrap().clear();
+    let (st, body) = mutate(
+        &app,
+        &admin,
+        "products.regenerateEmbeddings",
+        Value::Null,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["result"]["data"],
+        json!({ "ok": true, "embedded": 4, "model": "text-embedding-3-small" })
+    );
+    let mut sent = inputs.lock().unwrap().concat();
+    sent.sort_unstable();
+    assert_eq!(
+        sent,
+        [
+            "Gaseosa sabor vino — GAS-1",
+            "P — P",
+            "Vino blanco — VIN-2",
+            "Vino tinto reserva — Botella 750 ml — VIN-1",
+        ],
+        "only products of the tenant leave the store"
+    );
+    let (legacy, blob, model, at): (Option<String>, Vec<u8>, String, String) = conn
+        .query_row(
+            "SELECT embedding, embedding_blob, embedding_model, embedded_at FROM products WHERE id = 'red'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(legacy, None);
+    assert_eq!(blob, encode_embedding_vector(&[1.0, 0.0]).unwrap());
+    assert_eq!(model, "text-embedding-3-small");
+    assert!(at.ends_with('Z'), "{at}");
+
+    let (_, health) = query(&app, &manager, "products.embeddingHealth", None, Some("s")).await;
+    let health = &health["result"]["data"];
+    assert_eq!(health["mode"], "available");
+    assert_eq!(health["embeddedCount"], 4);
+    assert_eq!(health["staleCount"], 0);
+
+    let found = search("vino reserva").await;
+    assert_eq!(found["mode"], "semantic");
+    let results = found["results"].as_array().unwrap();
+    let ids: Vec<&Value> = results.iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, ["red", "white"], "soda is under the floor: {found}");
+    assert_eq!(results[0]["similarity"], 1.0);
+    assert_eq!(results[0]["sku"], "VIN-1");
+    assert!(results[0].get("pharmacy").is_some(), "{found}");
+
+    let calls = inputs.lock().unwrap().len();
+    assert_eq!(
+        search("zzzz").await,
+        json!({ "mode": "semantic", "results": [] })
+    );
+    assert_eq!(
+        inputs.lock().unwrap().len(),
+        calls,
+        "nothing to rank is not paid"
+    );
+
+    let spent: Vec<(String, i64, bool)> = conn
+        .prepare(
+            "SELECT feature, count(*), min(cost_usd) > 0 FROM ai_audit_log
+             WHERE tenant_id = 't' AND error_code IS NULL GROUP BY feature ORDER BY feature",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        spent,
+        [
+            ("catalogEmbeddings".to_string(), 1, true),
+            ("semanticSearch".to_string(), 2, true)
+        ]
+    );
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT count(*) FROM ai_budget_reservations"), 0);
+
+    // Another AI call holds the budget: typing falls back to text search instead of failing.
+    let now = chrono::Utc::now();
+    conn.execute(
+        "INSERT INTO ai_budget_reservations (id, tenant_id, month_start, state, created_at)
+         VALUES ('hold', 't', ?1, 'pending', ?2)",
+        params![pv_db::ai::ai_cost_month_window(now).0, now.to_rfc3339()],
+    )
+    .unwrap();
+    assert_eq!(search("vino").await["mode"], "unavailable");
+    set_ai_provider_env_overrides(None);
+}
+
+#[tokio::test]
+async fn catalog_embeddings_are_all_or_nothing_and_survive_a_disconnect() {
+    let _guard = lock_provider_env().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&calls);
+    let base = start_mock_server(Router::new().route(
+        "/v1/embeddings",
+        post(move |body: String| {
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let count = request["input"].as_array().unwrap().len();
+            assert!(count <= 256, "{count}");
+            let call = calls_srv.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if call == 1 {
+                    return (StatusCode::UNAUTHORIZED, axum::Json(json!({})));
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let data: Vec<Value> = (0..count)
+                    .map(|index| json!({ "index": index, "embedding": [1.0, 0.0] }))
+                    .collect();
+                let usage = json!({ "prompt_tokens": 12 });
+                (
+                    StatusCode::OK,
+                    axum::Json(json!({ "data": data, "usage": usage })),
+                )
+            }
+        }),
+    ))
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        openai_base_url: Some(format!("{base}/v1")),
+        openai_api_key: Some("sk-openai-catalog".to_string()),
+        ..Default::default()
+    }));
+    // One seeded product plus 299 more need two requests of at most 256.
+    let shop = Shop::new(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 299)
+         INSERT INTO products (id, tenant_id, name, sku, price)
+         SELECT 'n' || i, 't', 'Producto ' || i, 'N-' || i, 1 FROM n;",
+    );
+    let mut conn = shop.open_db();
+    set_module_active(&mut conn, "t", "semantic-search", true);
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    enable_openai(&app, &admin).await;
+    let embedded = || -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM products WHERE embedding_blob IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let path = "products.regenerateEmbeddings";
+
+    let (st, body) = mutate(&app, &admin, path, Value::Null, Some("s")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["result"]["data"],
+        json!({ "ok": false, "reason": "ai-disabled-or-empty", "embedded": 0 })
+    );
+    assert_eq!((calls.load(Ordering::SeqCst), embedded()), (2, 0));
+
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { mutate(&app, &admin, path, Value::Null, Some("s")).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    request.abort();
+    for _ in 0..100 {
+        if embedded() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(embedded(), 300, "both paid requests were kept");
+    set_ai_provider_env_overrides(None);
+}
+
+#[tokio::test]
+async fn category_suggestions_are_checked_metered_and_native() {
+    let _guard = lock_provider_env().await;
+    let answer = Arc::new(std::sync::Mutex::new(Value::Null));
+    start_wine_provider(Arc::default(), Arc::clone(&answer)).await;
+    let shop = Shop::new(WINE_CATALOG_SQL);
+    let mut conn = shop.open_db();
+    set_module_active(&mut conn, "t", "semantic-search", true);
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let manager = login(&app, "mgr@t.co").await;
+    enable_openai(&app, &admin).await;
+
+    for (category, confidence, ok) in [
+        ("wines", 0.9, true),
+        ("foreign", 0.9, false),
+        ("wines", 1.5, false),
+    ] {
+        *answer.lock().unwrap() = json!({ "categoryId": category, "confidence": confidence });
+        let input = json!({ "name": " Vino tinto ", "description": null });
+        let (st, body) = mutate(&app, &manager, "products.suggestCategory", input, Some("s")).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let suggestion = if ok {
+            json!({ "categoryId": category, "confidence": confidence })
+        } else {
+            Value::Null
+        };
+        assert_eq!(
+            body["result"]["data"],
+            json!({ "ok": ok, "suggestion": suggestion })
+        );
+    }
+    let (rows, billed): (i64, i64) = conn
+        .query_row(
+            "SELECT count(*), sum(cost_usd > 0) FROM ai_audit_log WHERE feature = 'autoCategorize'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, billed), (3, 3));
+    set_ai_provider_env_overrides(None);
+}

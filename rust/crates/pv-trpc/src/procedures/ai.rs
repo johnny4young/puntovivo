@@ -51,9 +51,9 @@ use crate::procedures::ai_call::{
 };
 use crate::procedures::ai_pdf::assert_single_page_pdf;
 use crate::procedures::ai_providers::{
-    AI_CALL_DEADLINE_SECS, CopilotStepMessage, FileAttachment, InvoiceOcrDto, ProviderCallError,
-    TextractPriceConfig, ToolResultMessage, call_copilot_step, call_embeddings_batch,
-    call_openai_transcription, call_structured_json, call_text_completion,
+    AI_CALL_DEADLINE_SECS, CopilotStepMessage, EmbeddingPace, FileAttachment, InvoiceOcrDto,
+    ProviderCallError, TextractPriceConfig, ToolResultMessage, call_copilot_step,
+    call_embeddings_batch, call_openai_transcription, call_structured_json, call_text_completion,
     call_textract_analyze_expense, clear_ollama_tags_cache, is_provider_configured,
     resolve_textract_price_config,
 };
@@ -78,12 +78,11 @@ const VOICE_TRANSCRIBE_MAX_BASE64_LEN: usize = ((VOICE_TRANSCRIBE_MAX_BYTES * 14
 const VOICE_CART_COMMAND_MAX_TRANSCRIPT_CHARS: usize = 1_000;
 const COPILOT_SQL_STEP_TIMEOUT_SECS: u64 = 5;
 const EMBEDDING_BATCH_SIZE: usize = 256;
-const EMBEDDING_BUDGET_WAIT: Duration = Duration::from_secs(5);
 
 // Once a tenant budget hold is reserved, detach the provider + settlement work
 // from the HTTP request future so client disconnects cannot strand `pending`
 // rows for the full orphan-recovery TTL.
-async fn run_detached_reserved<T, F>(fut: F) -> Result<T, TrpcError>
+pub(super) async fn run_detached_reserved<T, F>(fut: F) -> Result<T, TrpcError>
 where
     T: Send + 'static,
     F: std::future::Future<Output = Result<T, TrpcError>> + Send + 'static,
@@ -2245,13 +2244,13 @@ pub async fn extract_invoice_lines(
 // Shared Embeddings Helper + 13. ai.matchInvoiceLines
 // ============================================================================
 
-/// Embeddings hold the budget for a moment, so they wait their turn behind another AI call
-/// instead of silently dropping the product match.
-async fn reserve_embedding_budget(
+/// Waits up to `wait` for its turn behind another AI call of the tenant.
+pub(super) async fn reserve_budget_within(
     db: &DbPool,
     tenant_id: &str,
+    wait: Duration,
 ) -> Result<AiBudgetReservation, AiDbError> {
-    let deadline = Instant::now() + EMBEDDING_BUDGET_WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         match reserve_ai_budget(
             db,
@@ -2267,15 +2266,37 @@ async fn reserve_embedding_budget(
     }
 }
 
-/// `Ok(None)` when embeddings are unavailable; an error only when another AI call kept the budget.
-async fn embed_texts_for_tenant(
+pub(super) struct EmbeddingRequest<'a> {
+    pub(super) tenant_id: &'a str,
+    pub(super) site_id: Option<&'a str>,
+    pub(super) user_id: Option<&'a str>,
+    pub(super) capability: &'static str,
+    pub(super) pace: EmbeddingPace,
+    /// How long to wait behind another AI call before giving up.
+    pub(super) budget_wait: Duration,
+}
+
+pub(super) struct EmbeddedTexts<T> {
+    pub(super) model_id: &'static str,
+    pub(super) vectors: Vec<T>,
+}
+
+/// `Ok(None)` when embeddings are unavailable; an error only when another AI call kept the
+/// budget. `keep` runs per chunk, so a large catalog need not hold every raw vector.
+pub(super) async fn embed_texts<T>(
     state: &AppState,
-    tenant_id: &str,
-    site_id: Option<&str>,
-    user_id: Option<&str>,
-    capability: &'static str,
+    request: &EmbeddingRequest<'_>,
     values: &[String],
-) -> Result<Option<Vec<Vec<f64>>>, TrpcError> {
+    keep: fn(Vec<f64>) -> T,
+) -> Result<Option<EmbeddedTexts<T>>, TrpcError> {
+    let EmbeddingRequest {
+        tenant_id,
+        site_id,
+        user_id,
+        capability,
+        pace,
+        budget_wait,
+    } = *request;
     let started_at = Instant::now();
     let settings = state
         .db
@@ -2314,18 +2335,22 @@ async fn embed_texts_for_tenant(
         return Ok(None);
     }
     if call
-        .verify_model(provider, true, "AI embedding call failed")
+        .verify_model(
+            provider,
+            pace == EmbeddingPace::Batch,
+            "AI embedding call failed",
+        )
         .await
         .is_err()
     {
         return Ok(None);
     }
 
-    let mut all_embeddings = Vec::with_capacity(values.len());
+    let mut vectors = Vec::with_capacity(values.len());
     for chunk in values.chunks(EMBEDDING_BATCH_SIZE) {
         let mut call = call.clone();
         call.started_at = Instant::now();
-        let reservation = match reserve_embedding_budget(&state.db, tenant_id).await {
+        let reservation = match reserve_budget_within(&state.db, tenant_id, budget_wait).await {
             Ok(r) => r,
             Err(err) => {
                 let busy = matches!(err, AiDbError::Conflict { .. });
@@ -2337,7 +2362,7 @@ async fn embed_texts_for_tenant(
 
         let chunk = chunk.to_vec();
         let embeddings = run_detached_reserved(async move {
-            let out = match call_embeddings_batch(provider, model_id, &chunk).await {
+            let out = match call_embeddings_batch(provider, model_id, &chunk, pace).await {
                 Ok(out) => out,
                 Err(err) => {
                     call.settle(
@@ -2382,10 +2407,31 @@ async fn embed_texts_for_tenant(
         let Ok(embeddings) = embeddings else {
             return Ok(None);
         };
-        all_embeddings.extend(embeddings);
+        vectors.extend(embeddings.into_iter().map(keep));
     }
 
-    Ok(Some(all_embeddings))
+    Ok(Some(EmbeddedTexts { model_id, vectors }))
+}
+
+/// Batch embeddings for a matcher, which only needs the vectors.
+async fn embed_texts_for_tenant(
+    state: &AppState,
+    tenant_id: &str,
+    site_id: Option<&str>,
+    user_id: Option<&str>,
+    capability: &'static str,
+    values: &[String],
+) -> Result<Option<Vec<Vec<f64>>>, TrpcError> {
+    let request = EmbeddingRequest {
+        tenant_id,
+        site_id,
+        user_id,
+        capability,
+        pace: EmbeddingPace::Batch,
+        budget_wait: Duration::from_secs(5),
+    };
+    let embedded = embed_texts(state, &request, values, |vector| vector).await?;
+    Ok(embedded.map(|e| e.vectors))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

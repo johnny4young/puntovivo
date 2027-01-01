@@ -1511,14 +1511,39 @@ pub struct EmbeddingsBatchOutput {
     pub tokens: Option<i64>,
 }
 
-/// One failed chunk discards the whole batch, so transient errors are retried here.
+/// How long an embedding call may take and whether it retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingPace {
+    /// Someone is typing: one short attempt, then text search answers instead.
+    Interactive,
+    /// One failed chunk discards the whole batch, so transient errors are retried.
+    Batch,
+}
+
+impl EmbeddingPace {
+    fn deadline(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Interactive => AI_EMBEDDING_DEADLINE_SECS,
+            Self::Batch => AI_EMBEDDING_BATCH_DEADLINE_SECS,
+        })
+    }
+
+    fn retry_delays(self) -> &'static [Duration] {
+        match self {
+            Self::Interactive => &[],
+            Self::Batch => EMBEDDING_RETRY_DELAYS,
+        }
+    }
+}
+
 async fn post_embeddings(
     label: &str,
+    pace: EmbeddingPace,
     request: impl Fn() -> reqwest::RequestBuilder,
 ) -> Result<(u16, Vec<u8>), ProviderCallError> {
     retry_transient(
-        Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS),
-        EMBEDDING_RETRY_DELAYS,
+        pace.deadline(),
+        pace.retry_delays(),
         |status| matches!(status, 408 | 409 | 429) || status >= 500,
         || async {
             let resp = request().send().await.map_err(classify_reqwest_error)?;
@@ -1537,16 +1562,17 @@ pub async fn call_embeddings_batch(
     provider: AiProviderId,
     model_id: &str,
     values: &[String],
+    pace: EmbeddingPace,
 ) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
     match provider {
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
+            let client = build_http_client(pace.deadline())?;
             let body = json!({
                 "model": model_id,
                 "input": values,
             });
-            let (status, raw) = post_embeddings("OpenAI embeddings", || {
+            let (status, raw) = post_embeddings("OpenAI embeddings", pace, || {
                 client
                     .post(format!("{}/embeddings", openai_base_url()))
                     .header(AUTHORIZATION, format!("Bearer {api_key}"))
@@ -1596,12 +1622,12 @@ pub async fn call_embeddings_batch(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id, true).await?;
-            let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
+            let client = build_http_client(pace.deadline())?;
             let body = json!({
                 "model": model_id.trim(),
                 "input": values,
             });
-            let (status, raw) = post_embeddings("Ollama embed", || {
+            let (status, raw) = post_embeddings("Ollama embed", pace, || {
                 client
                     .post(format!("{base_url}/api/embed"))
                     .header(CONTENT_TYPE, "application/json")
