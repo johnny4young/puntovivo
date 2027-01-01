@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
@@ -127,10 +126,7 @@ pub fn normalize_launch_json(value: &Value) -> Value {
 }
 
 pub(crate) fn sha256_json_hex<T: Serialize>(payload: &T) -> String {
-    let encoded = serde_json::to_string(payload).unwrap_or_default();
-    let mut hasher = Sha256::new();
-    hasher.update(encoded.as_bytes());
-    hex::encode(hasher.finalize())
+    crate::audit::sha256_hex(&serde_json::to_string(payload).unwrap_or_default())
 }
 
 pub(crate) fn optional_text(value: Option<&str>) -> Option<String> {
