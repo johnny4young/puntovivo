@@ -179,9 +179,10 @@ impl AiCall {
     pub(super) async fn verify_model(
         &self,
         provider: AiProviderId,
+        retry: bool,
         failure_message: &str,
     ) -> Result<(), TrpcError> {
-        let Err(err) = verify_provider_model(provider, &self.model_id).await else {
+        let Err(err) = verify_provider_model(provider, &self.model_id, retry).await else {
             return Ok(());
         };
         self.record_not_sent(err.error_code(PROVIDER_ERROR));

@@ -497,8 +497,8 @@ pub fn validate_model_analytics_sql(query: &str) -> Result<String, AiDbError> {
 pub struct IdentityProjection {
     replacements: HashMap<String, String>,
     folded: HashMap<String, Option<String>>,
-    /// (lowercase_needle, original_key) sorted longest-first by char count.
-    sorted_needles: Vec<(String, String)>,
+    /// Lowercased names, longest first.
+    sorted_needles: Vec<Vec<char>>,
 }
 
 fn is_word_char(c: char) -> bool {
@@ -523,12 +523,12 @@ impl IdentityProjection {
                 .and_modify(|slot| *slot = None)
                 .or_insert_with(|| Some(token.clone()));
         }
-        let mut sorted_needles: Vec<(String, String)> = replacements
+        let mut sorted_needles: Vec<Vec<char>> = replacements
             .keys()
             .filter(|k| !k.is_empty())
-            .map(|k| (k.to_lowercase(), k.clone()))
+            .map(|k| k.to_lowercase().chars().collect())
             .collect();
-        sorted_needles.sort_by_key(|a| std::cmp::Reverse(a.0.chars().count()));
+        sorted_needles.sort_by_key(|needle| std::cmp::Reverse(needle.len()));
         Self {
             replacements,
             folded,
@@ -562,12 +562,6 @@ impl IdentityProjection {
         }
         orig_to_lower_start.push(lower_chars.len());
 
-        let needles_chars: Vec<(Vec<char>, &str)> = self
-            .sorted_needles
-            .iter()
-            .map(|(low, orig)| (low.chars().collect(), orig.as_str()))
-            .collect();
-
         let mut out = String::with_capacity(text.len());
         let mut i = 0;
         while i < text_chars.len() {
@@ -575,7 +569,7 @@ impl IdentityProjection {
             let lower_start = orig_to_lower_start[i];
             let mut matched: Option<(usize, String)> = None;
             if !prev_is_word {
-                for (needle, _) in &needles_chars {
+                for needle in &self.sorted_needles {
                     let nlen = needle.len();
                     if nlen == 0 || lower_start + nlen > lower_chars.len() {
                         continue;

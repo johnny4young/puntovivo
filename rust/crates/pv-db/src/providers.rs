@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -298,11 +300,20 @@ pub fn create_provider_tx(
     conn: &mut Connection,
     args: &CreateProviderArgs<'_>,
 ) -> Result<ProviderDto, ProviderWriteError> {
-    let resolved_city_id = ensure_city_exists(conn, args.tenant_id, args.city_id)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let created = create_provider_in_tx(&tx, args)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+pub fn create_provider_in_tx(
+    tx: &Transaction<'_>,
+    args: &CreateProviderArgs<'_>,
+) -> Result<ProviderDto, ProviderWriteError> {
+    let resolved_city_id = ensure_city_exists(tx, args.tenant_id, args.city_id)?;
     let now = now_iso_utc();
     let id = nanoid_21();
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT INTO providers (
             id, tenant_id, name, tax_id, phone, email, address,
@@ -345,7 +356,7 @@ pub fn create_provider_tx(
     sync_payload.insert("isActive".into(), json!(args.is_active));
 
     enqueue_sync_in_tx(
-        &tx,
+        tx,
         &EnqueueSyncArgs {
             tenant_id: args.tenant_id,
             entity_type: "providers",
@@ -358,9 +369,7 @@ pub fn create_provider_tx(
         },
     )?;
 
-    tx.commit()?;
-
-    get_provider_by_id(conn, args.tenant_id, &id)?.ok_or(ProviderWriteError::NotFound)
+    get_provider_by_id(tx, args.tenant_id, &id)?.ok_or(ProviderWriteError::NotFound)
 }
 
 #[derive(Debug, Clone)]

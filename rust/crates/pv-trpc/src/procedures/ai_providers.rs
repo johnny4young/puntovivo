@@ -15,7 +15,7 @@ use pv_db::ai::{
 };
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{TrpcCode, TrpcError};
@@ -27,6 +27,14 @@ const OLLAMA_TAGS_TIMEOUT_SECS: u64 = 5;
 const OLLAMA_TAGS_CACHE_TTL_MS: i64 = 5_000;
 const OLLAMA_MAX_TAGS_BYTES: usize = 5 * 1024 * 1024;
 const AI_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Same schedules as the Node runtime: the AI SDK default for embeddings, its own for `/api/tags`.
+const EMBEDDING_RETRY_DELAYS: &[Duration] = &[Duration::from_secs(2), Duration::from_secs(4)];
+const OLLAMA_TAGS_RETRY_DELAYS: &[Duration] = &[
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
 
 const NOT_BILLED_HTTP_STATUSES: &[u16] = &[400, 401, 403, 404, 422, 429];
@@ -175,6 +183,49 @@ fn classify_http_status(status: u16, label: &str) -> ProviderCallError {
     }
 }
 
+/// Repeats `attempt` after transport failures and the statuses `retry_status` accepts, all within
+/// `budget`. A failure that may have been billed outranks a later refusal.
+async fn retry_transient<T, Fut>(
+    budget: Duration,
+    delays: &[Duration],
+    retry_status: fn(u16) -> bool,
+    attempt: impl Fn() -> Fut,
+) -> Result<T, ProviderCallError>
+where
+    Fut: Future<Output = Result<T, ProviderCallError>>,
+{
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut delays = delays.iter();
+    let mut previous: Option<ProviderCallError> = None;
+    loop {
+        let err = match tokio::time::timeout_at(deadline, attempt()).await {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(err)) => err,
+            Err(_) => ProviderCallError::UncertainFailure {
+                status: None,
+                message: "Provider request timed out".to_string(),
+            },
+        };
+        let transient = match &err {
+            ProviderCallError::DefinitiveRejection { status, .. }
+            | ProviderCallError::UncertainFailure { status, .. } => status.is_none_or(retry_status),
+            _ => false,
+        };
+        let next_delay = delays
+            .next()
+            .filter(|d| transient && tokio::time::Instant::now() + **d < deadline);
+        let failure = match previous.take() {
+            Some(first) if !first.is_definitive_rejection() => first,
+            _ => err,
+        };
+        let Some(delay) = next_delay else {
+            return Err(failure);
+        };
+        previous = Some(failure);
+        tokio::time::sleep(*delay).await;
+    }
+}
+
 // ============================================================================
 // Runtime Provider Env Resolution (with safe test override hook)
 // ============================================================================
@@ -241,11 +292,20 @@ pub fn is_provider_configured(provider: AiProviderId) -> bool {
     }
 }
 
-fn anthropic_base_url() -> String {
-    env_or_override("ANTHROPIC_BASE_URL", |o| o.anthropic_base_url.as_ref())
+/// A configured base URL already carries its version path (`https://proxy/v1`), as the AI SDK
+/// expects. Only the official host may be written without it.
+fn versioned_base_url(configured: Option<String>, official_host: &str) -> String {
+    configured
         .map(|s| s.trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://api.anthropic.com".to_string())
+        .filter(|s| !s.is_empty() && s != official_host)
+        .unwrap_or_else(|| format!("{official_host}/v1"))
+}
+
+fn anthropic_base_url() -> String {
+    versioned_base_url(
+        env_or_override("ANTHROPIC_BASE_URL", |o| o.anthropic_base_url.as_ref()),
+        "https://api.anthropic.com",
+    )
 }
 
 fn anthropic_api_key() -> Result<String, ProviderCallError> {
@@ -258,10 +318,10 @@ fn anthropic_api_key() -> Result<String, ProviderCallError> {
 }
 
 fn openai_base_url() -> String {
-    env_or_override("OPENAI_BASE_URL", |o| o.openai_base_url.as_ref())
-        .map(|s| s.trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://api.openai.com".to_string())
+    versioned_base_url(
+        env_or_override("OPENAI_BASE_URL", |o| o.openai_base_url.as_ref()),
+        "https://api.openai.com",
+    )
 }
 
 fn openai_api_key() -> Result<String, ProviderCallError> {
@@ -313,7 +373,10 @@ pub fn assert_ollama_local_config(model_id: &str) -> Result<String, ProviderCall
     })
 }
 
-pub async fn verify_ollama_model_locality(model_id: &str) -> Result<String, ProviderCallError> {
+pub async fn verify_ollama_model_locality(
+    model_id: &str,
+    retry: bool,
+) -> Result<String, ProviderCallError> {
     let base_url = assert_ollama_local_config(model_id)?;
     let now_ms = Utc::now().timestamp_millis();
 
@@ -335,16 +398,24 @@ pub async fn verify_ollama_model_locality(model_id: &str) -> Result<String, Prov
     let req_gen = OLLAMA_TAGS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let client = build_http_client(Duration::from_secs(OLLAMA_TAGS_TIMEOUT_SECS))?;
     let url = format!("{base_url}/api/tags");
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(classify_reqwest_error)?;
-    let status = resp.status().as_u16();
-    if status != 200 {
-        return Err(classify_http_status(status, "Ollama /api/tags"));
-    }
-    let body = read_response_bytes_capped(resp, OLLAMA_MAX_TAGS_BYTES, "Ollama /api/tags").await?;
+    let body = retry_transient(
+        Duration::from_secs(OLLAMA_TAGS_TIMEOUT_SECS),
+        if retry { OLLAMA_TAGS_RETRY_DELAYS } else { &[] },
+        |status| status >= 500,
+        || async {
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(classify_reqwest_error)?;
+            let status = resp.status().as_u16();
+            if status != 200 {
+                return Err(classify_http_status(status, "Ollama /api/tags"));
+            }
+            read_response_bytes_capped(resp, OLLAMA_MAX_TAGS_BYTES, "Ollama /api/tags").await
+        },
+    )
+    .await?;
     let payload: Value =
         serde_json::from_slice(&body).map_err(|_| ProviderCallError::UncertainFailure {
             status: Some(200),
@@ -386,9 +457,10 @@ pub async fn verify_ollama_model_locality(model_id: &str) -> Result<String, Prov
 pub async fn verify_provider_model(
     provider: AiProviderId,
     model_id: &str,
+    retry: bool,
 ) -> Result<(), ProviderCallError> {
     if provider == AiProviderId::Ollama {
-        verify_ollama_model_locality(model_id).await?;
+        verify_ollama_model_locality(model_id, retry).await?;
     }
     Ok(())
 }
@@ -533,7 +605,7 @@ pub async fn call_text_completion(
                 body["thinking"] = json!({ "type": "disabled" });
             }
             let resp = client
-                .post(format!("{}/v1/messages", anthropic_base_url()))
+                .post(format!("{}/messages", anthropic_base_url()))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .header(CONTENT_TYPE, "application/json")
@@ -585,7 +657,7 @@ pub async fn call_text_completion(
                 body["max_tokens"] = json!(max_output_tokens);
             }
             let resp = client
-                .post(format!("{}/v1/chat/completions", openai_base_url()))
+                .post(format!("{}/chat/completions", openai_base_url()))
                 .header(AUTHORIZATION, format!("Bearer {api_key}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.to_string())
@@ -615,7 +687,7 @@ pub async fn call_text_completion(
             Ok(TextCompletionOutput { text, usage })
         }
         AiProviderId::Ollama => {
-            let base_url = verify_ollama_model_locality(model_id).await?;
+            let base_url = verify_ollama_model_locality(model_id, false).await?;
             let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut messages = Vec::new();
             if let Some(sys) = system {
@@ -822,7 +894,7 @@ pub async fn call_copilot_step(
             }
 
             let resp = client
-                .post(format!("{}/v1/messages", anthropic_base_url()))
+                .post(format!("{}/messages", anthropic_base_url()))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .header(CONTENT_TYPE, "application/json")
@@ -932,7 +1004,7 @@ pub async fn call_copilot_step(
                 body["max_tokens"] = json!(max_output_tokens);
             }
             let resp = client
-                .post(format!("{}/v1/chat/completions", openai_base_url()))
+                .post(format!("{}/chat/completions", openai_base_url()))
                 .header(AUTHORIZATION, format!("Bearer {api_key}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.to_string())
@@ -995,7 +1067,7 @@ pub async fn call_copilot_step(
             })
         }
         AiProviderId::Ollama => {
-            let base_url = verify_ollama_model_locality(model_id).await?;
+            let base_url = verify_ollama_model_locality(model_id, false).await?;
             let client = build_http_client(timeout)?;
             let mut api_msgs = vec![json!({ "role": "system", "content": system })];
             for msg in history {
@@ -1113,6 +1185,41 @@ pub struct FileAttachment<'a> {
     pub mime_type: &'a str,
 }
 
+/// Claude structured outputs need closed objects and reject `maxItems` with a 400, so the limit
+/// travels as a description and the caller checks it.
+fn anthropic_output_schema(schema: &Value) -> Value {
+    match schema {
+        Value::Object(fields) => {
+            let mut out: Map<String, Value> = fields
+                .iter()
+                .filter(|(key, _)| key.as_str() != "maxItems")
+                .map(|(key, value)| (key.clone(), anthropic_output_schema(value)))
+                .collect();
+            if let Some(max) = fields.get("maxItems") {
+                out.insert(
+                    "description".to_string(),
+                    json!(format!("max items: {max}.")),
+                );
+            }
+            if fields.get("type").and_then(Value::as_str) == Some("object") {
+                out.insert("additionalProperties".to_string(), json!(false));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => items.iter().map(anthropic_output_schema).collect(),
+        other => other.clone(),
+    }
+}
+
+/// Model maximum: a long invoice must not be cut short, and only used tokens are billed.
+fn anthropic_max_output_tokens(model_id: &str) -> u32 {
+    if model_id.contains("-4-5") {
+        64_000
+    } else {
+        128_000
+    }
+}
+
 pub async fn call_structured_json(
     provider: AiProviderId,
     model_id: &str,
@@ -1150,25 +1257,25 @@ pub async fn call_structured_json(
             }
             let mut body = json!({
                 "model": model_id,
-                "max_tokens": 4096,
+                "max_tokens": anthropic_max_output_tokens(model_id),
                 "system": [{
                     "type": "text",
                     "text": system,
                     "cache_control": { "type": "ephemeral" }
                 }],
-                "tools": [{
-                    "name": schema_name,
-                    "description": "Return the structured extraction matching the schema.",
-                    "input_schema": json_schema,
-                }],
-                "tool_choice": { "type": "tool", "name": schema_name },
+                "output_config": {
+                    "format": {
+                        "type": "json_schema",
+                        "schema": anthropic_output_schema(&json_schema),
+                    }
+                },
                 "messages": [{ "role": "user", "content": content }],
             });
             if model_id == "claude-haiku-5-5" {
                 body["thinking"] = json!({ "type": "disabled" });
             }
             let resp = client
-                .post(format!("{}/v1/messages", anthropic_base_url()))
+                .post(format!("{}/messages", anthropic_base_url()))
                 .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .header(CONTENT_TYPE, "application/json")
@@ -1187,17 +1294,11 @@ pub async fn call_structured_json(
                     message: "Anthropic returned invalid JSON".to_string(),
                 })?;
             let usage = parse_anthropic_usage(&parsed);
-            if let Some(blocks) = parsed.get("content").and_then(Value::as_array) {
-                for block in blocks {
-                    if block.get("type").and_then(Value::as_str) == Some("tool_use")
-                        && let Some(input) = block.get("input")
-                    {
-                        return Ok(StructuredJsonOutput {
-                            object: input.clone(),
-                            usage,
-                        });
-                    }
-                }
+            let complete = !matches!(
+                parsed.get("stop_reason").and_then(Value::as_str),
+                Some("max_tokens" | "refusal")
+            );
+            if complete && let Some(blocks) = parsed.get("content").and_then(Value::as_array) {
                 let text: String = blocks
                     .iter()
                     .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
@@ -1260,7 +1361,7 @@ pub async fn call_structured_json(
                 body["reasoning_effort"] = json!("none");
             }
             let resp = client
-                .post(format!("{}/v1/chat/completions", openai_base_url()))
+                .post(format!("{}/chat/completions", openai_base_url()))
                 .header(AUTHORIZATION, format!("Bearer {api_key}"))
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.to_string())
@@ -1296,7 +1397,7 @@ pub async fn call_structured_json(
             Ok(StructuredJsonOutput { object: obj, usage })
         }
         AiProviderId::Ollama => {
-            let base_url = verify_ollama_model_locality(model_id).await?;
+            let base_url = verify_ollama_model_locality(model_id, false).await?;
             let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut user_msg = json!({
                 "role": "user",
@@ -1358,6 +1459,28 @@ pub struct EmbeddingsBatchOutput {
     pub tokens: Option<i64>,
 }
 
+/// One failed chunk discards the whole batch, so transient errors are retried here.
+async fn post_embeddings(
+    label: &str,
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<(u16, Vec<u8>), ProviderCallError> {
+    retry_transient(
+        Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS),
+        EMBEDDING_RETRY_DELAYS,
+        |status| matches!(status, 408 | 409 | 429) || status >= 500,
+        || async {
+            let resp = request().send().await.map_err(classify_reqwest_error)?;
+            let status = resp.status().as_u16();
+            if !(200..300).contains(&status) {
+                return Err(classify_http_status(status, label));
+            }
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, label).await?;
+            Ok((status, raw))
+        },
+    )
+    .await
+}
+
 pub async fn call_embeddings_batch(
     provider: AiProviderId,
     model_id: &str,
@@ -1371,20 +1494,14 @@ pub async fn call_embeddings_batch(
                 "model": model_id,
                 "input": values,
             });
-            let resp = client
-                .post(format!("{}/v1/embeddings", openai_base_url()))
-                .header(AUTHORIZATION, format!("Bearer {api_key}"))
-                .header(CONTENT_TYPE, "application/json")
-                .body(body.to_string())
-                .send()
-                .await
-                .map_err(classify_reqwest_error)?;
-            let status = resp.status().as_u16();
-            if !(200..300).contains(&status) {
-                return Err(classify_http_status(status, "OpenAI embeddings"));
-            }
-            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "OpenAI embeddings")
-                .await?;
+            let (status, raw) = post_embeddings("OpenAI embeddings", || {
+                client
+                    .post(format!("{}/embeddings", openai_base_url()))
+                    .header(AUTHORIZATION, format!("Bearer {api_key}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.to_string())
+            })
+            .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1426,25 +1543,19 @@ pub async fn call_embeddings_batch(
             Ok(EmbeddingsBatchOutput { embeddings, tokens })
         }
         AiProviderId::Ollama => {
-            let base_url = verify_ollama_model_locality(model_id).await?;
+            let base_url = verify_ollama_model_locality(model_id, true).await?;
             let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
             let body = json!({
                 "model": model_id.trim(),
                 "input": values,
             });
-            let resp = client
-                .post(format!("{base_url}/api/embed"))
-                .header(CONTENT_TYPE, "application/json")
-                .body(body.to_string())
-                .send()
-                .await
-                .map_err(classify_reqwest_error)?;
-            let status = resp.status().as_u16();
-            if !(200..300).contains(&status) {
-                return Err(classify_http_status(status, "Ollama embed"));
-            }
-            let raw =
-                read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama embed").await?;
+            let (status, raw) = post_embeddings("Ollama embed", || {
+                client
+                    .post(format!("{base_url}/api/embed"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.to_string())
+            })
+            .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1559,7 +1670,7 @@ pub async fn call_openai_transcription(
     let multipart_bytes = build_whisper_multipart(&boundary, model_id, audio_bytes, mime_type);
 
     let resp = client
-        .post(format!("{}/v1/audio/transcriptions", openai_base_url()))
+        .post(format!("{}/audio/transcriptions", openai_base_url()))
         .header(AUTHORIZATION, format!("Bearer {api_key}"))
         .header(
             CONTENT_TYPE,
@@ -1721,23 +1832,25 @@ fn parse_pdf_indirect_objects(bytes: &[u8]) -> HashMap<(u32, u32), &[u8]> {
                         && bytes.get(i + 3).is_none_or(|&b| is_pdf_delimiter(b))
                     {
                         let body_start = i + 3;
-                        if let Some(rel_end) =
+                        // With no `endobj` left, later headers would only rescan the same tail.
+                        let Some(rel_end) =
                             bytes[body_start..].windows(6).position(|w| w == b"endobj")
-                        {
-                            let body_end = body_start + rel_end;
-                            if let (Ok(num), Ok(gen_num)) = (
-                                std::str::from_utf8(&bytes[num_start..num_end])
-                                    .unwrap_or("")
-                                    .parse::<u32>(),
-                                std::str::from_utf8(&bytes[gen_start..gen_end])
-                                    .unwrap_or("")
-                                    .parse::<u32>(),
-                            ) {
-                                map.insert((num, gen_num), &bytes[body_start..body_end]);
-                            }
-                            i = body_end + 6;
-                            continue;
+                        else {
+                            return map;
+                        };
+                        let body_end = body_start + rel_end;
+                        if let (Ok(num), Ok(gen_num)) = (
+                            std::str::from_utf8(&bytes[num_start..num_end])
+                                .unwrap_or("")
+                                .parse::<u32>(),
+                            std::str::from_utf8(&bytes[gen_start..gen_end])
+                                .unwrap_or("")
+                                .parse::<u32>(),
+                        ) {
+                            map.insert((num, gen_num), &bytes[body_start..body_end]);
                         }
+                        i = body_end + 6;
+                        continue;
                     }
                 }
             }
@@ -2168,18 +2281,33 @@ fn parse_textract_expense_document(doc: &Value) -> InvoiceOcrDto {
     }
 }
 
+fn textract_credentials() -> Option<(String, String)> {
+    let access_key = env_or_override("AWS_ACCESS_KEY_ID", |o| o.aws_access_key_id.as_ref())?;
+    let secret_key = env_or_override("AWS_SECRET_ACCESS_KEY", |o| {
+        o.aws_secret_access_key.as_ref()
+    })?;
+    Some((access_key, secret_key))
+}
+
+pub fn require_textract_credentials() -> Result<(), TrpcError> {
+    if textract_credentials().is_some() {
+        return Ok(());
+    }
+    Err(TrpcError::new(
+        TrpcCode::BadRequest,
+        "Textract is not configured (set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)",
+    )
+    .with_error_code("AI_PROVIDER_ERROR"))
+}
+
 pub async fn call_textract_analyze_expense(
     document_base64: &str,
     region: &str,
     usd_per_page: f64,
 ) -> Result<TextractExtractionOutput, ProviderCallError> {
-    let access_key = env_or_override("AWS_ACCESS_KEY_ID", |o| o.aws_access_key_id.as_ref());
-    let secret_key = env_or_override("AWS_SECRET_ACCESS_KEY", |o| {
-        o.aws_secret_access_key.as_ref()
-    });
     let session_token = env_or_override("AWS_SESSION_TOKEN", |o| o.aws_session_token.as_ref());
 
-    let (Some(ak), Some(sk)) = (access_key, secret_key) else {
+    let Some((ak, sk)) = textract_credentials() else {
         // CredentialsProviderError happens before any request is sent -> not billed.
         return Err(ProviderCallError::DefinitiveRejection {
             status: None,
@@ -2414,6 +2542,76 @@ mod tests {
         assert!(matches!(
             res,
             Err(ProviderCallError::DefinitiveRejection { .. })
+        ));
+    }
+
+    #[test]
+    fn base_urls_follow_the_ai_sdk() {
+        const HOST: &str = "https://api.anthropic.com";
+        for (configured, expected) in [
+            (None, "https://api.anthropic.com/v1"),
+            (
+                Some("https://api.anthropic.com/"),
+                "https://api.anthropic.com/v1",
+            ),
+            (
+                Some("https://api.anthropic.com/v1"),
+                "https://api.anthropic.com/v1",
+            ),
+            (
+                Some("https://gateway.test/ai/v1/"),
+                "https://gateway.test/ai/v1",
+            ),
+        ] {
+            assert_eq!(
+                versioned_base_url(configured.map(str::to_string), HOST),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn unclosed_pdf_objects_are_scanned_once() {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        pdf.extend(b"1 0 obj\n".repeat(40_000));
+        pdf.extend(b"%%EOF");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(pdf);
+        let started = std::time::Instant::now();
+        let err = assert_single_page_pdf(&encoded).unwrap_err();
+        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_INVALID"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn transient_failures_are_retried_and_possible_billing_is_kept() {
+        let run = |statuses: &'static [u16]| async move {
+            let calls = AtomicU64::new(0);
+            let result = retry_transient(
+                Duration::from_secs(5),
+                &[Duration::from_millis(1), Duration::from_millis(1)],
+                |status| status == 429 || status >= 500,
+                || {
+                    let call = calls.fetch_add(1, Ordering::SeqCst) as usize;
+                    async move {
+                        match statuses[call] {
+                            200 => Ok(()),
+                            status => Err(classify_http_status(status, "Test")),
+                        }
+                    }
+                },
+            )
+            .await;
+            (result, calls.load(Ordering::SeqCst))
+        };
+        assert!(matches!(run(&[503, 429, 200]).await, (Ok(()), 3)));
+        assert!(matches!(
+            run(&[400]).await,
+            (Err(ProviderCallError::DefinitiveRejection { .. }), 1)
+        ));
+        // The 500 may have been billed, so the later 401 must not release the hold.
+        assert!(matches!(
+            run(&[500, 401]).await,
+            (Err(ProviderCallError::UncertainFailure { .. }), 2)
         ));
     }
 }

@@ -6,13 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::customers::{CreateCustomerInput, CustomerSyncContext, create_customer_with_sync_tx};
+use crate::customers::{CreateCustomerInput, CustomerSyncContext, create_customer_in_tx};
 use crate::inventory_write::{RecordEntryArgs, record_inventory_entry_tx};
 use crate::money::round_money;
 use crate::products_write::{
@@ -20,7 +20,7 @@ use crate::products_write::{
     has_invalid_gs1_check_digit, legacy_component_key, normalize_barcode,
     normalize_product_pricing,
 };
-use crate::providers::{CreateProviderArgs, ProviderWriteError, create_provider_tx};
+use crate::providers::{CreateProviderArgs, ProviderWriteError, create_provider_in_tx};
 use crate::sales_create::resolve_tenant_currency_code;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, js_string_len, nanoid_21, now_iso_utc};
@@ -2007,6 +2007,20 @@ pub fn preview_launch_customer_import(
     })
 }
 
+/// Undoes only the failed row, so the rest of the import still commits.
+fn in_row_savepoint<T, E>(
+    tx: &Transaction<'_>,
+    insert_row: impl FnOnce() -> Result<T, E>,
+) -> Result<Result<T, E>, DbError> {
+    tx.execute_batch("SAVEPOINT launch_party_row")?;
+    let result = insert_row();
+    if result.is_err() {
+        tx.execute_batch("ROLLBACK TO SAVEPOINT launch_party_row")?;
+    }
+    tx.execute_batch("RELEASE SAVEPOINT launch_party_row")?;
+    Ok(result)
+}
+
 pub fn commit_launch_customer_import(
     conn: &mut Connection,
     anchor_key: Option<&AuditAnchorKey>,
@@ -2014,7 +2028,9 @@ pub fn commit_launch_customer_import(
     input: &CommitCustomerImportInput,
 ) -> Result<PartyImportReport, LaunchMigrationError> {
     assert_real_data_commit(input.preview.data_mode, input.confirmed_real_data)?;
-    let preview = preview_launch_customer_import(conn, actor.tenant_id, &input.preview)?;
+    // Preview and inserts share one transaction, so a concurrent import cannot slip between them.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let preview = preview_launch_customer_import(&tx, actor.tenant_id, &input.preview)?;
     assert_preview_hash_matches(&preview.preview_hash, &input.preview_hash)?;
 
     let import_id = nanoid_21();
@@ -2086,17 +2102,19 @@ pub fn commit_launch_customer_import(
         }
         raw_sync.insert("isActive".to_string(), json!(true));
 
-        match create_customer_with_sync_tx(
-            conn,
-            actor.tenant_id,
-            &create_input,
-            &Value::Object(raw_sync),
-            CustomerSyncContext {
-                device_id: actor.device_id,
-                idempotency_key: actor.idempotency_key,
-                operation_id: actor.operation_id,
-            },
-        ) {
+        match in_row_savepoint(&tx, || {
+            create_customer_in_tx(
+                &tx,
+                actor.tenant_id,
+                &create_input,
+                &Value::Object(raw_sync),
+                CustomerSyncContext {
+                    device_id: actor.device_id,
+                    idempotency_key: actor.idempotency_key,
+                    operation_id: actor.operation_id,
+                },
+            )
+        })? {
             Ok(created) => {
                 imported_rows.push(PartyImportedRow {
                     row_number: row.row_number,
@@ -2130,7 +2148,6 @@ pub fn commit_launch_customer_import(
         "totalRows": preview.summary.total,
     });
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     write_audit_log_in_tx(
         &tx,
         anchor_key,
@@ -2509,7 +2526,9 @@ pub fn commit_launch_provider_import(
     input: &CommitProviderImportInput,
 ) -> Result<PartyImportReport, LaunchMigrationError> {
     assert_real_data_commit(input.preview.data_mode, input.confirmed_real_data)?;
-    let preview = preview_launch_provider_import(conn, actor.tenant_id, &input.preview)?;
+    // Preview and inserts share one transaction, so a concurrent import cannot slip between them.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let preview = preview_launch_provider_import(&tx, actor.tenant_id, &input.preview)?;
     assert_preview_hash_matches(&preview.preview_hash, &input.preview_hash)?;
 
     let import_id = nanoid_21();
@@ -2543,7 +2562,7 @@ pub fn commit_launch_provider_import(
             contact_name: row.normalized.contact_name.as_deref(),
             is_active: true,
         };
-        match create_provider_tx(conn, &args) {
+        match in_row_savepoint(&tx, || create_provider_in_tx(&tx, &args))? {
             Ok(created) => {
                 imported_rows.push(PartyImportedRow {
                     row_number: row.row_number,
@@ -2588,7 +2607,6 @@ pub fn commit_launch_provider_import(
         "totalRows": preview.summary.total,
     });
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     write_audit_log_in_tx(
         &tx,
         anchor_key,

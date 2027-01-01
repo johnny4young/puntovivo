@@ -1490,3 +1490,70 @@ async fn launch_migration_review_regressions_and_isolation() {
         );
     }
 }
+
+/// Two terminals import the same file at once: the second must see the first one's rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_party_imports_do_not_duplicate_rows() {
+    let mut shop = Shop::new("");
+    shop.config.db_pool_size = 2;
+    let app = shop.app();
+    let admin = std::sync::Arc::new(login_with_device(&app, "admin@t.co").await);
+    let rows: Vec<Value> = (0..100)
+        .map(|i| {
+            json!({
+                "rowNumber": i + 2,
+                "values": { "name": format!("Party {i}"), "taxId": format!("TX-{i}") }
+            })
+        })
+        .collect();
+
+    for (preview_path, import_path, table) in [
+        (
+            "launchMigration.previewCustomers",
+            "launchMigration.importCustomers",
+            "customers",
+        ),
+        (
+            "launchMigration.previewProviders",
+            "launchMigration.importProviders",
+            "providers",
+        ),
+    ] {
+        let mut input = json!({ "dataMode": "real", "sourceName": "party.csv", "rows": rows });
+        let (status, preview) = mutate(&app, &admin, preview_path, &input).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        input["confirmedRealData"] = json!(true);
+        input["previewHash"] = preview["result"]["data"]["previewHash"].clone();
+
+        let start = || {
+            let (app, admin, input) = (app.clone(), admin.clone(), input.clone());
+            tokio::spawn(async move { mutate(&app, &admin, import_path, &input).await })
+        };
+        let (first, second) = (start(), start());
+        let (first, second) = (first.await.unwrap(), second.await.unwrap());
+        let count = |key: &str| {
+            [&first, &second]
+                .iter()
+                .map(|(status, body)| {
+                    assert_eq!(*status, StatusCode::OK, "{body}");
+                    body["result"]["data"]["summary"][key].as_i64().unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let (mut imported, mut skipped) = (count("imported"), count("skipped"));
+        imported.sort_unstable();
+        skipped.sort_unstable();
+        assert_eq!(imported, [0, 100], "{table}");
+        assert_eq!(skipped, [0, 100], "{table}");
+
+        let stored: i64 = shop
+            .open_db()
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE tax_id LIKE 'TX-%'"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 100, "{table}");
+    }
+}

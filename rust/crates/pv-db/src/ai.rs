@@ -13,7 +13,9 @@ use serde_json::{Map, Value, json};
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::companies::read_tenant_settings_json;
 use crate::idempotency::hash_canonical_input;
-use crate::inventory_write::round_quantity;
+use crate::inventory_write::{
+    InventoryWriteError, assert_aggregate_stock_mutation_allowed, round_quantity,
+};
 use crate::money::round_money;
 use crate::purchasing::{PurchaseDetailRecord, get_purchase_record};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -113,6 +115,36 @@ impl AiDbError {
 impl From<DbError> for AiDbError {
     fn from(value: DbError) -> Self {
         Self::Db(value)
+    }
+}
+
+impl From<InventoryWriteError> for AiDbError {
+    fn from(value: InventoryWriteError) -> Self {
+        match value {
+            InventoryWriteError::NotFound(message) => Self::not_found(message),
+            InventoryWriteError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code,
+                message,
+                details,
+            },
+            InventoryWriteError::Forbidden {
+                error_code,
+                message,
+            } => Self::bad_request_code(error_code, message, None),
+            InventoryWriteError::Conflict {
+                error_code,
+                message,
+            } => Self::Conflict {
+                error_code: Some(error_code),
+                message,
+            },
+            InventoryWriteError::ValueInvalid(message) => Self::bad_request(message),
+            InventoryWriteError::Db(err) => Self::Db(err),
+        }
     }
 }
 
@@ -1163,8 +1195,9 @@ pub struct WriteAiSettingsPatch {
     pub features: Option<AiFeatureFlagsPatch>,
 }
 
+/// Takes a transaction because the settings blob is read, merged and written back.
 pub fn write_ai_settings(
-    conn: &Connection,
+    conn: &Transaction<'_>,
     tenant_id: &str,
     patch: &WriteAiSettingsPatch,
     now: DateTime<Utc>,
@@ -3326,7 +3359,7 @@ pub fn confirm_ocr_draft_purchase(
         for line in &input.lines {
             let prod: Option<(String, i64, i64, String, i64)> = tx
                 .query_row(
-                    "SELECT name, COALESCE(is_active, 1), COALESCE(tracks_stock, 1), COALESCE(catalog_type, 'product'), COALESCE(tracks_serials, 0)
+                    "SELECT name, COALESCE(is_active, 1), COALESCE(tracks_stock, 1), COALESCE(catalog_type, 'standard'), COALESCE(tracks_serials, 0)
                      FROM products WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                     params![line.matched_product_id, tenant_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
@@ -3345,20 +3378,13 @@ pub fn confirm_ocr_draft_purchase(
                     line.matched_product_id
                 )));
             }
-            if tracks_stock == 0 {
-                return Err(AiDbError::bad_request_code(
-                    "SERVICE_STOCK_MUTATION_FORBIDDEN",
-                    "Service products do not track stock",
-                    None,
-                ));
-            }
-            if catalog_type == "bundle" {
-                return Err(AiDbError::bad_request_code(
-                    "BUNDLE_STOCK_MUTATION_FORBIDDEN",
-                    "Bundle products do not carry direct inventory stock",
-                    None,
-                ));
-            }
+            assert_aggregate_stock_mutation_allowed(
+                "standard",
+                tracks_stock != 0,
+                false,
+                false,
+                1.0,
+            )?;
 
             let unit_row: Option<(f64, i64)> = tx
                 .query_row(
@@ -3404,6 +3430,15 @@ pub fn confirm_ocr_draft_purchase(
                     })),
                 ));
             }
+
+            // A draft moves no stock yet, so missing lot details are left for the receipt.
+            assert_aggregate_stock_mutation_allowed(
+                &catalog_type,
+                true,
+                false,
+                false,
+                normalized_qty,
+            )?;
 
             let cost_per_unit = round_money(line.unit_price);
             let base_unit_cost = round_money(cost_per_unit / equivalence);

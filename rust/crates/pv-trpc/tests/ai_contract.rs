@@ -532,9 +532,9 @@ async fn complete_test_providers_budget_hold_reconciliation_and_usage() {
 
     let mock_base = start_mock_server(mock_router).await;
     set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
-        anthropic_base_url: Some(mock_base.clone()),
+        anthropic_base_url: Some(format!("{mock_base}/v1")),
         anthropic_api_key: Some("sk-ant-mock".to_string()),
-        openai_base_url: Some(mock_base.clone()),
+        openai_base_url: Some(format!("{mock_base}/v1")),
         openai_api_key: Some("sk-openai-mock".to_string()),
         ollama_base_url: Some(mock_base.clone()),
         ..Default::default()
@@ -777,7 +777,7 @@ async fn copilot_set_response_mode_and_chat_verified_and_guided() {
 
     let mock_base = start_mock_server(mock_router).await;
     set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
-        anthropic_base_url: Some(mock_base),
+        anthropic_base_url: Some(format!("{mock_base}/v1")),
         anthropic_api_key: Some("sk-ant-copilot".to_string()),
         ..Default::default()
     }));
@@ -1178,6 +1178,35 @@ async fn invoice_ocr_textract_sigv4_extract_and_confirm_idempotency() {
             "unitId": "un"
         }]
     });
+    // A variant matrix parent cannot hold stock, so its draft is refused.
+    for (catalog_type, tracks_stock, error_code) in [
+        ("variant_parent", 1, "PRODUCT_VARIANT_PARENT_NOT_SELLABLE"),
+        ("standard", 0, "PRODUCT_SERVICE_STOCK_NOT_TRACKED"),
+    ] {
+        shop.open_db()
+            .execute(
+                "UPDATE products SET catalog_type = ?1, tracks_stock = ?2 WHERE id = 'prod_arroz'",
+                params![catalog_type, tracks_stock],
+            )
+            .unwrap();
+        let (st, refused) = mutate(
+            &app,
+            &mgr,
+            "ai.invoiceOcr.confirm",
+            confirm_payload.clone(),
+            Some("s"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["error"]["data"]["errorCode"], error_code);
+    }
+    shop.open_db()
+        .execute(
+            "UPDATE products SET catalog_type = 'standard', tracks_stock = 1 WHERE id = 'prod_arroz'",
+            [],
+        )
+        .unwrap();
+
     let (st, conf_body) = mutate(
         &app,
         &mgr,
@@ -1364,7 +1393,7 @@ async fn vision_match_transcribe_and_parse_cart_command() {
 
     let mock_base = start_mock_server(mock_router).await;
     set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
-        openai_base_url: Some(mock_base),
+        openai_base_url: Some(format!("{mock_base}/v1")),
         openai_api_key: Some("sk-openai-vv".to_string()),
         ..Default::default()
     }));
@@ -1678,9 +1707,9 @@ async fn ai_review_regressions_security_durability_and_isolation() {
     });
 
     set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
-        anthropic_base_url: Some(format!("http://{mock_addr}")),
+        anthropic_base_url: Some(format!("http://{mock_addr}/v1")),
         anthropic_api_key: Some("sk-ant-secret".to_string()),
-        openai_base_url: Some(format!("http://{mock_addr}")),
+        openai_base_url: Some(format!("http://{mock_addr}/v1")),
         openai_api_key: Some("sk-openai-secret".to_string()),
         ..Default::default()
     }));
@@ -2219,5 +2248,343 @@ async fn ai_review_regressions_security_durability_and_isolation() {
         assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 on {proc}");
     }
 
+    set_ai_provider_env_overrides(None);
+}
+
+/// Each settings write re-reads the blob, so a concurrent change to another key must survive.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_settings_writes_keep_each_other() {
+    let mut shop = Shop::new("");
+    shop.config.db_pool_size = 2;
+    let app = shop.app();
+    let admin = std::sync::Arc::new(login(&app, "admin@t.co").await);
+    let db = shop.open_db();
+    for i in 0..150 {
+        let mode = if i % 2 == 0 { "verified" } else { "guided" };
+        let budget = i % 7 + 5;
+        let start = |path: &'static str, input: Value| {
+            let (app, admin) = (app.clone(), admin.clone());
+            tokio::spawn(async move { mutate(&app, &admin, path, input, None).await })
+        };
+        let a = start("ai.settings.update", json!({ "monthlyBudgetUsd": budget }));
+        let b = start(
+            "ai.copilot.setResponseMode",
+            json!({ "responseMode": mode }),
+        );
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        assert_eq!(a.0, StatusCode::OK, "{}", a.1);
+        assert_eq!(b.0, StatusCode::OK, "{}", b.1);
+        let stored: (Option<String>, Option<f64>) = db
+            .query_row(
+                "SELECT json_extract(settings, '$.ai.features.copilot.responseMode'),
+                        json_extract(settings, '$.ai.monthlyBudgetUsd')
+                 FROM tenants WHERE id = 't'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored,
+            (Some(mode.to_string()), Some(f64::from(budget))),
+            "round {i}"
+        );
+    }
+}
+
+/// The draft can only be confirmed through the audit row, which must survive a closed connection.
+#[tokio::test]
+async fn invoice_extraction_is_recorded_after_the_client_disconnects() {
+    let _guard = lock_provider_env().await;
+    let mock_base = start_mock_server(Router::new().route(
+        "/",
+        post(|| async {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            axum::Json(json!({
+                "DocumentMetadata": { "Pages": 1 },
+                "ExpenseDocuments": [{ "SummaryFields": [], "LineItemGroups": [] }]
+            }))
+        }),
+    ))
+    .await;
+    let overrides = AiProviderEnvOverrides {
+        textract_base_url: Some(mock_base),
+        textract_prices_usd: Some(r#"{"us-east-1": 0.01}"#.to_string()),
+        aws_region: Some("us-east-1".to_string()),
+        aws_access_key_id: Some("AKIA_TEST".to_string()),
+        aws_secret_access_key: Some("SECRET_TEST".to_string()),
+        ..Default::default()
+    };
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        aws_access_key_id: Some(String::new()),
+        ..overrides.clone()
+    }));
+
+    let shop = Shop::new("");
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({
+            "enabled": true,
+            "monthlyBudgetUsd": 5.0,
+            "features": { "invoiceOcr": { "enabled": true, "provider": "textract" } }
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let image = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfakepng");
+    let (st, upload) = mutate(
+        &app,
+        &admin,
+        "upload.uploadInvoice",
+        json!({ "imageBase64": image, "mimeType": "image/png", "fileName": "inv.png" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{upload}");
+    let input = json!({ "uploadId": upload["result"]["data"]["uploadId"] });
+    let count = |sql: &str| -> i64 { shop.open_db().query_row(sql, [], |r| r.get(0)).unwrap() };
+
+    // Missing credentials are reported as configuration, before anything is reserved.
+    let (st, body) = mutate(
+        &app,
+        &admin,
+        "ai.invoiceOcr.extract",
+        input.clone(),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("AWS_ACCESS_KEY_ID"),
+        "{body}"
+    );
+    assert_eq!(count("SELECT count(*) FROM ai_budget_reservations"), 0);
+
+    set_ai_provider_env_overrides(Some(overrides));
+    let request = tokio::spawn({
+        let app = app.clone();
+        async move { mutate(&app, &admin, "ai.invoiceOcr.extract", input, Some("s")).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    request.abort();
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(
+        count("SELECT count(*) FROM audit_logs WHERE action = 'ai.invoice_ocr.extract'"),
+        1
+    );
+    set_ai_provider_env_overrides(None);
+}
+
+/// Claude 5.5 models answer 400 to a forced `tool_choice`, and a cut answer is not an invoice.
+#[tokio::test]
+async fn anthropic_invoice_extraction_uses_structured_outputs() {
+    let _guard = lock_provider_env().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let (calls_srv, bodies_srv) = (Arc::clone(&calls), Arc::clone(&bodies));
+    let mock_base = start_mock_server(Router::new().route(
+        "/v1/messages",
+        post(move |body: String| {
+            bodies_srv
+                .lock()
+                .unwrap()
+                .push(serde_json::from_str(&body).unwrap());
+            let call = calls_srv.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let invoice = json!({
+                    "supplierName": "Bodega Central", "supplierTaxId": null,
+                    "invoiceNumber": null, "invoiceDate": null, "currencyCode": "COP",
+                    "lines": [], "subtotal": null, "taxAmount": null, "total": null
+                });
+                axum::Json(json!({
+                    "content": [{ "type": "text", "text": invoice.to_string() }],
+                    "stop_reason": if call == 0 { "end_turn" } else { "max_tokens" },
+                    "usage": { "input_tokens": 100, "output_tokens": 50 }
+                }))
+            }
+        }),
+    ))
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        anthropic_base_url: Some(format!("{mock_base}/v1")),
+        anthropic_api_key: Some("sk-ant-test".to_string()),
+        ..Default::default()
+    }));
+    let shop = Shop::new("");
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let (st, body) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({
+            "enabled": true, "monthlyBudgetUsd": 5.0,
+            "providerId": "anthropic", "modelId": "claude-sonnet-5-5"
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let image = base64::engine::general_purpose::STANDARD.encode(b"fake-jpeg-bytes");
+    let input = json!({ "imageBase64": image, "mimeType": "image/jpeg" });
+
+    let (st, body) = mutate(
+        &app,
+        &admin,
+        "ai.extractInvoiceLines",
+        input.clone(),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["result"]["data"]["invoice"]["supplierName"],
+        "Bodega Central"
+    );
+    {
+        let bodies = bodies.lock().unwrap();
+        let request = &bodies[0];
+        assert!(request.get("tool_choice").is_none(), "{request}");
+        assert_eq!(request["max_tokens"], 128_000);
+        let format = &request["output_config"]["format"];
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert_eq!(
+            format["schema"]["properties"]["lines"]["items"]["additionalProperties"],
+            false
+        );
+    }
+
+    let (st, body) = mutate(&app, &admin, "ai.extractInvoiceLines", input, Some("s")).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["data"]["errorCode"], "AI_VISION_PARSE_FAILED");
+    let billed: i64 = shop
+        .open_db()
+        .query_row(
+            "SELECT count(*) FROM ai_audit_log WHERE cost_usd > 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(billed, 2, "the cut answer was billed too");
+    set_ai_provider_env_overrides(None);
+}
+
+#[tokio::test]
+async fn invoice_matching_survives_transient_failures_and_waits_for_the_budget() {
+    let _guard = lock_provider_env().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&calls);
+    let mock_base = start_mock_server(Router::new().route(
+        "/v1/embeddings",
+        post(move || {
+            let call = calls_srv.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let status = if call == 0 {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                };
+                let body = json!({
+                    "data": [{ "index": 0, "embedding": [1.0, 0.0] }],
+                    "usage": { "prompt_tokens": 3, "total_tokens": 3 }
+                });
+                (status, axum::Json(body))
+            }
+        }),
+    ))
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        openai_base_url: Some(format!("{mock_base}/v1")),
+        openai_api_key: Some("sk-openai-test".to_string()),
+        ..Default::default()
+    }));
+    let shop = Shop::new("");
+    shop.open_db()
+        .execute(
+            "UPDATE products SET embedding_blob = ?1, embedding_model = 'text-embedding-3-small',
+                                 embedded_at = '2026-05-01T00:00:00.000Z'
+             WHERE id = 'p' AND tenant_id = 't'",
+            params![encode_embedding_vector(&[1.0, 0.0]).unwrap()],
+        )
+        .unwrap();
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({ "enabled": true, "monthlyBudgetUsd": 5.0, "providerId": "openai" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let input = json!({ "lines": [{
+        "description": "Coca Cola", "quantity": 1, "unitPrice": 1, "totalLine": 1
+    }] });
+
+    let (st, body) = mutate(
+        &app,
+        &admin,
+        "ai.matchInvoiceLines",
+        input.clone(),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["mode"], "matched", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+    // Another AI call holds the budget: wait for it, and say so if it does not finish.
+    let hold = || {
+        let now = chrono::Utc::now();
+        let (month_start, _) = pv_db::ai::ai_cost_month_window(now);
+        shop.open_db()
+            .execute(
+                "INSERT INTO ai_budget_reservations (id, tenant_id, month_start, state, created_at)
+                 VALUES ('res-other', 't', ?1, 'pending', ?2)",
+                params![
+                    month_start,
+                    now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                ],
+            )
+            .unwrap();
+    };
+    let release = || {
+        shop.open_db()
+            .execute(
+                "DELETE FROM ai_budget_reservations WHERE id = 'res-other'",
+                [],
+            )
+            .unwrap();
+    };
+    hold();
+    let ((st, body), ()) = tokio::join!(
+        mutate(
+            &app,
+            &admin,
+            "ai.matchInvoiceLines",
+            input.clone(),
+            Some("s")
+        ),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            release();
+        }
+    );
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["mode"], "matched", "{body}");
+
+    hold();
+    let (st, body) = mutate(&app, &admin, "ai.matchInvoiceLines", input, Some("s")).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["data"]["errorCode"], "AI_BUDGET_BUSY");
     set_ai_provider_env_overrides(None);
 }

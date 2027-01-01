@@ -11,17 +11,18 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
+use pv_db::DbPool;
 use pv_db::ai::{
-    AiBudgetAdmissionOptions, AiDbError, AiFeatureFlagsPatch, AiProviderId, BreakdownScope,
-    ConfirmInvoiceDraftInput, ConfirmOcrLineInput, ConfirmOcrSupplierInput, ConfirmOcrTotalsInput,
-    CopilotResponseMode, INVOICE_LINE_SIMILARITY_FLOOR, MatchedCartProductDto,
-    MatchedProductSummaryDto, ProductEmbeddingRow, QuotaFeature, SEMANTIC_SIMILARITY_FLOOR,
-    TokenUsage, WriteAiSettingsPatch, ai_usage_by_breakdown, assert_copilot_quotas_for_sites,
-    confirm_ocr_draft_purchase, cosine_similarity, find_invoice_upload,
-    find_provider_id_for_invoice, has_explicit_model_pricing, hydrate_cart_products,
-    hydrate_invoice_product_summaries, list_ai_usage, list_providers, load_exact_sku_product_ids,
-    load_tenant_product_embeddings, normalize_colombian_invoice, project_ai_quotas,
-    project_empty_ai_quotas, read_month_cost_summary, reconcile_ai_budget_hold,
+    AiBudgetAdmissionOptions, AiBudgetReservation, AiDbError, AiFeatureFlagsPatch, AiProviderId,
+    BreakdownScope, ConfirmInvoiceDraftInput, ConfirmOcrLineInput, ConfirmOcrSupplierInput,
+    ConfirmOcrTotalsInput, CopilotResponseMode, INVOICE_LINE_SIMILARITY_FLOOR, InvoiceUploadRow,
+    MatchedCartProductDto, MatchedProductSummaryDto, ProductEmbeddingRow, QuotaFeature,
+    SEMANTIC_SIMILARITY_FLOOR, TokenUsage, WriteAiSettingsPatch, ai_usage_by_breakdown,
+    assert_copilot_quotas_for_sites, confirm_ocr_draft_purchase, cosine_similarity,
+    find_invoice_upload, find_provider_id_for_invoice, has_explicit_model_pricing,
+    hydrate_cart_products, hydrate_invoice_product_summaries, list_ai_usage, list_providers,
+    load_exact_sku_product_ids, load_tenant_product_embeddings, normalize_colombian_invoice,
+    project_ai_quotas, project_empty_ai_quotas, read_month_cost_summary, reconcile_ai_budget_hold,
     require_ai_quota_available, reserve_ai_budget, resolve_ai_settings,
     set_copilot_response_mode_tx, transcription_price_per_minute, write_ai_settings,
 };
@@ -49,10 +50,10 @@ use crate::procedures::ai_call::{
 };
 use crate::procedures::ai_providers::{
     AI_CALL_DEADLINE_SECS, CopilotStepMessage, FileAttachment, InvoiceOcrDto, ProviderCallError,
-    ToolResultMessage, assert_single_page_pdf, call_copilot_step, call_embeddings_batch,
-    call_openai_transcription, call_structured_json, call_text_completion,
+    TextractPriceConfig, ToolResultMessage, assert_single_page_pdf, call_copilot_step,
+    call_embeddings_batch, call_openai_transcription, call_structured_json, call_text_completion,
     call_textract_analyze_expense, clear_ollama_tags_cache, is_provider_configured,
-    resolve_textract_price_config,
+    require_textract_credentials, resolve_textract_price_config,
 };
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
@@ -74,6 +75,7 @@ const VOICE_TRANSCRIBE_MAX_BASE64_LEN: usize = ((VOICE_TRANSCRIBE_MAX_BYTES * 14
 const VOICE_CART_COMMAND_MAX_TRANSCRIPT_CHARS: usize = 1_000;
 const COPILOT_SQL_STEP_TIMEOUT_SECS: u64 = 5;
 const EMBEDDING_BATCH_SIZE: usize = 256;
+const EMBEDDING_BUDGET_WAIT: Duration = Duration::from_secs(5);
 
 // Once a tenant budget hold is reserved, detach the provider + settlement work
 // from the HTTP request future so client disconnects cannot strand `pending`
@@ -559,7 +561,7 @@ pub async fn settings_update(
     let now = Utc::now();
     let res = state
         .db
-        .with_conn(|conn| write_ai_settings(conn, &tenant_id, &patch, now));
+        .with_immediate_tx(|tx| write_ai_settings(tx, &tenant_id, &patch, now));
     match res {
         Ok(next) => {
             if next.provider_id == Some(AiProviderId::Ollama) {
@@ -789,20 +791,42 @@ pub async fn copilot_chat(
         model_id: model_id.clone(),
         started_at: Instant::now(),
     };
-    if let Err(e) = call.verify_model(provider, "AI provider call failed").await {
+    if let Err(e) = call
+        .verify_model(provider, false, "AI provider call failed")
+        .await
+    {
         return ProcedureOutcome::Handled(Err(e));
     }
 
-    let snapshot = match state.db.with_conn(|conn| {
-        CopilotSnapshot::build(
-            conn,
-            &tenant_id,
-            window.clone(),
-            requested_body_site,
-            Some(&quota_site_ids),
-        )
-    }) {
-        Ok(s) => s,
+    // Reading the window and redacting names is CPU-bound, so it runs off the async workers.
+    let built = tokio::task::spawn_blocking({
+        let (db, tenant_id, window) = (state.db.clone(), tenant_id.clone(), window.clone());
+        let site_id = requested_body_site.map(ToString::to_string);
+        let (quota_site_ids, messages) = (quota_site_ids.clone(), input.messages);
+        move || {
+            let snapshot = db.with_conn(|conn| {
+                CopilotSnapshot::build(
+                    conn,
+                    &tenant_id,
+                    window,
+                    site_id.as_deref(),
+                    Some(&quota_site_ids),
+                )
+            })?;
+            let messages: Vec<CopilotChatMessage> = messages
+                .into_iter()
+                .map(|m| CopilotChatMessage {
+                    content: snapshot.redact(&m.content),
+                    role: m.role,
+                })
+                .collect();
+            Ok::<_, AiDbError>((snapshot, messages))
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err(AiDbError::bad_request("Analytics SQL failed")));
+    let (snapshot, redacted_messages) = match built {
+        Ok(v) => v,
         Err(e) => {
             let trpc_err = map_ai_err(e);
             call.record_not_sent(
@@ -815,14 +839,6 @@ pub async fn copilot_chat(
         }
     };
 
-    let redacted_messages: Vec<CopilotChatMessage> = input
-        .messages
-        .iter()
-        .map(|m| CopilotChatMessage {
-            role: m.role.clone(),
-            content: snapshot.redact(&m.content),
-        })
-        .collect();
     let context_block = build_context_block(&window, prompt_site_id);
     let messages_with_ctx = inject_context_into_messages(&redacted_messages, &context_block);
     let initial_prompt = build_prompt(&messages_with_ctx);
@@ -1397,16 +1413,23 @@ pub async fn invoice_ocr_extract(
         .with_error_code("AI_VISION_NOT_AVAILABLE")));
     }
 
-    if upload.mime_type == "application/pdf"
-        && let Err(e) = assert_single_page_pdf(&upload.payload_base64)
-    {
-        return ProcedureOutcome::Handled(Err(e));
+    if upload.mime_type == "application/pdf" {
+        let payload = upload.payload_base64.clone();
+        let checked = tokio::task::spawn_blocking(move || assert_single_page_pdf(&payload))
+            .await
+            .unwrap_or_else(|_| Err(provider_failed("Invoice PDF validation failed")));
+        if let Err(e) = checked {
+            return ProcedureOutcome::Handled(Err(e));
+        }
     }
 
     let price_cfg = match resolve_textract_price_config() {
         Ok(p) => p,
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
+    if let Err(e) = require_textract_credentials() {
+        return ProcedureOutcome::Handled(Err(e));
+    }
 
     let reservation = match reserve_ai_budget(
         &state.db,
@@ -1422,73 +1445,92 @@ pub async fn invoice_ocr_extract(
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
 
+    // The draft can only be confirmed through the audit row written at the end, so once the
+    // page is paid for the whole extraction must survive a closed connection.
+    let extraction = extract_reserved_invoice(
+        state.clone(),
+        tenant_id,
+        user.id,
+        site_id.to_string(),
+        upload,
+        price_cfg,
+        reservation,
+    );
+    match run_detached_reserved(extraction).await {
+        Ok(payload) => ok_json(payload),
+        Err(e) => ProcedureOutcome::Handled(Err(e)),
+    }
+}
+
+async fn extract_reserved_invoice(
+    state: AppState,
+    tenant_id: String,
+    user_id: String,
+    site_id: String,
+    upload: InvoiceUploadRow,
+    price_cfg: TextractPriceConfig,
+    reservation: AiBudgetReservation,
+) -> Result<Value, TrpcError> {
     let call = AiCall {
         db: state.db.clone(),
         tenant_id: tenant_id.clone(),
-        site_id: Some(site_id.to_string()),
+        site_id: Some(site_id.clone()),
         scope_site_ids: None,
-        user_id: Some(user.id.clone()),
+        user_id: Some(user_id.clone()),
         feature: "invoiceOcr",
         response_mode: None,
         provider_id: "textract",
         model_id: "aws-textract-analyze-expense".to_string(),
         started_at: Instant::now(),
     };
-    let payload_base64 = upload.payload_base64.clone();
-    let region = price_cfg.region.clone();
-    let usd_per_page = price_cfg.usd_per_page;
-
-    let (textract_out, ai_audit_log_id) = match run_detached_reserved(async move {
-        let textract_out =
-            match call_textract_analyze_expense(&payload_base64, &region, usd_per_page).await {
-                Ok(out) => out,
-                Err(err) => {
-                    let (cost, message) = if err.is_definitive_rejection() {
-                        (
-                            CallCost::not_incurred(),
-                            "Textract rejected the invoice request",
-                        )
-                    } else {
-                        (
-                            CallCost::unknown(TokenUsage::default()),
-                            "Textract invoice extraction failed; billing requires reconciliation",
-                        )
-                    };
-                    call.settle(
-                        &reservation,
-                        cost,
-                        call.elapsed_ms(),
-                        Some("AI_PROVIDER_ERROR"),
-                    )?;
-                    return Err(provider_failed(message));
-                }
-            };
-
-        if !textract_out.cost_usd.is_finite() || textract_out.cost_usd <= 0.0 {
-            call.settle(
-                &reservation,
-                CallCost::unknown(TokenUsage::default()),
-                textract_out.duration_ms,
-                Some("AI_PROVIDER_ERROR"),
-            )?;
-            return Err(provider_failed(
-                "Textract returned an unpriceable page count",
-            ));
-        }
-
-        let ai_audit_log_id = call.settle(
-            &reservation,
-            CallCost::estimated(TokenUsage::default(), textract_out.cost_usd),
-            textract_out.duration_ms,
-            None,
-        )?;
-        Ok((textract_out, ai_audit_log_id))
-    })
+    let textract_out = match call_textract_analyze_expense(
+        &upload.payload_base64,
+        &price_cfg.region,
+        price_cfg.usd_per_page,
+    )
     .await
     {
-        Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
+        Ok(out) => out,
+        Err(err) => {
+            let (cost, message) = if err.is_definitive_rejection() {
+                (
+                    CallCost::not_incurred(),
+                    "Textract rejected the invoice request",
+                )
+            } else {
+                (
+                    CallCost::unknown(TokenUsage::default()),
+                    "Textract invoice extraction failed; billing requires reconciliation",
+                )
+            };
+            call.settle(
+                &reservation,
+                cost,
+                call.elapsed_ms(),
+                Some("AI_PROVIDER_ERROR"),
+            )?;
+            return Err(provider_failed(message));
+        }
     };
+
+    if !textract_out.cost_usd.is_finite() || textract_out.cost_usd <= 0.0 {
+        call.settle(
+            &reservation,
+            CallCost::unknown(TokenUsage::default()),
+            textract_out.duration_ms,
+            Some("AI_PROVIDER_ERROR"),
+        )?;
+        return Err(provider_failed(
+            "Textract returned an unpriceable page count",
+        ));
+    }
+
+    let ai_audit_log_id = call.settle(
+        &reservation,
+        CallCost::estimated(TokenUsage::default(), textract_out.cost_usd),
+        textract_out.duration_ms,
+        None,
+    )?;
 
     let line_totals: Vec<Option<f64>> = textract_out
         .invoice
@@ -1518,10 +1560,10 @@ pub async fn invoice_ocr_extract(
         .collect();
     let best_effort_matches = if !matcher_lines.is_empty() {
         run_invoice_line_matcher(
-            state,
+            &state,
             &tenant_id,
-            Some(site_id),
-            Some(&user.id),
+            Some(&site_id),
+            Some(&user_id),
             &matcher_lines,
             true,
         )
@@ -1603,14 +1645,14 @@ pub async fn invoice_ocr_extract(
         "lineCount": draft_lines.len(),
         "matchedLineCount": matched_line_count,
     });
-    let upload_audit_id = match state.db.with_immediate_tx(|tx| {
+    let upload_audit_id = state.db.with_immediate_tx(|tx| {
         write_audit_log_in_tx(
             tx,
             state.audit_anchor.as_ref(),
             &WriteAuditLogArgs {
                 id: None,
                 tenant_id: &tenant_id,
-                actor_id: &user.id,
+                actor_id: &user_id,
                 action: "ai.invoice_ocr.extract",
                 resource_type: "ai_feature",
                 resource_id: &upload.id,
@@ -1621,12 +1663,9 @@ pub async fn invoice_ocr_extract(
                 created_at: None,
             },
         )
-    }) {
-        Ok(id) => id,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-    };
+    })?;
 
-    ok_json(json!({
+    Ok(json!({
         "supplier": {
             "name": normalized.supplier_name,
             "nit": normalized.supplier_nit,
@@ -2100,7 +2139,7 @@ pub async fn extract_invoice_lines(
         started_at: Instant::now(),
     };
     if let Err(e) = call
-        .verify_model(provider, "Vision provider call failed")
+        .verify_model(provider, false, "Vision provider call failed")
         .await
     {
         return ProcedureOutcome::Handled(Err(e));
@@ -2198,6 +2237,29 @@ pub async fn extract_invoice_lines(
 // Shared Embeddings Helper + 13. ai.matchInvoiceLines
 // ============================================================================
 
+/// Embeddings hold the budget for a moment, so they wait their turn behind another AI call
+/// instead of silently dropping the product match.
+async fn reserve_embedding_budget(
+    db: &DbPool,
+    tenant_id: &str,
+) -> Result<AiBudgetReservation, AiDbError> {
+    let deadline = Instant::now() + EMBEDDING_BUDGET_WAIT;
+    loop {
+        match reserve_ai_budget(
+            db,
+            tenant_id,
+            Utc::now(),
+            &AiBudgetAdmissionOptions::default(),
+        ) {
+            Err(AiDbError::Conflict { .. }) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// `Ok(None)` when embeddings are unavailable; an error only when another AI call kept the budget.
 async fn embed_texts_for_tenant(
     state: &AppState,
     tenant_id: &str,
@@ -2205,12 +2267,14 @@ async fn embed_texts_for_tenant(
     user_id: Option<&str>,
     capability: &'static str,
     values: &[String],
-) -> Option<Vec<Vec<f64>>> {
+) -> Result<Option<Vec<Vec<f64>>>, TrpcError> {
     let started_at = Instant::now();
     let settings = state
         .db
-        .with_conn(|conn| resolve_ai_settings(conn, tenant_id, Utc::now()))
-        .ok()?;
+        .with_conn(|conn| resolve_ai_settings(conn, tenant_id, Utc::now()));
+    let Ok(settings) = settings else {
+        return Ok(None);
+    };
     let provider = settings.effective_provider();
     let model_id = provider
         .default_embedding_model_id()
@@ -2239,31 +2303,27 @@ async fn embed_texts_for_tenant(
     };
     if let Some(error_code) = refusal {
         call.record_not_sent(error_code);
-        return None;
+        return Ok(None);
     }
-    call.verify_model(provider, "AI embedding call failed")
+    if call
+        .verify_model(provider, true, "AI embedding call failed")
         .await
-        .ok()?;
+        .is_err()
+    {
+        return Ok(None);
+    }
 
     let mut all_embeddings = Vec::with_capacity(values.len());
     for chunk in values.chunks(EMBEDDING_BATCH_SIZE) {
         let mut call = call.clone();
         call.started_at = Instant::now();
-        let reservation = match reserve_ai_budget(
-            &state.db,
-            tenant_id,
-            Utc::now(),
-            &AiBudgetAdmissionOptions::default(),
-        ) {
+        let reservation = match reserve_embedding_budget(&state.db, tenant_id).await {
             Ok(r) => r,
             Err(err) => {
-                call.record_not_sent(
-                    map_ai_err(err)
-                        .error_code
-                        .as_deref()
-                        .unwrap_or("AI_BUDGET_EXCEEDED"),
-                );
-                return None;
+                let busy = matches!(err, AiDbError::Conflict { .. });
+                let err = map_ai_err(err);
+                call.record_not_sent(err.error_code.as_deref().unwrap_or("AI_BUDGET_EXCEEDED"));
+                return if busy { Err(err) } else { Ok(None) };
             }
         };
 
@@ -2310,12 +2370,14 @@ async fn embed_texts_for_tenant(
             }
             Ok(out.embeddings)
         })
-        .await
-        .ok()?;
+        .await;
+        let Ok(embeddings) = embeddings else {
+            return Ok(None);
+        };
         all_embeddings.extend(embeddings);
     }
 
-    Some(all_embeddings)
+    Ok(Some(all_embeddings))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2369,7 +2431,7 @@ async fn run_invoice_line_matcher(
     user_id: Option<&str>,
     lines: &[RawInvoiceLineInput],
     best_effort_sku_fallback: bool,
-) -> Result<LineMatcherOutput, pv_db::DbError> {
+) -> Result<LineMatcherOutput, TrpcError> {
     if lines.is_empty() {
         return Ok(LineMatcherOutput::Matched(Vec::new()));
     }
@@ -2431,7 +2493,7 @@ async fn run_invoice_line_matcher(
         .iter()
         .map(|&i| matches[i].line.description.clone())
         .collect();
-    let Some(query_embeddings) = embed_texts_for_tenant(
+    let embedded_lines = embed_texts_for_tenant(
         state,
         tenant_id,
         site_id,
@@ -2439,13 +2501,12 @@ async fn run_invoice_line_matcher(
         "invoiceLineMatch",
         &query_texts,
     )
-    .await
-    else {
-        return Ok(if best_effort_sku_fallback {
-            LineMatcherOutput::Matched(matches)
-        } else {
-            LineMatcherOutput::Unavailable("ai-disabled")
-        });
+    .await;
+    let query_embeddings = match embedded_lines {
+        Ok(Some(embeddings)) => embeddings,
+        _ if best_effort_sku_fallback => return Ok(LineMatcherOutput::Matched(matches)),
+        Ok(None) => return Ok(LineMatcherOutput::Unavailable("ai-disabled")),
+        Err(busy) => return Err(busy),
     };
 
     let winners: Vec<Option<(String, f64)>> = query_embeddings
@@ -2539,7 +2600,7 @@ pub async fn match_invoice_lines(
         Ok(LineMatcherOutput::Unavailable(reason)) => {
             ok_json(json!({ "mode": "unavailable", "reason": reason, "matches": [] }))
         }
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => ProcedureOutcome::Handled(Err(e)),
     }
 }
 
@@ -2907,7 +2968,7 @@ pub async fn parse_cart_command(
         started_at,
     };
     if let Err(e) = call
-        .verify_model(provider, "Voice parser call failed")
+        .verify_model(provider, true, "Voice parser call failed")
         .await
     {
         return ProcedureOutcome::Handled(Err(e));
@@ -3022,7 +3083,7 @@ pub async fn parse_cart_command(
             .iter()
             .map(|i| i.product_hint.trim().to_string())
             .collect();
-        if let Some(hint_embeds) = embed_texts_for_tenant(
+        if let Ok(Some(hint_embeds)) = embed_texts_for_tenant(
             state,
             &tenant_id,
             ctx.site_id.as_deref(),
@@ -3145,7 +3206,10 @@ pub async fn complete_test(state: &AppState, ctx: &RequestContext) -> ProcedureO
         model_id: model_id.clone(),
         started_at: Instant::now(),
     };
-    if let Err(e) = call.verify_model(provider, "AI provider call failed").await {
+    if let Err(e) = call
+        .verify_model(provider, false, "AI provider call failed")
+        .await
+    {
         return ProcedureOutcome::Handled(Err(e));
     }
 
