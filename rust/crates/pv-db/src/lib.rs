@@ -5,6 +5,9 @@
 //! queries into domain repository modules (`health`, `auth`, `products`) so a
 //! future cloud deployment can introduce an alternative storage backend cleanly.
 
+pub mod ai;
+pub mod ai_anomalies;
+pub mod ai_copilot;
 pub mod audit;
 pub mod audit_anchor;
 pub mod auth;
