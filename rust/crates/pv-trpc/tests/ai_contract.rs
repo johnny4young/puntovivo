@@ -2836,20 +2836,24 @@ async fn anthropic_cart_command_sends_a_supported_schema_and_enforces_limits() {
             "properties": {
                 "items": {
                     "type": "array",
-                    "description": "max items: 50.",
+                    "description": "Add-to-cart actions extracted from the transcript. max items: 50.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "productHint": {
                                 "type": "string",
-                                "description": "min length: 1; max length: 200."
+                                "description": "Free-text product reference as the cashier spoke it. min length: 1; max length: 200."
                             },
-                            "quantity": { "type": ["number", "null"] },
+                            "quantity": {
+                                "type": ["number", "null"],
+                                "description": "Quantity stated by the cashier; null if not stated."
+                            },
                             "note": {
                                 "anyOf": [
                                     { "type": "string", "description": "max length: 200." },
                                     { "type": "null" }
-                                ]
+                                ],
+                                "description": "Free-form modifier as the cashier spoke it; null when no modifier."
                             }
                         },
                         "required": ["productHint", "quantity", "note"],
@@ -2857,7 +2861,10 @@ async fn anthropic_cart_command_sends_a_supported_schema_and_enforces_limits() {
                     }
                 },
                 "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
-                "reason": { "type": nullable_string }
+                "reason": {
+                    "type": nullable_string,
+                    "description": "Operator-readable hint when items=[]; explains why nothing was extracted."
+                }
             },
             "required": ["items", "confidence", "reason"],
             "additionalProperties": false
@@ -2958,11 +2965,19 @@ async fn openai_structured_calls_send_strict_schemas_and_enforce_limits() {
         assert_eq!(format["json_schema"]["strict"], true, "{format}");
         assert_strict_schema(&format["json_schema"]["schema"]);
     }
+    let invoice = &formats[0]["json_schema"]["schema"]["properties"];
+    assert_eq!(
+        invoice["invoiceDate"]["description"],
+        "Invoice date in ISO yyyy-mm-dd format, when readable."
+    );
     let items = &formats[1]["json_schema"]["schema"]["properties"]["items"];
     assert_eq!(items["maxItems"], 50, "OpenAI supports these limits");
     assert_eq!(
         items["items"]["properties"]["note"],
-        json!({ "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }] })
+        json!({
+            "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }],
+            "description": "Free-form modifier as the cashier spoke it; null when no modifier."
+        })
     );
     set_ai_provider_env_overrides(None);
 }
@@ -3279,5 +3294,160 @@ async fn category_suggestions_are_checked_metered_and_native() {
         )
         .unwrap();
     assert_eq!((rows, billed), (3, 3));
+    set_ai_provider_env_overrides(None);
+}
+
+/// An outage in a small call must not stop the tenant's AI until an admin reconciles it.
+#[tokio::test]
+async fn small_calls_close_their_budget_when_the_provider_fails() {
+    let _guard = lock_provider_env().await;
+    let caps = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let caps_srv = Arc::clone(&caps);
+    let broken = || async { StatusCode::INTERNAL_SERVER_ERROR };
+    let chat = post(move |body: String| {
+        let request: Value = serde_json::from_str(&body).unwrap();
+        caps_srv
+            .lock()
+            .unwrap()
+            .push(request["max_completion_tokens"].clone());
+        broken()
+    });
+    let base = start_mock_server(
+        Router::new()
+            .route("/v1/embeddings", post(broken))
+            .route("/v1/chat/completions", chat),
+    )
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        openai_base_url: Some(format!("{base}/v1")),
+        openai_api_key: Some("sk-openai-down".to_string()),
+        ..Default::default()
+    }));
+    let shop = Shop::new(WINE_CATALOG_SQL);
+    let mut conn = shop.open_db();
+    set_module_active(&mut conn, "t", "semantic-search", true);
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    enable_openai(&app, &admin).await;
+    let state_of = |feature: &str| -> (String, f64, i64) {
+        conn.query_row(
+            "SELECT cost_state, cost_usd, (SELECT count(*) FROM ai_budget_reservations)
+             FROM ai_audit_log WHERE feature = ?1",
+            [feature],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+
+    let input = json!({ "query": "vino" });
+    let (st, body) = query(
+        &app,
+        &admin,
+        "products.semanticSearch",
+        Some(input),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["mode"], "unavailable");
+    let (state, cost, holds) = state_of("semanticSearch");
+    assert_eq!((state.as_str(), holds), ("estimated", 0));
+    assert!(cost > 0.0);
+
+    let input = json!({ "name": "Vino" });
+    let (st, body) = mutate(&app, &admin, "products.suggestCategory", input, Some("s")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["ok"], false);
+    let (state, cost, holds) = state_of("autoCategorize");
+    assert_eq!((state.as_str(), holds), ("estimated", 0));
+    assert!(cost > 0.0);
+    assert_eq!(*caps.lock().unwrap(), [json!(2_000)]);
+
+    // A catalog run is large, so an admin still decides what its failure cost.
+    let path = "products.regenerateEmbeddings";
+    let (_, body) = mutate(&app, &admin, path, Value::Null, Some("s")).await;
+    assert_eq!(body["result"]["data"]["ok"], false, "{body}");
+    let (state, _, holds) = state_of("catalogEmbeddings");
+    assert_eq!((state.as_str(), holds), ("unknown", 1));
+    set_ai_provider_env_overrides(None);
+}
+
+#[tokio::test]
+async fn a_catalog_run_is_paid_once_and_lets_other_calls_through() {
+    let _guard = lock_provider_env().await;
+    let chunks = Arc::new(AtomicUsize::new(0));
+    let chunks_srv = Arc::clone(&chunks);
+    let embeddings = post(move |body: String| {
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let count = request["input"].as_array().unwrap().len();
+        chunks_srv.fetch_add(1, Ordering::SeqCst);
+        async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let data: Vec<Value> = (0..count)
+                .map(|index| json!({ "index": index, "embedding": [1.0, 0.0] }))
+                .collect();
+            axum::Json(json!({ "data": data, "usage": { "prompt_tokens": 12 } }))
+        }
+    });
+    let chat = post(|| async {
+        let cart = json!({ "items": [], "confidence": "low", "reason": "nada" }).to_string();
+        axum::Json(json!({
+            "choices": [{ "message": { "content": cart } }],
+            "usage": { "prompt_tokens": 180, "completion_tokens": 60 }
+        }))
+    });
+    let base = start_mock_server(
+        Router::new()
+            .route("/v1/embeddings", embeddings)
+            .route("/v1/chat/completions", chat),
+    )
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        openai_base_url: Some(format!("{base}/v1")),
+        openai_api_key: Some("sk-openai-turns".to_string()),
+        ..Default::default()
+    }));
+    let shop = Shop::new(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+         INSERT INTO products (id, tenant_id, name, sku, price)
+         SELECT 'n' || i, 't', 'Producto ' || i, 'N-' || i, 1 FROM n;",
+    );
+    let mut conn = shop.open_db();
+    set_module_active(&mut conn, "t", "semantic-search", true);
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    enable_openai(&app, &admin).await;
+    let regenerate = async || {
+        mutate(
+            &app,
+            &admin,
+            "products.regenerateEmbeddings",
+            Value::Null,
+            Some("s"),
+        )
+        .await
+    };
+
+    let others = async {
+        while chunks.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (st, body) = regenerate().await;
+        assert_eq!(st, StatusCode::CONFLICT, "a second click: {body}");
+        assert_eq!(body["error"]["data"]["errorCode"], "AI_BUDGET_BUSY");
+
+        let input = json!({ "transcript": "agrega una coca" });
+        let (st, body) = mutate(&app, &admin, "ai.parseCartCommand", input, Some("s")).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let sent = chunks.load(Ordering::SeqCst);
+        assert!(sent < 4, "it waited for the whole run: {sent} chunks");
+    };
+    let ((st, body), ()) = tokio::join!(regenerate(), others);
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["embedded"], 1001);
+    assert_eq!(chunks.load(Ordering::SeqCst), 4);
+
+    let (st, body) = regenerate().await;
+    assert_eq!(st, StatusCode::OK, "the run ended: {body}");
     set_ai_provider_env_overrides(None);
 }

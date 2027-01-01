@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use aws_credential_types::Credentials;
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
-use pv_db::DbPool;
 use pv_db::ai::{
     AiBudgetAdmissionOptions, AiBudgetReservation, AiDbError, AiFeatureFlagsPatch, AiProviderId,
     BreakdownScope, ConfirmInvoiceDraftInput, ConfirmOcrLineInput, ConfirmOcrSupplierInput,
@@ -47,13 +46,15 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::ai_call::{
-    AiCall, CallCost, provider_call_failed, provider_failed, require_budget, require_configured,
+    AiCall, CallCost, most_tokens, provider_call_failed, provider_failed, require_budget,
+    require_configured,
 };
 use crate::procedures::ai_pdf::assert_single_page_pdf;
 use crate::procedures::ai_providers::{
-    AI_CALL_DEADLINE_SECS, CopilotStepMessage, EmbeddingPace, FileAttachment, InvoiceOcrDto,
-    ProviderCallError, TextractPriceConfig, ToolResultMessage, call_copilot_step,
-    call_embeddings_batch, call_openai_transcription, call_structured_json, call_text_completion,
+    AI_CALL_DEADLINE_SECS, AI_EMBEDDING_BATCH_DEADLINE_SECS, CopilotStepMessage, EmbeddingPace,
+    FileAttachment, InvoiceOcrDto, ProviderCallError, StructuredLimits, StructuredRequest,
+    TextractPriceConfig, ToolResultMessage, call_copilot_step, call_embeddings_batch,
+    call_openai_transcription, call_structured_json, call_text_completion,
     call_textract_analyze_expense, clear_ollama_tags_cache, is_provider_configured,
     resolve_textract_price_config,
 };
@@ -846,16 +847,18 @@ pub async fn copilot_chat(
     let initial_prompt = build_prompt(&messages_with_ctx);
     let system_prompt = build_system_prompt(response_mode);
 
-    let reservation = match reserve_ai_budget(
-        &state.db,
+    let reservation = match reserve_budget_within(
+        state,
         &tenant_id,
-        now,
+        BudgetWait::BehindCatalog(Duration::ZERO),
         &AiBudgetAdmissionOptions {
             copilot_site_ids: Some(&quota_site_ids),
             invoice_ocr_site_id: None,
             minimum_known_cost_usd: 0.0,
         },
-    ) {
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
@@ -1297,10 +1300,10 @@ pub async fn anomalies_snooze(
             state.audit_anchor.as_ref(),
             &tenant_id,
             &user.id,
+            ctx.paired_site_id.as_deref(),
             input.kind,
             input.cashier_id.as_deref(),
             input.evidence_ref.as_deref(),
-            ctx.paired_site_id.as_deref(),
             input.duration_days,
             trimmed_reason.as_deref(),
             now,
@@ -1435,16 +1438,18 @@ pub async fn invoice_ocr_extract(
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
-    let reservation = match reserve_ai_budget(
-        &state.db,
+    let reservation = match reserve_budget_within(
+        state,
         &tenant_id,
-        now,
+        BudgetWait::BehindCatalog(Duration::ZERO),
         &AiBudgetAdmissionOptions {
             copilot_site_ids: None,
             invoice_ocr_site_id: Some(site_id),
             minimum_known_cost_usd: price_cfg.usd_per_page,
         },
-    ) {
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
@@ -2005,20 +2010,47 @@ fn invoice_ocr_json_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "supplierName": { "type": ["string", "null"] },
-            "supplierTaxId": { "type": ["string", "null"] },
-            "invoiceNumber": { "type": ["string", "null"] },
-            "invoiceDate": { "type": ["string", "null"] },
-            "currencyCode": { "type": ["string", "null"] },
+            "supplierName": {
+                "type": ["string", "null"],
+                "description": "Supplier or vendor name printed on the invoice."
+            },
+            "supplierTaxId": {
+                "type": ["string", "null"],
+                "description": "Supplier tax id (NIT, RUT, RFC, etc)."
+            },
+            "invoiceNumber": {
+                "type": ["string", "null"],
+                "description": "Invoice number / consecutive."
+            },
+            "invoiceDate": {
+                "type": ["string", "null"],
+                "description": "Invoice date in ISO yyyy-mm-dd format, when readable."
+            },
+            "currencyCode": {
+                "type": ["string", "null"],
+                "description": "Three-letter currency code; null when the invoice does not state one explicitly."
+            },
             "lines": {
                 "type": "array",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "description": { "type": "string" },
-                        "quantity": { "type": ["number", "null"] },
-                        "unitPrice": { "type": ["number", "null"] },
-                        "totalLine": { "type": ["number", "null"] }
+                        "description": {
+                            "type": "string",
+                            "description": "Line item description as printed on the invoice."
+                        },
+                        "quantity": {
+                            "type": ["number", "null"],
+                            "description": "Quantity column. Null if absent."
+                        },
+                        "unitPrice": {
+                            "type": ["number", "null"],
+                            "description": "Unit price column. Null if absent."
+                        },
+                        "totalLine": {
+                            "type": ["number", "null"],
+                            "description": "Line total. Null if absent."
+                        }
                     },
                     "required": ["description", "quantity", "unitPrice", "totalLine"]
                 }
@@ -2153,12 +2185,14 @@ pub async fn extract_invoice_lines(
         return ProcedureOutcome::Handled(Err(e));
     }
 
-    let reservation = match reserve_ai_budget(
-        &state.db,
+    let reservation = match reserve_budget_within(
+        state,
         &tenant_id,
-        now,
+        BudgetWait::BehindCatalog(Duration::ZERO),
         &AiBudgetAdmissionOptions::default(),
-    ) {
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
@@ -2171,14 +2205,17 @@ pub async fn extract_invoice_lines(
         let raw_out = call_structured_json(
             provider,
             &model_id,
-            EXTRACT_INVOICE_SYSTEM_PROMPT,
-            EXTRACT_INVOICE_USER_PROMPT,
-            Some(FileAttachment {
-                base64: &clean_base64_owned,
-                mime_type: &mime_type_owned,
-            }),
-            "extract_invoice_lines",
-            invoice_ocr_json_schema(),
+            StructuredRequest {
+                system: EXTRACT_INVOICE_SYSTEM_PROMPT,
+                user_text: EXTRACT_INVOICE_USER_PROMPT,
+                attachment: Some(FileAttachment {
+                    base64: &clean_base64_owned,
+                    mime_type: &mime_type_owned,
+                }),
+                schema_name: "extract_invoice_lines",
+                json_schema: invoice_ocr_json_schema(),
+                limits: StructuredLimits::DOCUMENT,
+            },
         )
         .await;
 
@@ -2245,25 +2282,39 @@ pub async fn extract_invoice_lines(
 // Shared Embeddings Helper + 13. ai.matchInvoiceLines
 // ============================================================================
 
-/// Waits up to `wait` for its turn behind another AI call of the tenant.
+/// Longer than one catalog chunk can hold the budget.
+const CATALOG_TURN_WAIT: Duration = Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS + 5);
+const BUDGET_POLL: Duration = Duration::from_millis(200);
+/// Between two chunks, so a call that is waiting polls while the budget is free.
+const CATALOG_PAUSE: Duration = Duration::from_millis(500);
+
+/// How long a call waits while another one holds the tenant's budget.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum BudgetWait {
+    AtMost(Duration),
+    /// The same, but while the catalog is embedded, long enough to get a turn between chunks.
+    BehindCatalog(Duration),
+}
+
 pub(super) async fn reserve_budget_within(
-    db: &DbPool,
+    state: &AppState,
     tenant_id: &str,
-    wait: Duration,
+    wait: BudgetWait,
+    options: &AiBudgetAdmissionOptions<'_>,
 ) -> Result<AiBudgetReservation, AiDbError> {
-    let deadline = Instant::now() + wait;
+    let started = Instant::now();
     loop {
-        match reserve_ai_budget(
-            db,
-            tenant_id,
-            Utc::now(),
-            &AiBudgetAdmissionOptions::default(),
-        ) {
-            Err(AiDbError::Conflict { .. }) if Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+        let outcome = reserve_ai_budget(&state.db, tenant_id, Utc::now(), options);
+        let limit = match wait {
+            BudgetWait::BehindCatalog(_) if state.catalog_runs.is_running(tenant_id) => {
+                CATALOG_TURN_WAIT
             }
-            outcome => return outcome,
+            BudgetWait::AtMost(limit) | BudgetWait::BehindCatalog(limit) => limit,
+        };
+        if !matches!(outcome, Err(AiDbError::Conflict { .. })) || started.elapsed() >= limit {
+            return outcome;
         }
+        tokio::time::sleep(BUDGET_POLL).await;
     }
 }
 
@@ -2273,8 +2324,7 @@ pub(super) struct EmbeddingRequest<'a> {
     pub(super) user_id: Option<&'a str>,
     pub(super) capability: &'static str,
     pub(super) pace: EmbeddingPace,
-    /// How long to wait behind another AI call before giving up.
-    pub(super) budget_wait: Duration,
+    pub(super) budget_wait: BudgetWait,
 }
 
 pub(super) struct EmbeddedTexts<T> {
@@ -2348,10 +2398,20 @@ pub(super) async fn embed_texts<T>(
     }
 
     let mut vectors = Vec::with_capacity(values.len());
-    for chunk in values.chunks(EMBEDDING_BATCH_SIZE) {
+    for (index, chunk) in values.chunks(EMBEDDING_BATCH_SIZE).enumerate() {
+        if index > 0 {
+            tokio::time::sleep(CATALOG_PAUSE).await;
+        }
         let mut call = call.clone();
         call.started_at = Instant::now();
-        let reservation = match reserve_budget_within(&state.db, tenant_id, budget_wait).await {
+        let reservation = match reserve_budget_within(
+            state,
+            tenant_id,
+            budget_wait,
+            &AiBudgetAdmissionOptions::default(),
+        )
+        .await
+        {
             Ok(r) => r,
             Err(err) => {
                 let busy = matches!(err, AiDbError::Conflict { .. });
@@ -2362,13 +2422,16 @@ pub(super) async fn embed_texts<T>(
         };
 
         let chunk = chunk.to_vec();
+        // A search is worth less than blocking the tenant's AI until someone reconciles it.
+        let most = (pace == EmbeddingPace::Interactive).then(|| most_tokens(&chunk.concat(), 0));
         let embeddings = run_detached_reserved(async move {
             let out = match call_embeddings_batch(provider, model_id, &chunk, pace).await {
                 Ok(out) => out,
                 Err(err) => {
                     call.settle(
                         &reservation,
-                        CallCost::from_failure(provider, model_id, &err),
+                        CallCost::from_failure(provider, model_id, &err)
+                            .or_at_most(provider, model_id, most),
                         call.elapsed_ms(),
                         Some(err.error_code("AI_PROVIDER_ERROR")),
                     )?;
@@ -2391,7 +2454,8 @@ pub(super) async fn embed_texts<T>(
                     input_tokens,
                     ..TokenUsage::default()
                 });
-            let cost = CallCost::from_usage(provider, model_id, usage);
+            let cost = CallCost::from_usage(provider, model_id, usage)
+                .or_at_most(provider, model_id, most);
             let failed = !valid || cost.is_unknown();
             call.settle(
                 &reservation,
@@ -2429,7 +2493,7 @@ async fn embed_texts_for_tenant(
         user_id,
         capability,
         pace: EmbeddingPace::Batch,
-        budget_wait: Duration::from_secs(5),
+        budget_wait: BudgetWait::BehindCatalog(Duration::from_secs(5)),
     };
     let embedded = embed_texts(state, &request, values, |vector| vector).await?;
     Ok(embedded.map(|e| e.vectors))
@@ -2797,12 +2861,14 @@ pub async fn transcribe_audio(
         (cost.is_finite() && cost >= 0.0).then_some(cost)
     };
 
-    let reservation = match reserve_ai_budget(
-        &state.db,
+    let reservation = match reserve_budget_within(
+        state,
         &tenant_id,
-        now,
+        BudgetWait::BehindCatalog(Duration::ZERO),
         &AiBudgetAdmissionOptions::default(),
-    ) {
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
@@ -2927,20 +2993,33 @@ fn voice_cart_json_schema() -> Value {
             "items": {
                 "type": "array",
                 "maxItems": 50,
+                "description": "Add-to-cart actions extracted from the transcript.",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "productHint": { "type": "string", "minLength": 1, "maxLength": 200 },
-                        "quantity": { "type": ["number", "null"] },
+                        "productHint": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200,
+                            "description": "Free-text product reference as the cashier spoke it."
+                        },
+                        "quantity": {
+                            "type": ["number", "null"],
+                            "description": "Quantity stated by the cashier; null if not stated."
+                        },
                         "note": {
-                            "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }]
+                            "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }],
+                            "description": "Free-form modifier as the cashier spoke it; null when no modifier."
                         }
                     },
                     "required": ["productHint", "quantity", "note"]
                 }
             },
             "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
-            "reason": { "type": ["string", "null"] }
+            "reason": {
+                "type": ["string", "null"],
+                "description": "Operator-readable hint when items=[]; explains why nothing was extracted."
+            }
         },
         "required": ["items", "confidence", "reason"]
     })
@@ -3031,12 +3110,14 @@ pub async fn parse_cart_command(
         return ProcedureOutcome::Handled(Err(e));
     }
 
-    let reservation = match reserve_ai_budget(
-        &state.db,
+    let reservation = match reserve_budget_within(
+        state,
         &tenant_id,
-        now,
+        BudgetWait::BehindCatalog(Duration::ZERO),
         &AiBudgetAdmissionOptions::default(),
-    ) {
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
@@ -3051,11 +3132,14 @@ pub async fn parse_cart_command(
         let structured = match call_structured_json(
             provider,
             &model_id_owned,
-            VOICE_CART_SYSTEM_PROMPT,
-            &user_prompt,
-            None,
-            "parse_voice_cart_command",
-            voice_cart_json_schema(),
+            StructuredRequest {
+                system: VOICE_CART_SYSTEM_PROMPT,
+                user_text: &user_prompt,
+                attachment: None,
+                schema_name: "parse_voice_cart_command",
+                json_schema: voice_cart_json_schema(),
+                limits: StructuredLimits::DOCUMENT,
+            },
         )
         .await
         {
@@ -3270,12 +3354,14 @@ pub async fn complete_test(state: &AppState, ctx: &RequestContext) -> ProcedureO
         return ProcedureOutcome::Handled(Err(e));
     }
 
-    let reservation = match reserve_ai_budget(
-        &state.db,
+    let reservation = match reserve_budget_within(
+        state,
         &tenant_id,
-        now,
+        BudgetWait::BehindCatalog(Duration::ZERO),
         &AiBudgetAdmissionOptions::default(),
-    ) {
+    )
+    .await
+    {
         Ok(r) => r,
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };

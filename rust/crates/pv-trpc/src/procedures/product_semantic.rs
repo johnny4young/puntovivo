@@ -4,7 +4,10 @@
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use pv_db::ai::{AiProviderId, AiSettings, encode_embedding_vector, resolve_ai_settings};
+use pv_db::ai::{
+    AiBudgetAdmissionOptions, AiProviderId, AiSettings, encode_embedding_vector,
+    resolve_ai_settings,
+};
 use pv_db::modules::is_module_active_for_tenant;
 use pv_db::product_semantic::{
     find_semantic_candidates, get_embedding_health, load_category_options,
@@ -18,16 +21,25 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::ai::{
-    EmbeddingRequest, embed_texts, reserve_budget_within, run_detached_reserved,
+    BudgetWait, EmbeddingRequest, embed_texts, reserve_budget_within, run_detached_reserved,
 };
-use crate::procedures::ai_call::{AiCall, CallCost, provider_failed};
+use crate::procedures::ai_call::{AiCall, CallCost, most_tokens, provider_failed};
 use crate::procedures::ai_providers::{
-    AI_CALL_DEADLINE_SECS, EmbeddingPace, call_structured_json, is_provider_configured,
+    AI_CALL_DEADLINE_SECS, EmbeddingPace, StructuredLimits, StructuredRequest,
+    call_structured_json, is_provider_configured,
 };
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
 /// A longer enum can pass the size limit of a strict schema; the answer is checked anyway.
 const MAX_CATEGORY_ENUM: usize = 250;
+
+/// The answer is an id and a number; the rest leaves room for a model that reasons first.
+const CATEGORY_MAX_OUTPUT_TOKENS: u64 = 2_000;
+/// Someone is filling in the form, and the call holds the tenant's AI budget meanwhile.
+const CATEGORY_LIMITS: StructuredLimits = StructuredLimits {
+    deadline: Duration::from_secs(20),
+    max_output_tokens: Some(CATEGORY_MAX_OUTPUT_TOKENS),
+};
 
 fn require_semantic_module(
     state: &AppState,
@@ -182,7 +194,7 @@ async fn search_products_by_meaning(
         user_id: Some(&user.id),
         capability: "semanticSearch",
         pace: EmbeddingPace::Interactive,
-        budget_wait: Duration::from_secs(1),
+        budget_wait: BudgetWait::AtMost(Duration::from_secs(1)),
     };
     // An error here only means another AI call kept the budget; text search still answers.
     let Ok(Some(embedded)) = embed_texts(state, &request, &[query], |vector| vector).await else {
@@ -212,19 +224,26 @@ async fn search_products_by_meaning(
 }
 
 pub async fn regenerate_embeddings(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
-    handled(
-        match require_semantic_module(state, ctx, "products.regenerateEmbeddings", true) {
-            // Detached as a whole: a closed tab must not discard vectors already paid for.
-            Ok((user, tenant_id)) => {
-                let (state, site_id) = (state.clone(), ctx.site_id.clone());
-                run_detached_reserved(async move {
-                    embed_catalog(&state, tenant_id, site_id.as_deref(), &user.id).await
-                })
-                .await
-            }
-            Err(e) => Err(e),
-        },
-    )
+    handled(start_catalog_run(state, ctx).await)
+}
+
+async fn start_catalog_run(state: &AppState, ctx: &RequestContext) -> Result<Value, TrpcError> {
+    let (user, tenant_id) =
+        require_semantic_module(state, ctx, "products.regenerateEmbeddings", true)?;
+    let run = state.catalog_runs.start(&tenant_id).ok_or_else(|| {
+        TrpcError::new(
+            TrpcCode::Conflict,
+            "The product catalog is already being embedded",
+        )
+        .with_error_code("AI_BUDGET_BUSY")
+    })?;
+    let (state, site_id) = (state.clone(), ctx.site_id.clone());
+    // Detached as a whole: a closed tab must not discard vectors already paid for.
+    run_detached_reserved(async move {
+        let _run = run;
+        embed_catalog(&state, tenant_id, site_id.as_deref(), &user.id).await
+    })
+    .await
 }
 
 async fn embed_catalog(
@@ -256,7 +275,7 @@ async fn embed_catalog(
         capability: "catalogEmbeddings",
         pace: EmbeddingPace::Batch,
         // Giving up discards the chunks already paid for, so outlast an ordinary AI call.
-        budget_wait: Duration::from_secs(AI_CALL_DEADLINE_SECS),
+        budget_wait: BudgetWait::AtMost(Duration::from_secs(AI_CALL_DEADLINE_SECS)),
     };
     let embedded = embed_texts(state, &request, &texts, |v| encode_embedding_vector(&v)).await?;
     let Some(embedded) = embedded else {
@@ -358,8 +377,13 @@ async fn suggest_product_category(
     {
         return Ok(None);
     }
-    let Ok(reservation) =
-        reserve_budget_within(&state.db, &tenant_id, Duration::from_secs(5)).await
+    let Ok(reservation) = reserve_budget_within(
+        state,
+        &tenant_id,
+        BudgetWait::AtMost(CATEGORY_LIMITS.deadline + Duration::from_secs(1)),
+        &AiBudgetAdmissionOptions::default(),
+    )
+    .await
     else {
         call.record_not_sent("AI_BUDGET_EXCEEDED");
         return Ok(None);
@@ -368,15 +392,22 @@ async fn suggest_product_category(
 
     let prompt = category_prompt(name, description, &categories);
     let schema = category_schema(&categories);
+    let most = Some(most_tokens(
+        &format!("{CATEGORY_SYSTEM_PROMPT}{prompt}{schema}"),
+        CATEGORY_MAX_OUTPUT_TOKENS,
+    ));
     let suggestion = run_detached_reserved(async move {
         let answer = call_structured_json(
             provider,
             &model_id,
-            CATEGORY_SYSTEM_PROMPT,
-            &prompt,
-            None,
-            "suggest_product_category",
-            schema,
+            StructuredRequest {
+                system: CATEGORY_SYSTEM_PROMPT,
+                user_text: &prompt,
+                attachment: None,
+                schema_name: "suggest_product_category",
+                json_schema: schema,
+                limits: CATEGORY_LIMITS,
+            },
         )
         .await;
         let answer = match answer {
@@ -384,19 +415,20 @@ async fn suggest_product_category(
             Err(err) => {
                 call.settle(
                     &reservation,
-                    CallCost::from_failure(provider, &model_id, &err),
+                    CallCost::from_failure(provider, &model_id, &err)
+                        .or_at_most(provider, &model_id, most),
                     call.elapsed_ms(),
                     Some(err.error_code("AI_PROVIDER_ERROR")),
                 )?;
                 return Ok(None);
             }
         };
-        let cost = CallCost::from_usage(provider, &model_id, answer.usage);
+        let cost = CallCost::from_usage(provider, &model_id, answer.usage)
+            .or_at_most(provider, &model_id, most);
         let suggestion = serde_json::from_value::<CategorySuggestion>(answer.object)
             .ok()
             .filter(|s| {
-                !cost.is_unknown()
-                    && (0.0..=1.0).contains(&s.confidence)
+                (0.0..=1.0).contains(&s.confidence)
                     && categories.iter().any(|(id, _)| *id == s.category_id)
             });
         let error_code = suggestion.is_none().then_some("AI_PROVIDER_ERROR");

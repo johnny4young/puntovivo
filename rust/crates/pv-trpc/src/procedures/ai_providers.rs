@@ -1246,9 +1246,11 @@ fn anthropic_output_schema(schema: &Value) -> Value {
                 .filter_map(|(key, label)| Some(format!("{label}: {}", fields.get(*key)?)))
                 .collect();
             if !limits.is_empty() {
+                let about = fields.get("description").and_then(Value::as_str);
+                let about = about.map(|text| format!("{text} ")).unwrap_or_default();
                 out.insert(
                     "description".to_string(),
-                    json!(format!("{}.", limits.join("; "))),
+                    json!(format!("{about}{}.", limits.join("; "))),
                 );
             }
             Value::Object(out)
@@ -1258,20 +1260,48 @@ fn anthropic_output_schema(schema: &Value) -> Value {
     }
 }
 
+/// What one answer may take. Without a token cap, the provider's own limit applies.
+#[derive(Debug, Clone, Copy)]
+pub struct StructuredLimits {
+    pub deadline: Duration,
+    pub max_output_tokens: Option<u64>,
+}
+
+impl StructuredLimits {
+    /// A long invoice needs minutes; see [`STRUCTURED_MAX_OUTPUT_TOKENS`].
+    pub const DOCUMENT: Self = Self {
+        deadline: Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS),
+        max_output_tokens: None,
+    };
+}
+
+pub struct StructuredRequest<'a> {
+    pub system: &'a str,
+    pub user_text: &'a str,
+    pub attachment: Option<FileAttachment<'a>>,
+    pub schema_name: &'a str,
+    pub json_schema: Value,
+    pub limits: StructuredLimits,
+}
+
 pub async fn call_structured_json(
     provider: AiProviderId,
     model_id: &str,
-    system: &str,
-    user_text: &str,
-    attachment: Option<FileAttachment<'_>>,
-    schema_name: &str,
-    mut json_schema: Value,
+    request: StructuredRequest<'_>,
 ) -> Result<StructuredJsonOutput, ProviderCallError> {
+    let StructuredRequest {
+        system,
+        user_text,
+        attachment,
+        schema_name,
+        mut json_schema,
+        limits,
+    } = request;
     close_objects(&mut json_schema);
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
-            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(limits.deadline)?;
             let mut content = vec![json!({ "type": "text", "text": user_text })];
             if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
@@ -1296,7 +1326,7 @@ pub async fn call_structured_json(
             }
             let mut body = json!({
                 "model": model_id,
-                "max_tokens": STRUCTURED_MAX_OUTPUT_TOKENS,
+                "max_tokens": limits.max_output_tokens.unwrap_or(STRUCTURED_MAX_OUTPUT_TOKENS),
                 "system": [{
                     "type": "text",
                     "text": system,
@@ -1355,7 +1385,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(limits.deadline)?;
             let user_content = if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
                     json!([
@@ -1397,6 +1427,9 @@ pub async fn call_structured_json(
                     }
                 }
             });
+            if let Some(cap) = limits.max_output_tokens {
+                body["max_completion_tokens"] = json!(cap);
+            }
             if model_id == "gpt-6-luna" {
                 body["reasoning_effort"] = json!("none");
             }
@@ -1438,7 +1471,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id, false).await?;
-            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(limits.deadline)?;
             let mut user_msg = json!({
                 "role": "user",
                 "content": user_text,
@@ -1446,7 +1479,7 @@ pub async fn call_structured_json(
             if let Some(att) = attachment {
                 user_msg["images"] = json!([att.base64]);
             }
-            let body = json!({
+            let mut body = json!({
                 "model": model_id.trim(),
                 "messages": [
                     { "role": "system", "content": system },
@@ -1455,6 +1488,9 @@ pub async fn call_structured_json(
                 "format": json_schema,
                 "stream": false,
             });
+            if let Some(cap) = limits.max_output_tokens {
+                body["options"] = json!({ "num_predict": cap });
+            }
             let resp = client
                 .post(format!("{base_url}/api/chat"))
                 .header(CONTENT_TYPE, "application/json")
@@ -2252,6 +2288,9 @@ pub async fn call_textract_analyze_expense(
             .next()
             .unwrap_or("")
             .to_string();
+        if TEXTRACT_REJECTED_CREDENTIALS.contains(&err_name.as_str()) {
+            forget_credentials(credentials);
+        }
         if TEXTRACT_NOT_BILLED_ERRORS.contains(&err_name.as_str())
             || NOT_BILLED_HTTP_STATUSES.contains(&status)
         {
@@ -2288,9 +2327,6 @@ pub async fn call_textract_analyze_expense(
         .and_then(|a| a.first())
         .cloned()
         .unwrap_or_else(|| json!({}));
-        if TEXTRACT_REJECTED_CREDENTIALS.contains(&err_name.as_str()) {
-            forget_credentials(credentials);
-        }
 
     let invoice = parse_textract_expense_document(&first_doc);
     let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
@@ -2304,6 +2340,41 @@ pub async fn call_textract_analyze_expense(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_short_call_gives_up_at_its_own_deadline() {
+        let _guard = TEST_OVERRIDES.lock().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+            openai_base_url: Some(base),
+            openai_api_key: Some("k".to_string()),
+            ..Default::default()
+        }));
+        let request = StructuredRequest {
+            system: "s",
+            user_text: "u",
+            attachment: None,
+            schema_name: "n",
+            json_schema: json!({ "type": "object", "properties": {}, "required": [] }),
+            limits: StructuredLimits {
+                deadline: Duration::from_millis(200),
+                max_output_tokens: Some(10),
+            },
+        };
+        let started = std::time::Instant::now();
+        let answer = call_structured_json(AiProviderId::Openai, "gpt-6-luna", request).await;
+        set_ai_provider_env_overrides(None);
+        assert!(matches!(
+            answer,
+            Err(ProviderCallError::UncertainFailure { .. })
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 
     #[tokio::test]
     async fn the_provider_client_speaks_tls() {
