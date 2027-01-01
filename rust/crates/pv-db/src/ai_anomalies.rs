@@ -1,5 +1,6 @@
 //! Local statistical anomaly detection (4 detectors) + snooze persistence,
-//! mirroring `packages/server/src/services/ai/anomalyDetection/*`.
+//! mirroring `packages/server/src/services/ai/anomalyDetection/*` except for the
+//! site scope, which Fastify applies to the cashiers and not to the transactions.
 
 use std::collections::{HashMap, HashSet};
 
@@ -172,7 +173,16 @@ pub fn severity_from_distance(distance: f64) -> Option<AnomalySeverity> {
 // Snoozes & Site Scoping
 // ============================================================================
 
-pub fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&str>) -> String {
+/// A snooze made at one site stores that site in `evidence_ref`. A reader that knows nothing of
+/// sites then matches no alert, instead of hiding those of every site.
+fn snoozed_evidence(site_id: Option<&str>, evidence_ref: Option<&str>) -> Option<String> {
+    match site_id {
+        Some(site) => Some(format!("site:{site}:{}", evidence_ref.unwrap_or(""))),
+        None => evidence_ref.map(ToString::to_string),
+    }
+}
+
+fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&str>) -> String {
     format!(
         "{kind}|{}|{}",
         cashier_id.unwrap_or(""),
@@ -180,54 +190,62 @@ pub fn snooze_key(kind: &str, cashier_id: Option<&str>, evidence_ref: Option<&st
     )
 }
 
-fn load_active_snooze_keys(
-    conn: &Connection,
-    tenant_id: &str,
-    now_iso: &str,
-) -> Result<HashSet<String>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT kind, cashier_id, evidence_ref
-         FROM ai_anomaly_snoozes
-         WHERE tenant_id = ?1 AND snoozed_until > ?2",
-    )?;
-    let rows = stmt
-        .query_map(params![tenant_id, now_iso], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut keys = HashSet::with_capacity(rows.len());
-    for (kind, cid, ev) in rows {
-        keys.insert(snooze_key(&kind, cid.as_deref(), ev.as_deref()));
-    }
-    Ok(keys)
+/// The tenant's snoozes in force, matched the same way by the alert list and the day close.
+pub(crate) struct ActiveSnoozes {
+    keys: HashSet<String>,
+    /// The only active site: what was silenced there is silenced for the whole business.
+    only_site: Option<String>,
 }
 
-fn cashiers_of_site(
-    conn: &Connection,
-    tenant_id: &str,
-    site_id: &str,
-    from_iso: &str,
-    to_iso: &str,
-) -> Result<HashSet<String>, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT cashier_id
-         FROM cash_sessions
-         WHERE tenant_id = ?1
-           AND site_id = ?2
-           AND opened_at <= ?3
-           AND (closed_at IS NULL OR closed_at >= ?4)",
-    )?;
-    let rows = stmt
-        .query_map(params![tenant_id, site_id, to_iso, from_iso], |r| {
-            r.get::<_, String>(0)
-        })?
-        .collect::<Result<HashSet<_>, _>>()?;
-    Ok(rows)
+impl ActiveSnoozes {
+    pub(crate) fn load(conn: &Connection, tenant_id: &str, now_iso: &str) -> Result<Self, DbError> {
+        let keys = conn
+            .prepare(
+                "SELECT kind, cashier_id, evidence_ref
+                 FROM ai_anomaly_snoozes
+                 WHERE tenant_id = ?1 AND snoozed_until > ?2",
+            )?
+            .query_map(params![tenant_id, now_iso], |r| {
+                let (cashier, evidence): (Option<String>, Option<String>) = (r.get(1)?, r.get(2)?);
+                let kind: String = r.get(0)?;
+                Ok(snooze_key(&kind, cashier.as_deref(), evidence.as_deref()))
+            })?
+            .collect::<Result<_, _>>()?;
+        let only_site = conn.query_row(
+            "SELECT CASE WHEN COUNT(*) = 1 THEN MIN(id) END
+             FROM sites WHERE tenant_id = ?1 AND is_active = 1",
+            [tenant_id],
+            |r| r.get(0),
+        )?;
+        Ok(Self { keys, only_site })
+    }
+
+    /// A snooze without a site covers every site; one made at a site covers that site only.
+    pub(crate) fn cover(
+        &self,
+        kind: &str,
+        cashier_id: Option<&str>,
+        evidence_ref: Option<&str>,
+        site_id: Option<&str>,
+    ) -> bool {
+        let site_id = site_id.or(self.only_site.as_deref());
+        [None, site_id].into_iter().any(|site| {
+            [evidence_ref, None].into_iter().any(|evidence| {
+                let evidence = snoozed_evidence(site, evidence);
+                self.keys
+                    .contains(&snooze_key(kind, cashier_id, evidence.as_deref()))
+            })
+        })
+    }
 }
+
+/// Keeps a sale `s` only when its cash session belongs to site `?4`, if there is one.
+/// A cashier can work at several sites, so the site comes from the transaction.
+const SALE_AT_SITE: &str = "(?4 IS NULL OR EXISTS (
+    SELECT 1 FROM cash_sessions site_cs
+    WHERE site_cs.id = s.cash_session_id
+      AND site_cs.tenant_id = ?1
+      AND site_cs.site_id = ?4))";
 
 // ============================================================================
 // Sub-detectors
@@ -238,8 +256,9 @@ fn detect_tickets_per_hour_spikes(
     tenant_id: &str,
     from_iso: &str,
     to_iso: &str,
+    site_id: Option<&str>,
 ) -> Result<Vec<AnomalyAlertDto>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT s.created_by, u.name, substr(s.created_at, 1, 13) AS hour_bucket, COUNT(*)
          FROM sales s
          LEFT JOIN users u ON s.created_by = u.id
@@ -247,10 +266,11 @@ fn detect_tickets_per_hour_spikes(
            AND s.status = 'completed'
            AND s.created_at >= ?2
            AND s.created_at <= ?3
-         GROUP BY s.created_by, u.name, substr(s.created_at, 1, 13)",
-    )?;
+           AND {SALE_AT_SITE}
+         GROUP BY s.created_by, u.name, substr(s.created_at, 1, 13)"
+    ))?;
     let rows: Vec<(String, Option<String>, String, f64)> = stmt
-        .query_map(params![tenant_id, from_iso, to_iso], |r| {
+        .query_map(params![tenant_id, from_iso, to_iso, site_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? as f64))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -316,8 +336,9 @@ fn detect_void_rate_outliers(
     tenant_id: &str,
     from_iso: &str,
     to_iso: &str,
+    site_id: Option<&str>,
 ) -> Result<Vec<AnomalyAlertDto>, DbError> {
-    let mut v_stmt = conn.prepare(
+    let mut v_stmt = conn.prepare(&format!(
         "SELECT al.actor_id, u.name, COUNT(*)
          FROM audit_logs al
          LEFT JOIN users u ON al.actor_id = u.id
@@ -325,25 +346,29 @@ fn detect_void_rate_outliers(
            AND al.action = 'sale.void'
            AND al.created_at >= ?2
            AND al.created_at <= ?3
-         GROUP BY al.actor_id, u.name",
-    )?;
+           AND (?4 IS NULL OR EXISTS (
+                SELECT 1 FROM sales s
+                WHERE s.id = al.resource_id AND s.tenant_id = ?1 AND {SALE_AT_SITE}))
+         GROUP BY al.actor_id, u.name"
+    ))?;
     let void_rows: Vec<(String, Option<String>, f64)> = v_stmt
-        .query_map(params![tenant_id, from_iso, to_iso], |r| {
+        .query_map(params![tenant_id, from_iso, to_iso, site_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as f64))
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut s_stmt = conn.prepare(
-        "SELECT created_by, COUNT(*)
-         FROM sales
-         WHERE tenant_id = ?1
-           AND status = 'completed'
-           AND created_at >= ?2
-           AND created_at <= ?3
-         GROUP BY created_by",
-    )?;
+    let mut s_stmt = conn.prepare(&format!(
+        "SELECT s.created_by, COUNT(*)
+         FROM sales s
+         WHERE s.tenant_id = ?1
+           AND s.status = 'completed'
+           AND s.created_at >= ?2
+           AND s.created_at <= ?3
+           AND {SALE_AT_SITE}
+         GROUP BY s.created_by"
+    ))?;
     let sale_rows: Vec<(String, f64)> = s_stmt
-        .query_map(params![tenant_id, from_iso, to_iso], |r| {
+        .query_map(params![tenant_id, from_iso, to_iso, site_id], |r| {
             Ok((r.get(0)?, r.get::<_, i64>(1)? as f64))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -414,15 +439,19 @@ fn detect_refund_amount_outliers(
     tenant_id: &str,
     from_iso: &str,
     to_iso: &str,
+    site_id: Option<&str>,
 ) -> Result<Vec<AnomalyAlertDto>, DbError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT sr.sale_id, sr.created_by, u.name, sr.refund_amount, sr.created_at
          FROM sale_returns sr
          LEFT JOIN users u ON sr.created_by = u.id
          WHERE sr.tenant_id = ?1
            AND sr.created_at >= ?2
-           AND sr.created_at <= ?3",
-    )?;
+           AND sr.created_at <= ?3
+           AND (?4 IS NULL OR EXISTS (
+                SELECT 1 FROM sales s
+                WHERE s.id = sr.sale_id AND s.tenant_id = ?1 AND {SALE_AT_SITE}))"
+    ))?;
     struct RefundRow {
         sale_id: String,
         cashier_id: Option<String>,
@@ -431,7 +460,7 @@ fn detect_refund_amount_outliers(
         created_at: String,
     }
     let rows: Vec<RefundRow> = stmt
-        .query_map(params![tenant_id, from_iso, to_iso], |r| {
+        .query_map(params![tenant_id, from_iso, to_iso, site_id], |r| {
             Ok(RefundRow {
                 sale_id: r.get(0)?,
                 cashier_id: r.get(1)?,
@@ -484,6 +513,7 @@ fn detect_no_sale_sessions_outliers(
     tenant_id: &str,
     from_iso: &str,
     to_iso: &str,
+    site_id: Option<&str>,
 ) -> Result<Vec<AnomalyAlertDto>, DbError> {
     let mut stmt = conn.prepare(
         "SELECT cs.cashier_id,
@@ -498,10 +528,11 @@ fn detect_no_sale_sessions_outliers(
          WHERE cs.tenant_id = ?1
            AND cs.status = 'closed'
            AND cs.opened_at >= ?2
-           AND cs.opened_at <= ?3",
+           AND cs.opened_at <= ?3
+           AND (?4 IS NULL OR cs.site_id = ?4)",
     )?;
     let rows: Vec<(String, Option<String>, Option<f64>, i64)> = stmt
-        .query_map(params![tenant_id, from_iso, to_iso], |r| {
+        .query_map(params![tenant_id, from_iso, to_iso, site_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -560,6 +591,7 @@ fn persist_anomaly_audit_logs(
     pool: &DbPool,
     anchor_key: Option<&AuditAnchorKey>,
     tenant_id: &str,
+    site_id: Option<&str>,
     alerts: &[AnomalyAlertDto],
 ) -> Result<(), DbError> {
     let insertable: Vec<&AnomalyAlertDto> =
@@ -573,13 +605,15 @@ fn persist_anomaly_audit_logs(
                 continue;
             };
             let day = alert.occurred_at.get(..10).unwrap_or(&alert.occurred_at);
+            // A site has its own baseline, so its row must not replace the business one.
             let id = format!(
-                "anomaly:{}:{}:{day}:{}",
+                "anomaly:{}:{}:{day}:{}{}",
                 alert.kind.as_str(),
                 actor_id,
-                alert.evidence_ref.as_deref().unwrap_or("")
+                alert.evidence_ref.as_deref().unwrap_or(""),
+                site_id.map(|site| format!(":{site}")).unwrap_or_default()
             );
-            let meta = json!({
+            let mut meta = json!({
                 "detectedBy": "ai.anomaly.detector",
                 "kind": alert.kind.as_str(),
                 "severity": alert.severity.as_str(),
@@ -589,6 +623,9 @@ fn persist_anomaly_audit_logs(
                 "distance": alert.distance,
                 "evidenceRef": alert.evidence_ref,
             });
+            if let Some(site) = site_id {
+                meta["siteId"] = json!(site);
+            }
             write_audit_log_in_tx(
                 tx,
                 anchor_key,
@@ -611,6 +648,9 @@ fn persist_anomaly_audit_logs(
     })
 }
 
+/// With a `site_id`, both the observed values and their baseline use only that site's
+/// transactions: a shared baseline would reveal figures of other sites. Without one,
+/// the whole business is compared.
 pub fn detect_anomalies(
     pool: &DbPool,
     anchor_key: Option<&AuditAnchorKey>,
@@ -624,49 +664,31 @@ pub fn detect_anomalies(
     let to_iso = to.to_rfc3339_opts(SecondsFormat::Millis, true);
     let now_iso = now.to_rfc3339_opts(SecondsFormat::Millis, true);
 
-    let (mut all_alerts, snooze_keys, site_cashiers) = pool.with_conn(|conn| {
+    let (mut all_alerts, snoozes) = pool.with_conn(|conn| {
         let mut alerts = Vec::new();
         alerts.extend(detect_tickets_per_hour_spikes(
-            conn, tenant_id, &from_iso, &to_iso,
+            conn, tenant_id, &from_iso, &to_iso, site_id,
         )?);
         alerts.extend(detect_void_rate_outliers(
-            conn, tenant_id, &from_iso, &to_iso,
+            conn, tenant_id, &from_iso, &to_iso, site_id,
         )?);
         alerts.extend(detect_refund_amount_outliers(
-            conn, tenant_id, &from_iso, &to_iso,
+            conn, tenant_id, &from_iso, &to_iso, site_id,
         )?);
         alerts.extend(detect_no_sale_sessions_outliers(
-            conn, tenant_id, &from_iso, &to_iso,
+            conn, tenant_id, &from_iso, &to_iso, site_id,
         )?);
-        let snoozes = load_active_snooze_keys(conn, tenant_id, &now_iso)?;
-        let site_cashiers = match site_id {
-            Some(sid) => Some(cashiers_of_site(conn, tenant_id, sid, &from_iso, &to_iso)?),
-            None => None,
-        };
-        Ok::<_, DbError>((alerts, snoozes, site_cashiers))
+        let snoozes = ActiveSnoozes::load(conn, tenant_id, &now_iso)?;
+        Ok::<_, DbError>((alerts, snoozes))
     })?;
 
     all_alerts.retain(|alert| {
-        if let Some(ref sc) = site_cashiers
-            && !alert
-                .cashier_id
-                .as_deref()
-                .is_some_and(|cid| sc.contains(cid))
-        {
-            return false;
-        }
-        let kind_str = alert.kind.as_str();
-        if snooze_keys.contains(&snooze_key(
-            kind_str,
+        !snoozes.cover(
+            alert.kind.as_str(),
             alert.cashier_id.as_deref(),
             alert.evidence_ref.as_deref(),
-        )) {
-            return false;
-        }
-        if snooze_keys.contains(&snooze_key(kind_str, alert.cashier_id.as_deref(), None)) {
-            return false;
-        }
-        true
+            site_id,
+        )
     });
 
     all_alerts.sort_by(|a, b| {
@@ -696,7 +718,7 @@ pub fn detect_anomalies(
     }
 
     // Best-effort persistence: never fail the dashboard tile if audit write fails.
-    let _ = persist_anomaly_audit_logs(pool, anchor_key, tenant_id, &all_alerts);
+    let _ = persist_anomaly_audit_logs(pool, anchor_key, tenant_id, site_id, &all_alerts);
 
     let total_count = all_alerts.len();
     Ok(AnomalyDetectionResultDto {
@@ -713,6 +735,7 @@ pub fn snooze_anomaly_tx(
     anchor_key: Option<&AuditAnchorKey>,
     tenant_id: &str,
     user_id: &str,
+    site_id: Option<&str>,
     kind: AnomalyKind,
     cashier_id: Option<&str>,
     evidence_ref: Option<&str>,
@@ -750,7 +773,7 @@ pub fn snooze_anomaly_tx(
             tenant_id,
             kind.as_str(),
             cashier_id,
-            evidence_ref,
+            snoozed_evidence(site_id, evidence_ref),
             snoozed_until,
             user_id,
             reason,
@@ -758,7 +781,7 @@ pub fn snooze_anomaly_tx(
         ],
     )?;
 
-    let meta = json!({
+    let mut meta = json!({
         "kind": kind.as_str(),
         "cashierId": cashier_id,
         "evidenceRef": evidence_ref,
@@ -766,6 +789,9 @@ pub fn snooze_anomaly_tx(
         "snoozedUntil": snoozed_until,
         "reason": reason,
     });
+    if let Some(site) = site_id {
+        meta["siteId"] = json!(site);
+    }
     write_audit_log_in_tx(
         tx,
         anchor_key,

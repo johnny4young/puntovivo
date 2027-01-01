@@ -83,6 +83,7 @@ positive integers; anything else keeps the default.
 | `OPENAI_API_KEY`                                | unset                    | Enables the OpenAI provider.                                                                                             |
 | `OLLAMA_BASE_URL`                               | `http://localhost:11434` | Base URL of the Ollama server.                                                                                           |
 | `AWS_REGION`                                    | `us-east-1`              | Region used to price Textract invoice OCR. `AWS_DEFAULT_REGION` is read when this is unset.                              |
+| `AWS_PROFILE`                                   | `default`                | AWS profile for Textract. It wins over access keys. Without either, web identity, container and instance roles are tried. |
 | `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | unset                    | JSON map from AWS region to USD per page. Textract invoice OCR is refused until the current region has a positive price. |
 
 Puntovivo sends Ollama requests to the host in `OLLAMA_BASE_URL`, which can be another machine that

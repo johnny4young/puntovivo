@@ -5,6 +5,7 @@ pub mod edge;
 pub mod envelope;
 pub mod error;
 pub mod first_run;
+mod http_client;
 pub mod procedures;
 pub mod proxy;
 pub mod security;
@@ -433,6 +434,7 @@ pub struct AppState {
     pub audit_anchor: Option<AuditAnchorKey>,
     pub rate_limiter: edge::RateLimiter,
     pub installation_setup: Arc<InstallationSetupController>,
+    pub(crate) catalog_runs: procedures::ai_call::CatalogRuns,
 }
 
 impl AppState {
@@ -485,6 +487,7 @@ impl AppState {
             audit_anchor,
             rate_limiter: edge::RateLimiter::default(),
             installation_setup,
+            catalog_runs: procedures::ai_call::CatalogRuns::default(),
         })
     }
 

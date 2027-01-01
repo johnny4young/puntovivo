@@ -52,7 +52,7 @@ impl FastifyProxy {
         let base = upstream_base.into().trim_end_matches('/').to_string();
         // Avoid stale HTTP/1.1 keep-alive races against Node's 5s keepAliveTimeout
         // when streaming non-replayable bodies to loopback Fastify.
-        let client = reqwest::Client::builder()
+        let client = crate::http_client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(0)
             .build()
