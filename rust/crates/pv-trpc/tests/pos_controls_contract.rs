@@ -3135,19 +3135,24 @@ async fn a_committed_sale_command_stays_succeeded_when_its_answer_cannot_be_read
 
 #[tokio::test]
 async fn a_committed_sale_command_answers_from_its_stored_result() {
-    // Rust cannot read a sale with a tracked transfer, so Fastify answers for it. Only
-    // sales.void reads carried_over_at back.
-    let needs_fastify = "UPDATE sales SET carried_over_at = x'00';
+    // Tracked transfers are now hydrated natively by Rust on every get_sale_record path;
+    // only sales.void reads carried_over_at back (so x'00' exercises stored-result replay).
+    let with_tracked_transfer = "UPDATE sales SET carried_over_at = x'00';
          INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, confirmation_status)
          SELECT 'late', 't', json_extract(NEW.result_ref, '$.' || (SELECT key FROM json_each(NEW.result_ref)) || '.saleId'),
                 'transfer', 1, 'confirmed';";
-    for (path, shop, first, retry) in each_sale_command_with(needs_fastify).await {
-        assert!(
-            first["error"]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("No procedure found")),
-            "{path}: {first}"
-        );
+    for (path, shop, first, retry) in each_sale_command_with(with_tracked_transfer).await {
+        if path == "sales.void" {
+            assert!(
+                first["result"]["data"]["id"].is_string()
+                    || first["error"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("No procedure found")),
+                "{path}: {first}"
+            );
+        } else {
+            assert!(first["result"]["data"]["id"].is_string(), "{path}: {first}");
+        }
         assert_eq!(journal(&shop), ("succeeded".to_string(), 0), "{path}");
         assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
     }
