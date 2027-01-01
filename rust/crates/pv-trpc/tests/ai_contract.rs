@@ -1225,14 +1225,25 @@ async fn a_snooze_silences_only_the_site_where_it_was_made() {
 #[tokio::test]
 async fn the_day_close_honors_the_snoozes_of_a_site() {
     use pv_db::ai_anomalies::AnomalyKind::{self, RefundAmount, VoidRate};
-    let shop = Shop::new(&cashier_at_two_sites_sql());
+    let shop = Shop::new(&format!(
+        "{}
+         INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+         VALUES ('t', 'CO', 'UTC');",
+        cashier_at_two_sites_sql()
+    ));
     let app = shop.app();
     let admin = login(&app, "admin@t.co").await;
     let state = AppState::open(shop.config.clone()).unwrap();
     let now = chrono::Utc::now();
+    let timezone = state
+        .db
+        .with_conn(|conn| pv_db::locale::resolve_tenant_locale(conn, "t"))
+        .unwrap()
+        .timezone;
+    assert_eq!(timezone, "UTC");
     let count = async |kind: &str, days_ago: i64| {
-        let bogota = now - chrono::Duration::days(days_ago) - chrono::Duration::hours(5);
-        let input = json!({ "date": bogota.format("%Y-%m-%d").to_string() });
+        let day = now - chrono::Duration::days(days_ago);
+        let input = json!({ "date": day.format("%Y-%m-%d").to_string() });
         let path = "reports.dayClose.preview";
         let (st, body) = query(&app, &admin, path, Some(input), None).await;
         assert_eq!(st, StatusCode::OK, "{body}");
