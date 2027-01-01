@@ -19,7 +19,7 @@ use crate::AppState;
 use crate::context::{RequestContext, require_tenant};
 use crate::envelope::{
     CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok, publishes_public_event,
+    finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -966,12 +966,6 @@ pub async fn close(
         )));
     }
 
-    match publishes_public_event(&state.db, &tenant_id) {
-        Ok(false) => {}
-        Ok(true) => return ProcedureOutcome::FallbackToFastify,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    }
-
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let parsed: RawCloseCashSessionInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
@@ -1042,6 +1036,7 @@ pub async fn close(
                 actual_count,
                 &denominations,
                 Some(&cmd.envelope.operation_id),
+                Some(&cmd.operation_event_id),
             )
         });
 

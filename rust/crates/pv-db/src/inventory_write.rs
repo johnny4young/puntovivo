@@ -14,6 +14,7 @@ use rusqlite::{
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::events::{PublishPublicEventArgs, publish_public_event_in_tx};
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory::{InitialInventoryEntryItem, InventoryMovementDetail, map_initial_entry_row};
 use crate::money::round_money;
@@ -1109,6 +1110,7 @@ pub struct AdjustStockArgs<'a> {
     pub user_id: &'a str,
     pub device_id: &'a str,
     pub operation_id: &'a str,
+    pub operation_event_id: Option<&'a str>,
     pub idempotency_key: &'a str,
     pub request_site_id: Option<&'a str>,
     pub paired_site_id: Option<&'a str>,
@@ -1315,6 +1317,29 @@ pub fn adjust_inventory_stock_tx(
             device_id: Some(args.device_id),
             idempotency_key: Some(args.idempotency_key),
             operation_id: Some(args.operation_id),
+        },
+    )?;
+
+    let event_payload = json!({
+        "productId": args.product_id,
+        "siteId": resolved_site_id,
+        "locationId": Value::Null,
+        "quantityBefore": previous_stock,
+        "quantityAfter": new_stock,
+        "delta": delta,
+        "reasonCode": if args.notes.is_empty() { Value::Null } else { json!(args.notes) },
+        "adjustedByUserId": args.user_id,
+        "adjustedAt": now,
+    });
+    publish_public_event_in_tx(
+        &tx,
+        &PublishPublicEventArgs {
+            tenant_id: args.tenant_id,
+            event_type: "inventory.adjusted",
+            operation_event_id: args.operation_event_id,
+            payload: &event_payload,
+            idempotency_key: Some(args.operation_id),
+            now_iso: Some(&now),
         },
     )?;
 

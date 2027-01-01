@@ -378,6 +378,7 @@ pub struct StartHandoffTxArgs<'a> {
     pub to_cashier_id: Option<&'a str>,
     pub from_signature: &'a str,
     pub operation_id: Option<&'a str>,
+    pub operation_event_id: Option<&'a str>,
 }
 
 pub struct StartHandoffOutcome {
@@ -407,6 +408,7 @@ pub fn start_cash_handoff_tx(
         args.actual_count,
         args.denominations,
         args.operation_id,
+        args.operation_event_id,
         |tx, closed_session_id, closed_site_id, register_name, actual_count, closed_at| {
             tx.execute(
                 "INSERT INTO cash_session_handoffs (
