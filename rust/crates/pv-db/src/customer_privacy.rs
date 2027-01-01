@@ -1,11 +1,16 @@
 //! Customer personal-data export, privacy disposition preview/disposal and admin delete
 //! (`customers.{exportPersonalData,previewPersonalDataDisposition,disposePersonalData,delete}`).
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use unicode_normalization::UnicodeNormalization;
 
-use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::audit::{
+    AuditAnchorKey, WriteAuditLogArgs, redact_audit_log_payloads_in_tx, write_audit_log_in_tx,
+};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, now_iso_utc};
 
@@ -68,7 +73,6 @@ pub enum CustomerPrivacyError {
     ActiveDeliveriesBlock,
     HasLinkedRecords,
     StaleVersion { expected_version: i64 },
-    RequiresFastifyFallback,
     Db(DbError),
 }
 
@@ -1157,82 +1161,677 @@ pub fn export_customer_personal_data_in_tx(
     }))
 }
 
-fn has_chained_audit_targets(
-    conn: &Connection,
-    tenant_id: &str,
-    customer_id: &str,
-    include_allergies: bool,
-) -> Result<bool, DbError> {
-    let customer_chained: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM audit_logs
-         WHERE tenant_id = ?1 AND resource_type = 'customer' AND resource_id = ?2 AND chain_hash IS NOT NULL",
-        params![tenant_id, customer_id],
-        |r| r.get(0),
-    )?;
-    if customer_chained > 0 {
-        return Ok(true);
-    }
-    if include_allergies {
-        let allergy_chained: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM audit_logs
-             WHERE tenant_id = ?1 AND resource_type = 'pharmacy_customer_allergy'
-               AND chain_hash IS NOT NULL
-               AND (
-                 resource_id IN (SELECT id FROM pharmacy_customer_allergies WHERE tenant_id = ?1 AND customer_id = ?2)
-                 OR json_extract(after, '$.customerId') = ?2
-                 OR json_extract(before, '$.customerId') = ?2
-               )",
-            params![tenant_id, customer_id],
-            |r| r.get(0),
-        )?;
-        if allergy_chained > 0 {
-            return Ok(true);
+fn normalize_label(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut prev_space = true;
+    for ch in value.nfkd() {
+        if unicode_normalization::char::is_combining_mark(ch) {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+            prev_space = false;
         }
     }
-    Ok(false)
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
-fn has_exclusive_or_reassigned_promotions(
-    conn: &Connection,
+struct CustomerNameEraser {
+    known: Vec<String>,
+    normalized: Vec<String>,
+}
+
+impl CustomerNameEraser {
+    fn from_tx(tx: &Transaction<'_>, tenant_id: &str, customer_id: &str) -> Result<Self, DbError> {
+        let mut raw_names: Vec<String> = Vec::new();
+        if let Some(name) = tx
+            .query_row(
+                "SELECT name FROM customers WHERE tenant_id = ?1 AND id = ?2 LIMIT 1",
+                params![tenant_id, customer_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            raw_names.push(name);
+        }
+
+        let mut sold_stmt = tx.prepare(
+            "SELECT DISTINCT customer_name_snapshot FROM sales
+             WHERE tenant_id = ?1 AND customer_id = ?2 AND customer_name_snapshot IS NOT NULL",
+        )?;
+        for name in
+            sold_stmt.query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+        {
+            raw_names.push(name?);
+        }
+
+        let mut del_stmt = tx.prepare(
+            "SELECT DISTINCT customer_name FROM delivery_orders
+             WHERE tenant_id = ?1 AND customer_id = ?2",
+        )?;
+        for name in
+            del_stmt.query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+        {
+            raw_names.push(name?);
+        }
+
+        let mut audit_stmt = tx.prepare(
+            "SELECT metadata FROM audit_logs
+             WHERE tenant_id = ?1 AND resource_type = 'customer' AND resource_id = ?2
+               AND metadata IS NOT NULL",
+        )?;
+        for raw in
+            audit_stmt.query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+        {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw?)
+                && let Some(name) = val.get("customerName").and_then(Value::as_str)
+            {
+                raw_names.push(name.to_string());
+            }
+        }
+
+        let mut outbox_stmt = tx.prepare(
+            "SELECT payload FROM sync_outbox
+             WHERE tenant_id = ?1 AND entity_type = 'customers' AND entity_id = ?2",
+        )?;
+        for raw in
+            outbox_stmt.query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+        {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw?)
+                && let Some(name) = val.get("name").and_then(Value::as_str)
+            {
+                raw_names.push(name.to_string());
+            }
+        }
+
+        let mut seen = HashSet::new();
+        let mut known = Vec::new();
+        for name in raw_names {
+            if !normalize_label(&name).is_empty() && seen.insert(name.clone()) {
+                known.push(name);
+            }
+        }
+        // Longest first so a shorter former name does not leave half of a longer one.
+        known.sort_by_key(|b| std::cmp::Reverse(b.encode_utf16().count()));
+        let normalized = known.iter().map(|n| normalize_label(n)).collect();
+        Ok(Self { known, normalized })
+    }
+
+    fn carries_name(&self, label: &str) -> bool {
+        let norm = normalize_label(label);
+        self.normalized.iter().any(|n| norm.contains(n.as_str()))
+    }
+
+    fn erase(&self, label: &str) -> String {
+        let mut cleaned = label.to_string();
+        for name in &self.known {
+            cleaned = cleaned.replace(name, ANONYMIZED_CUSTOMER_NAME);
+        }
+        if self.carries_name(&cleaned) {
+            ANONYMIZED_CUSTOMER_NAME.to_string()
+        } else {
+            cleaned
+        }
+    }
+}
+
+fn load_sale_item_promotion_json(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    id: &str,
+) -> Result<Option<Value>, DbError> {
+    Ok(tx
+        .query_row(
+            "SELECT id, tenant_id, sale_item_id, promotion_id, promotion_version,
+                    name_snapshot, discount_pct, discount_amount, priority,
+                    combinable, position, source, source_lot_id, created_at
+             FROM sale_item_promotions
+             WHERE tenant_id = ?1 AND id = ?2
+             LIMIT 1",
+            params![tenant_id, id],
+            |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "tenantId": r.get::<_, String>(1)?,
+                    "saleItemId": r.get::<_, String>(2)?,
+                    "promotionId": r.get::<_, String>(3)?,
+                    "promotionVersion": r.get::<_, i64>(4)?,
+                    "nameSnapshot": r.get::<_, String>(5)?,
+                    "discountPct": r.get::<_, f64>(6)?,
+                    "discountAmount": r.get::<_, f64>(7)?,
+                    "priority": r.get::<_, i64>(8)?,
+                    "combinable": r.get::<_, i64>(9)? != 0,
+                    "position": r.get::<_, i64>(10)?,
+                    "source": r.get::<_, String>(11)?,
+                    "sourceLotId": r.get::<_, Option<String>>(12)?,
+                    "createdAt": r.get::<_, String>(13)?,
+                }))
+            },
+        )
+        .optional()?)
+}
+
+fn load_promotion_row(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    id: &str,
+) -> Result<Option<(String, i64, Value)>, DbError> {
+    Ok(tx
+        .query_row(
+            "SELECT id, tenant_id, name, status, rule_kind, discount_pct, discount_amount,
+                    buy_quantity, pay_quantity, site_id, product_id, category_id, customer_id,
+                    min_quantity, starts_at, ends_at, schedule_days, schedule_start_time,
+                    schedule_end_time, priority, combinable, source, source_price_suggestion_id,
+                    source_lot_id, version, created_by, updated_by, created_at, updated_at
+             FROM promotions
+             WHERE tenant_id = ?1 AND id = ?2
+             LIMIT 1",
+            params![tenant_id, id],
+            |r| {
+                let name: String = r.get(2)?;
+                let version: i64 = r.get(24)?;
+                let schedule_days = parse_json_opt(r.get::<_, Option<String>>(16)?);
+                let data = json!({
+                    "id": r.get::<_, String>(0)?,
+                    "tenantId": r.get::<_, String>(1)?,
+                    "name": name,
+                    "status": r.get::<_, String>(3)?,
+                    "ruleKind": r.get::<_, String>(4)?,
+                    "discountPct": r.get::<_, f64>(5)?,
+                    "discountAmount": r.get::<_, Option<f64>>(6)?,
+                    "buyQuantity": r.get::<_, Option<i64>>(7)?,
+                    "payQuantity": r.get::<_, Option<i64>>(8)?,
+                    "siteId": r.get::<_, Option<String>>(9)?,
+                    "productId": r.get::<_, Option<String>>(10)?,
+                    "categoryId": r.get::<_, Option<String>>(11)?,
+                    "customerId": r.get::<_, Option<String>>(12)?,
+                    "minQuantity": r.get::<_, f64>(13)?,
+                    "startsAt": r.get::<_, Option<String>>(14)?,
+                    "endsAt": r.get::<_, Option<String>>(15)?,
+                    "scheduleDays": schedule_days,
+                    "scheduleStartTime": r.get::<_, Option<String>>(17)?,
+                    "scheduleEndTime": r.get::<_, Option<String>>(18)?,
+                    "priority": r.get::<_, i64>(19)?,
+                    "combinable": r.get::<_, i64>(20)? != 0,
+                    "source": r.get::<_, String>(21)?,
+                    "sourcePriceSuggestionId": r.get::<_, Option<String>>(22)?,
+                    "sourceLotId": r.get::<_, Option<String>>(23)?,
+                    "version": version,
+                    "createdBy": r.get::<_, String>(25)?,
+                    "updatedBy": r.get::<_, String>(26)?,
+                    "createdAt": r.get::<_, String>(27)?,
+                    "updatedAt": r.get::<_, String>(28)?,
+                });
+                Ok((name, version, data))
+            },
+        )
+        .optional()?)
+}
+
+fn scrub_sold_promotion_labels(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    promotion_ids: &[String],
+    names: &CustomerNameEraser,
+) -> Result<(), DbError> {
+    if promotion_ids.is_empty() {
+        return Ok(());
+    }
+    let ids_json = serde_json::to_string(promotion_ids).unwrap_or_else(|_| "[]".to_string());
+    let lines: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT id, name_snapshot
+             FROM sale_item_promotions
+             WHERE tenant_id = ?1 AND promotion_id IN (SELECT value FROM json_each(?2))",
+        )?
+        .query_map(params![tenant_id, ids_json], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for (line_id, name_snapshot) in lines {
+        if !names.carries_name(&name_snapshot) {
+            continue;
+        }
+        let cleaned = names.erase(&name_snapshot);
+        tx.execute(
+            "UPDATE sale_item_promotions SET name_snapshot = ?1 WHERE tenant_id = ?2 AND id = ?3",
+            params![cleaned, tenant_id, line_id],
+        )?;
+        let Some(data) = load_sale_item_promotion_json(tx, tenant_id, &line_id)? else {
+            continue;
+        };
+        let unsent: Option<String> = tx
+            .query_row(
+                "SELECT id FROM sync_outbox
+                 WHERE tenant_id = ?1 AND entity_type = 'sale_item_promotions' AND entity_id = ?2
+                   AND status IN ('queued', 'retrying', 'submitting', 'dead_letter')
+                 LIMIT 1",
+                params![tenant_id, line_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let data_str = data.to_string();
+        tx.execute(
+            "UPDATE sync_outbox SET payload = ?1
+             WHERE tenant_id = ?2 AND entity_type = 'sale_item_promotions' AND entity_id = ?3",
+            params![data_str, tenant_id, line_id],
+        )?;
+        if unsent.is_none() {
+            enqueue_sync_in_tx(
+                tx,
+                &EnqueueSyncArgs {
+                    tenant_id,
+                    entity_type: "sale_item_promotions",
+                    entity_id: &line_id,
+                    operation: "update",
+                    data: &data,
+                    device_id: None,
+                    idempotency_key: None,
+                    operation_id: None,
+                },
+            )?;
+        }
+        tx.execute(
+            "UPDATE sync_conflicts SET local_data = ?1, remote_data = NULL
+             WHERE tenant_id = ?2 AND entity_type = 'sale_item_promotions' AND entity_id = ?3",
+            params![data_str, tenant_id, line_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn snapshot_carries_customer(
+    snapshot: Option<&Value>,
+    customer_id: &str,
+    names: &CustomerNameEraser,
+) -> bool {
+    let Some(obj) = snapshot.and_then(Value::as_object) else {
+        return false;
+    };
+    obj.get("customerId").and_then(Value::as_str) == Some(customer_id)
+        || obj
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| names.carries_name(name))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scrub_reassigned_promotions(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
     tenant_id: &str,
     customer_id: &str,
-) -> Result<bool, DbError> {
-    let excl: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM promotions WHERE tenant_id = ?1 AND customer_id = ?2",
-        params![tenant_id, customer_id],
-        |r| r.get(0),
-    )?;
-    if excl > 0 {
-        return Ok(true);
+    actor_id: &str,
+    now: &str,
+    names: &CustomerNameEraser,
+) -> Result<Vec<String>, DbError> {
+    let mut linked_ids: HashSet<String> = HashSet::new();
+    for id in tx
+        .prepare(
+            "SELECT resource_id FROM audit_logs
+             WHERE tenant_id = ?1 AND resource_type = 'promotion'
+               AND (json_extract(before, '$.customerId') = ?2
+                    OR json_extract(after, '$.customerId') = ?2)",
+        )?
+        .query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+    {
+        linked_ids.insert(id?);
     }
-    let audit_promo: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM audit_logs
-         WHERE tenant_id = ?1 AND resource_type = 'promotion'
-           AND (json_extract(before, '$.customerId') = ?2 OR json_extract(after, '$.customerId') = ?2)",
-        params![tenant_id, customer_id],
-        |r| r.get(0),
-    )?;
-    if audit_promo > 0 {
-        return Ok(true);
+    for id in tx
+        .prepare(
+            "SELECT entity_id FROM sync_outbox
+             WHERE tenant_id = ?1 AND entity_type = 'promotions'
+               AND json_extract(payload, '$.customerId') = ?2",
+        )?
+        .query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+    {
+        linked_ids.insert(id?);
     }
-    let outbox_promo: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sync_outbox
-         WHERE tenant_id = ?1 AND entity_type = 'promotions'
-           AND json_extract(payload, '$.customerId') = ?2",
-        params![tenant_id, customer_id],
-        |r| r.get(0),
-    )?;
-    if outbox_promo > 0 {
-        return Ok(true);
+    for id in tx
+        .prepare(
+            "SELECT entity_id FROM sync_conflicts
+             WHERE tenant_id = ?1 AND entity_type = 'promotions'
+               AND (json_extract(local_data, '$.customerId') = ?2
+                    OR json_extract(remote_data, '$.customerId') = ?2)",
+        )?
+        .query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
+    {
+        linked_ids.insert(id?);
     }
-    let conflict_promo: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sync_conflicts
-         WHERE tenant_id = ?1 AND entity_type = 'promotions'
-           AND (json_extract(local_data, '$.customerId') = ?2 OR json_extract(remote_data, '$.customerId') = ?2)",
-        params![tenant_id, customer_id],
-        |r| r.get(0),
+    if linked_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let linked_vec: Vec<&str> = linked_ids.iter().map(String::as_str).collect();
+    let linked_json = serde_json::to_string(&linked_vec).unwrap_or_else(|_| "[]".to_string());
+    let former_ids: Vec<String> = tx
+        .prepare(
+            "SELECT id FROM promotions
+             WHERE tenant_id = ?1
+               AND id IN (SELECT value FROM json_each(?2))
+               AND customer_id IS NOT ?3",
+        )?
+        .query_map(params![tenant_id, linked_json, customer_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if former_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let former_json = serde_json::to_string(&former_ids).unwrap_or_else(|_| "[]".to_string());
+    let audit_rows: Vec<(String, Option<String>, Option<String>)> = tx
+        .prepare(
+            "SELECT id, before, after FROM audit_logs
+             WHERE tenant_id = ?1 AND resource_type = 'promotion'
+               AND resource_id IN (SELECT value FROM json_each(?2))",
+        )?
+        .query_map(params![tenant_id, former_json], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let audit_ids: Vec<String> = audit_rows
+        .into_iter()
+        .filter(|(_, before, after)| {
+            let b = parse_json_opt(before.clone());
+            let a = parse_json_opt(after.clone());
+            snapshot_carries_customer(b.as_ref(), customer_id, names)
+                || snapshot_carries_customer(a.as_ref(), customer_id, names)
+        })
+        .map(|(id, _, _)| id)
+        .collect();
+
+    for id in &former_ids {
+        let Some((cur_name, cur_version, mut cur_json)) = load_promotion_row(tx, tenant_id, id)?
+        else {
+            continue;
+        };
+        let renamed = names.carries_name(&cur_name);
+        if renamed {
+            let next_version = cur_version + 1;
+            let erased_name = names.erase(&cur_name);
+            tx.execute(
+                "UPDATE promotions
+                 SET name = ?1, version = ?2, updated_by = ?3, updated_at = ?4
+                 WHERE tenant_id = ?5 AND id = ?6",
+                params![erased_name, next_version, actor_id, now, tenant_id, id],
+            )?;
+            let before_val = json!({ "version": cur_version });
+            let after_val = json!({ "version": next_version });
+            let meta_val = json!({ "reason": "customer_privacy_disposition" });
+            write_audit_log_in_tx(
+                tx,
+                anchor_key,
+                &WriteAuditLogArgs {
+                    tenant_id,
+                    actor_id,
+                    action: "promotion.update",
+                    resource_type: "promotion",
+                    resource_id: id,
+                    before: Some(&before_val),
+                    after: Some(&after_val),
+                    metadata: Some(&meta_val),
+                    operation_id: None,
+                    id: None,
+                    created_at: None,
+                },
+            )?;
+            if let Some((_, _, refreshed)) = load_promotion_row(tx, tenant_id, id)? {
+                cur_json = refreshed;
+            }
+        }
+
+        let cur_json_str = cur_json.to_string();
+        let copies: Vec<(String, String)> = tx
+            .prepare(
+                "SELECT id, payload FROM sync_outbox
+                 WHERE tenant_id = ?1 AND entity_type = 'promotions' AND entity_id = ?2",
+            )?
+            .query_map(params![tenant_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (copy_id, payload_raw) in copies {
+            let payload = serde_json::from_str::<Value>(&payload_raw).ok();
+            if snapshot_carries_customer(payload.as_ref(), customer_id, names) {
+                tx.execute(
+                    "UPDATE sync_outbox SET payload = ?1 WHERE tenant_id = ?2 AND id = ?3",
+                    params![cur_json_str, tenant_id, copy_id],
+                )?;
+            }
+        }
+        if renamed {
+            enqueue_sync_in_tx(
+                tx,
+                &EnqueueSyncArgs {
+                    tenant_id,
+                    entity_type: "promotions",
+                    entity_id: id,
+                    operation: "update",
+                    data: &cur_json,
+                    device_id: None,
+                    idempotency_key: None,
+                    operation_id: None,
+                },
+            )?;
+        }
+
+        let conflicts: Vec<(String, Option<String>, Option<String>)> = tx
+            .prepare(
+                "SELECT id, local_data, remote_data FROM sync_conflicts
+                 WHERE tenant_id = ?1 AND entity_type = 'promotions' AND entity_id = ?2",
+            )?
+            .query_map(params![tenant_id, id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (conflict_id, local_raw, remote_raw) in conflicts {
+            let local_val = parse_json_opt(local_raw.clone());
+            let remote_val = parse_json_opt(remote_raw.clone());
+            let local_hit = snapshot_carries_customer(local_val.as_ref(), customer_id, names);
+            let remote_hit = snapshot_carries_customer(remote_val.as_ref(), customer_id, names);
+            if !local_hit && !remote_hit {
+                continue;
+            }
+            let next_local = if local_hit {
+                Some(cur_json_str.clone())
+            } else {
+                local_raw
+            };
+            let next_remote = if remote_hit {
+                let mut obj = remote_val
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                obj.insert("customerId".to_string(), Value::Null);
+                obj.insert(
+                    "name".to_string(),
+                    Value::String(ANONYMIZED_CUSTOMER_NAME.to_string()),
+                );
+                obj.insert("status".to_string(), Value::String("archived".to_string()));
+                Some(Value::Object(obj).to_string())
+            } else {
+                remote_raw
+            };
+            tx.execute(
+                "UPDATE sync_conflicts SET local_data = ?1, remote_data = ?2
+                 WHERE tenant_id = ?3 AND id = ?4",
+                params![next_local, next_remote, tenant_id, conflict_id],
+            )?;
+        }
+    }
+
+    scrub_sold_promotion_labels(tx, tenant_id, &former_ids, names)?;
+    Ok(audit_ids)
+}
+
+fn release_customer_exclusive_promotions(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    customer_id: &str,
+    actor_id: &str,
+    now: &str,
+) -> Result<Vec<String>, DbError> {
+    let rows: Vec<(String, String, i64)> = tx
+        .prepare(
+            "SELECT id, status, version FROM promotions
+             WHERE tenant_id = ?1 AND customer_id = ?2",
+        )?
+        .query_map(params![tenant_id, customer_id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let names = CustomerNameEraser::from_tx(tx, tenant_id, customer_id)?;
+    let row_ids: Vec<String> = rows.iter().map(|(id, _, _)| id.clone()).collect();
+    scrub_sold_promotion_labels(tx, tenant_id, &row_ids, &names)?;
+    let reassigned_audit_ids = scrub_reassigned_promotions(
+        tx,
+        anchor_key,
+        tenant_id,
+        customer_id,
+        actor_id,
+        now,
+        &names,
     )?;
-    Ok(conflict_promo > 0)
+
+    let prior_promotion_audit_ids: Vec<String> = if row_ids.is_empty() {
+        Vec::new()
+    } else {
+        let row_ids_json = serde_json::to_string(&row_ids).unwrap_or_else(|_| "[]".to_string());
+        tx.prepare(
+            "SELECT id FROM audit_logs
+             WHERE tenant_id = ?1 AND resource_type = 'promotion'
+               AND resource_id IN (SELECT value FROM json_each(?2))",
+        )?
+        .query_map(params![tenant_id, row_ids_json], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut released_ids = Vec::with_capacity(rows.len());
+    for (promo_id, status, version) in rows {
+        let next_version = version + 1;
+        tx.execute(
+            "UPDATE promotions
+             SET name = ?1, status = 'archived', customer_id = NULL, version = ?2,
+                 updated_by = ?3, updated_at = ?4
+             WHERE tenant_id = ?5 AND id = ?6 AND customer_id = ?7",
+            params![
+                ANONYMIZED_CUSTOMER_NAME,
+                next_version,
+                actor_id,
+                now,
+                tenant_id,
+                promo_id,
+                customer_id,
+            ],
+        )?;
+
+        let had_unsynced_create: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_outbox
+                WHERE tenant_id = ?1 AND entity_type = 'promotions' AND entity_id = ?2
+                  AND status IN ('queued', 'retrying', 'submitting', 'dead_letter')
+                  AND operation = 'create'
+             )",
+            params![tenant_id, promo_id],
+            |r| r.get(0),
+        )?;
+        let has_synced_row: bool = tx.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sync_outbox
+                WHERE tenant_id = ?1 AND entity_type = 'promotions' AND entity_id = ?2
+                  AND status = 'synced'
+             )",
+            params![tenant_id, promo_id],
+            |r| r.get(0),
+        )?;
+
+        tx.execute(
+            "DELETE FROM sync_outbox
+             WHERE tenant_id = ?1 AND entity_type = 'promotions' AND entity_id = ?2",
+            params![tenant_id, promo_id],
+        )?;
+
+        let updated_json = load_promotion_row(tx, tenant_id, &promo_id)?.map(|(_, _, data)| data);
+        let updated_str = updated_json.as_ref().map(Value::to_string);
+        tx.execute(
+            "UPDATE sync_conflicts
+             SET status = 'resolved', resolution = 'local_wins', local_data = ?1,
+                 remote_data = NULL, resolved_at = ?2
+             WHERE tenant_id = ?3 AND entity_type = 'promotions' AND entity_id = ?4
+               AND status = 'pending'",
+            params![updated_str, now, tenant_id, promo_id],
+        )?;
+
+        let before_val = json!({ "status": status, "version": version });
+        let after_val = json!({ "status": "archived", "version": next_version });
+        let meta_val = json!({
+            "reason": "customer_privacy_disposition",
+            "customerUnlinked": true,
+        });
+        let action = if status == "archived" {
+            "promotion.update"
+        } else {
+            "promotion.status_changed"
+        };
+        write_audit_log_in_tx(
+            tx,
+            anchor_key,
+            &WriteAuditLogArgs {
+                tenant_id,
+                actor_id,
+                action,
+                resource_type: "promotion",
+                resource_id: &promo_id,
+                before: Some(&before_val),
+                after: Some(&after_val),
+                metadata: Some(&meta_val),
+                operation_id: None,
+                id: None,
+                created_at: None,
+            },
+        )?;
+
+        if let Some(ref updated) = updated_json {
+            enqueue_sync_in_tx(
+                tx,
+                &EnqueueSyncArgs {
+                    tenant_id,
+                    entity_type: "promotions",
+                    entity_id: &promo_id,
+                    operation: if had_unsynced_create && !has_synced_row {
+                        "create"
+                    } else {
+                        "update"
+                    },
+                    data: updated,
+                    device_id: None,
+                    idempotency_key: None,
+                    operation_id: None,
+                },
+            )?;
+        }
+
+        released_ids.push(promo_id);
+    }
+
+    if !prior_promotion_audit_ids.is_empty() || !reassigned_audit_ids.is_empty() {
+        let mut to_redact =
+            Vec::with_capacity(prior_promotion_audit_ids.len() + reassigned_audit_ids.len());
+        to_redact.extend(prior_promotion_audit_ids);
+        to_redact.extend(reassigned_audit_ids);
+        redact_audit_log_payloads_in_tx(tx, anchor_key, tenant_id, &to_redact, now)?;
+    }
+
+    Ok(released_ids)
 }
 
 pub fn dispose_customer_personal_data_in_tx(
@@ -1264,37 +1863,50 @@ pub fn dispose_customer_personal_data_in_tx(
         return Err(CustomerPrivacyError::ActiveDeliveriesBlock);
     }
 
-    // If chained audit rows or customer-exclusive/reassigned promotions require
-    // cryptographic chain rewrite + anchor settlement, delegate to Fastify.
-    if has_chained_audit_targets(tx, tenant_id, customer_id, true)?
-        || has_exclusive_or_reassigned_promotions(tx, tenant_id, customer_id)?
-    {
-        return Err(CustomerPrivacyError::RequiresFastifyFallback);
+    let now = now_iso_utc();
+    let allergy_ids: Vec<String> = tx
+        .prepare(
+            "SELECT id FROM pharmacy_customer_allergies
+             WHERE tenant_id = ?1 AND customer_id = ?2",
+        )?
+        .query_map(params![tenant_id, customer_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if !allergy_ids.is_empty() {
+        tx.execute(
+            "DELETE FROM pharmacy_customer_allergies WHERE tenant_id = ?1 AND customer_id = ?2",
+            params![tenant_id, customer_id],
+        )?;
     }
 
-    let now = now_iso_utc();
-    // Scrub any unchained customer/allergy audit rows before deleting the allergies
-    // so resource_id matching still sees every allergy row belonging to the customer.
-    tx.execute(
-        "UPDATE audit_logs
-         SET before = NULL, after = NULL, metadata = NULL, redacted_at = ?1
-         WHERE tenant_id = ?2 AND chain_hash IS NULL
-           AND (
-             (resource_type = 'customer' AND resource_id = ?3)
-             OR (resource_type = 'pharmacy_customer_allergy'
-                 AND (
-                   resource_id IN (SELECT id FROM pharmacy_customer_allergies WHERE tenant_id = ?2 AND customer_id = ?3)
-                   OR json_extract(after, '$.customerId') = ?3
-                   OR json_extract(before, '$.customerId') = ?3
-                 ))
-           )",
-        params![now, tenant_id, customer_id],
+    let released_exclusive_promotion_ids = release_customer_exclusive_promotions(
+        tx,
+        anchor_key,
+        tenant_id,
+        customer_id,
+        actor_id,
+        &now,
     )?;
 
-    tx.execute(
-        "DELETE FROM pharmacy_customer_allergies WHERE tenant_id = ?1 AND customer_id = ?2",
-        params![tenant_id, customer_id],
-    )?;
+    let allergy_ids_json = serde_json::to_string(&allergy_ids).unwrap_or_else(|_| "[]".to_string());
+    let customer_audit_ids: Vec<String> = tx
+        .prepare(
+            "SELECT id FROM audit_logs
+             WHERE tenant_id = ?1
+               AND (
+                 (resource_type = 'customer' AND resource_id = ?2)
+                 OR (resource_type = 'pharmacy_customer_allergy'
+                     AND (
+                       resource_id IN (SELECT value FROM json_each(?3))
+                       OR json_extract(after, '$.customerId') = ?2
+                       OR json_extract(before, '$.customerId') = ?2
+                     ))
+               )",
+        )?
+        .query_map(params![tenant_id, customer_id, allergy_ids_json], |r| {
+            r.get(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    redact_audit_log_payloads_in_tx(tx, anchor_key, tenant_id, &customer_audit_ids, &now)?;
 
     tx.execute(
         "DELETE FROM sync_outbox WHERE tenant_id = ?1 AND entity_type = 'customers' AND entity_id = ?2",
@@ -1313,10 +1925,18 @@ pub fn dispose_customer_personal_data_in_tx(
             });
         }
 
-        let metadata = json!({
+        let mut metadata = json!({
             "disposition": "deleted",
             "linkedRecordCounts": preview.linked_record_counts,
         });
+        if !released_exclusive_promotion_ids.is_empty()
+            && let Some(obj) = metadata.as_object_mut()
+        {
+            obj.insert(
+                "releasedExclusivePromotionIds".to_string(),
+                json!(released_exclusive_promotion_ids),
+            );
+        }
         write_audit_log_in_tx(
             tx,
             anchor_key,
@@ -1409,10 +2029,18 @@ pub fn dispose_customer_personal_data_in_tx(
         params![ANONYMIZED_CUSTOMER_NAME, now, tenant_id, customer_id],
     )?;
 
-    let metadata = json!({
+    let mut metadata = json!({
         "disposition": "anonymized",
         "linkedRecordCounts": preview.linked_record_counts,
     });
+    if !released_exclusive_promotion_ids.is_empty()
+        && let Some(obj) = metadata.as_object_mut()
+    {
+        obj.insert(
+            "releasedExclusivePromotionIds".to_string(),
+            json!(released_exclusive_promotion_ids),
+        );
+    }
     write_audit_log_in_tx(
         tx,
         anchor_key,
@@ -1496,19 +2124,25 @@ pub fn delete_unlinked_customer_in_tx(
         return Err(CustomerPrivacyError::HasLinkedRecords);
     }
 
-    if has_chained_audit_targets(tx, tenant_id, customer_id, false)?
-        || has_exclusive_or_reassigned_promotions(tx, tenant_id, customer_id)?
-    {
-        return Err(CustomerPrivacyError::RequiresFastifyFallback);
-    }
-
     let now = now_iso_utc();
-    tx.execute(
-        "UPDATE audit_logs
-         SET before = NULL, after = NULL, metadata = NULL, redacted_at = ?1
-         WHERE tenant_id = ?2 AND chain_hash IS NULL AND resource_type = 'customer' AND resource_id = ?3",
-        params![now, tenant_id, customer_id],
+    let released_exclusive_promotion_ids = release_customer_exclusive_promotions(
+        tx,
+        anchor_key,
+        tenant_id,
+        customer_id,
+        actor_id,
+        &now,
     )?;
+
+    let customer_audit_ids: Vec<String> = tx
+        .prepare(
+            "SELECT id FROM audit_logs
+             WHERE tenant_id = ?1 AND resource_type = 'customer' AND resource_id = ?2",
+        )?
+        .query_map(params![tenant_id, customer_id], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    redact_audit_log_payloads_in_tx(tx, anchor_key, tenant_id, &customer_audit_ids, &now)?;
+
     tx.execute(
         "DELETE FROM sync_outbox WHERE tenant_id = ?1 AND entity_type = 'customers' AND entity_id = ?2",
         params![tenant_id, customer_id],
@@ -1518,10 +2152,18 @@ pub fn delete_unlinked_customer_in_tx(
         params![customer_id, tenant_id],
     )?;
 
-    let metadata = json!({
+    let mut metadata = json!({
         "disposition": "deleted",
         "linkedRecordCounts": preview.linked_record_counts,
     });
+    if !released_exclusive_promotion_ids.is_empty()
+        && let Some(obj) = metadata.as_object_mut()
+    {
+        obj.insert(
+            "releasedExclusivePromotionIds".to_string(),
+            json!(released_exclusive_promotion_ids),
+        );
+    }
     write_audit_log_in_tx(
         tx,
         anchor_key,

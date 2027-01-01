@@ -7,7 +7,9 @@ use rusqlite::{Connection, Transaction, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::audit::{
+    AuditAnchorKey, WriteAuditLogArgs, redact_audit_log_payloads_in_tx, write_audit_log_in_tx,
+};
 use crate::companies::read_tenant_settings_json;
 use crate::{DbError, now_iso_utc};
 
@@ -98,13 +100,6 @@ pub struct DataRetentionSweepResultDto {
     pub policy: DataRetentionPolicy,
     pub evaluated_at: String,
     pub deleted: DataRetentionDeletedCountsDto,
-}
-
-pub enum DataRetentionSweepOutcome {
-    Completed(DataRetentionSweepResultDto),
-    /// Expired chained audit rows require full-chain redaction and re-anchoring;
-    /// delegate cleanly to Fastify's `redactAuditLogPayloads`.
-    NeedsFastifyChainRedaction,
 }
 
 fn normalize_days(raw: Option<&Value>, bounds: RetentionDayBounds, default: i64) -> i64 {
@@ -286,30 +281,8 @@ pub fn run_data_retention_sweep_tx(
     anchor_key: Option<&AuditAnchorKey>,
     tenant_id: &str,
     actor_id: &str,
-) -> Result<DataRetentionSweepOutcome, DbError> {
+) -> Result<DataRetentionSweepResultDto, DbError> {
     let preview = preview_data_retention(tx, tenant_id)?;
-
-    let chained_op: i64 = tx.query_row(
-        "SELECT count(*) FROM audit_logs
-         WHERE tenant_id = ?1
-           AND created_at < ?2
-           AND action NOT IN ('customer.personal_data.export', 'customer.personal_data.delete', 'customer.personal_data.anonymize')
-           AND chain_hash IS NOT NULL AND redacted_at IS NULL",
-        params![tenant_id, preview.operational_audit_logs.cutoff],
-        |r| r.get(0),
-    )?;
-    let chained_priv: i64 = tx.query_row(
-        "SELECT count(*) FROM audit_logs
-         WHERE tenant_id = ?1
-           AND created_at < ?2
-           AND action IN ('customer.personal_data.export', 'customer.personal_data.delete', 'customer.personal_data.anonymize')
-           AND chain_hash IS NOT NULL AND redacted_at IS NULL",
-        params![tenant_id, preview.privacy_audit_logs.cutoff],
-        |r| r.get(0),
-    )?;
-    if chained_op > 0 || chained_priv > 0 {
-        return Ok(DataRetentionSweepOutcome::NeedsFastifyChainRedaction);
-    }
 
     let op_deleted = tx.execute(
         "DELETE FROM audit_logs
@@ -319,6 +292,20 @@ pub fn run_data_retention_sweep_tx(
            AND chain_hash IS NULL",
         params![tenant_id, preview.operational_audit_logs.cutoff],
     )? as i64;
+    let op_chained_ids: Vec<String> = tx
+        .prepare(
+            "SELECT id FROM audit_logs
+             WHERE tenant_id = ?1
+               AND created_at < ?2
+               AND action NOT IN ('customer.personal_data.export', 'customer.personal_data.delete', 'customer.personal_data.anonymize')
+               AND chain_hash IS NOT NULL AND redacted_at IS NULL",
+        )?
+        .query_map(
+            params![tenant_id, preview.operational_audit_logs.cutoff],
+            |r| r.get(0),
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+
     let priv_deleted = tx.execute(
         "DELETE FROM audit_logs
          WHERE tenant_id = ?1
@@ -327,6 +314,36 @@ pub fn run_data_retention_sweep_tx(
            AND chain_hash IS NULL",
         params![tenant_id, preview.privacy_audit_logs.cutoff],
     )? as i64;
+    let priv_chained_ids: Vec<String> = tx
+        .prepare(
+            "SELECT id FROM audit_logs
+             WHERE tenant_id = ?1
+               AND created_at < ?2
+               AND action IN ('customer.personal_data.export', 'customer.personal_data.delete', 'customer.personal_data.anonymize')
+               AND chain_hash IS NOT NULL AND redacted_at IS NULL",
+        )?
+        .query_map(params![tenant_id, preview.privacy_audit_logs.cutoff], |r| {
+            r.get(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let op_chained_count = op_chained_ids.len() as i64;
+    let priv_chained_count = priv_chained_ids.len() as i64;
+    if !op_chained_ids.is_empty() || !priv_chained_ids.is_empty() {
+        let mut redact_ids = Vec::with_capacity(op_chained_ids.len() + priv_chained_ids.len());
+        redact_ids.extend(op_chained_ids);
+        redact_ids.extend(priv_chained_ids);
+        redact_audit_log_payloads_in_tx(
+            tx,
+            anchor_key,
+            tenant_id,
+            &redact_ids,
+            &preview.evaluated_at,
+        )?;
+    }
+
+    let operational_audit_logs = op_deleted + op_chained_count;
+    let privacy_audit_logs = priv_deleted + priv_chained_count;
     let ai_deleted = tx.execute(
         "DELETE FROM ai_audit_log WHERE tenant_id = ?1 AND created_at < ?2",
         params![tenant_id, preview.ai_audit_logs.cutoff],
@@ -338,11 +355,11 @@ pub fn run_data_retention_sweep_tx(
     )? as i64;
 
     let deleted = DataRetentionDeletedCountsDto {
-        operational_audit_logs: op_deleted,
-        privacy_audit_logs: priv_deleted,
+        operational_audit_logs,
+        privacy_audit_logs,
         ai_audit_logs: ai_deleted,
         synced_outbox_rows: sync_deleted,
-        total: op_deleted + priv_deleted + ai_deleted + sync_deleted,
+        total: operational_audit_logs + privacy_audit_logs + ai_deleted + sync_deleted,
     };
     let result = DataRetentionSweepResultDto {
         policy: preview.policy,
@@ -372,5 +389,5 @@ pub fn run_data_retention_sweep_tx(
         },
     )?;
 
-    Ok(DataRetentionSweepOutcome::Completed(result))
+    Ok(result)
 }

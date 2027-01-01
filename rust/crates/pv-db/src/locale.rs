@@ -433,16 +433,141 @@ pub struct UpdateTenantLocaleInput {
     pub first_day_of_week_override: Option<Option<i64>>,
 }
 
-/// Resolves an IANA time zone name (case-insensitive, including ICU aliases)
-/// to its canonical spelling, rejecting bare numeric offsets like `+05:00` or `-05:00`.
-pub fn canonical_time_zone(tz: &str) -> Option<String> {
-    let parsed = crate::dashboard::parse_supported_timezone(tz)?;
-    let name = parsed.name();
-    // Match JS Intl.DateTimeFormat canonicalization for UTC aliases.
-    if name == "Etc/UTC" || name == "Etc/GMT" {
-        return Some("UTC".to_string());
+fn canonical_systemv_time_zone(raw: &str) -> Option<&'static str> {
+    match raw.to_ascii_uppercase().as_str() {
+        "SYSTEMV/AST4" => Some("SystemV/AST4"),
+        "SYSTEMV/CST6" => Some("SystemV/CST6"),
+        "SYSTEMV/EST5" => Some("SystemV/EST5"),
+        "SYSTEMV/HST10" => Some("SystemV/HST10"),
+        "SYSTEMV/MST7" => Some("SystemV/MST7"),
+        "SYSTEMV/PST8" => Some("SystemV/PST8"),
+        "SYSTEMV/YST9" => Some("SystemV/YST9"),
+        _ => None,
     }
-    Some(name.to_string())
+}
+
+/// Maps `chrono_tz` zone names to the canonical ID returned by Node/ICU
+/// `Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone`.
+fn icu_canonical_iana_name(name: &str) -> &str {
+    match name {
+        "Africa/Asmara" => "Africa/Asmera",
+        "Africa/Timbuktu" => "Africa/Bamako",
+        "America/Argentina/Buenos_Aires" => "America/Buenos_Aires",
+        "America/Argentina/Catamarca" | "America/Argentina/ComodRivadavia" => "America/Catamarca",
+        "America/Argentina/Cordoba" | "America/Rosario" => "America/Cordoba",
+        "America/Argentina/Jujuy" => "America/Jujuy",
+        "America/Argentina/Mendoza" => "America/Mendoza",
+        "America/Atikokan" => "America/Coral_Harbour",
+        "America/Atka" | "US/Aleutian" => "America/Adak",
+        "America/Ensenada" | "America/Santa_Isabel" | "Mexico/BajaNorte" => "America/Tijuana",
+        "America/Fort_Wayne" | "America/Indiana/Indianapolis" | "US/East-Indiana" => {
+            "America/Indianapolis"
+        }
+        "America/Kentucky/Louisville" => "America/Louisville",
+        "America/Knox_IN" | "US/Indiana-Starke" => "America/Indiana/Knox",
+        "America/Montreal" | "America/Nipigon" | "America/Thunder_Bay" | "Canada/Eastern" => {
+            "America/Toronto"
+        }
+        "America/Nuuk" => "America/Godthab",
+        "America/Pangnirtung" => "America/Iqaluit",
+        "America/Porto_Acre" | "Brazil/Acre" => "America/Rio_Branco",
+        "America/Rainy_River" | "Canada/Central" => "America/Winnipeg",
+        "America/Shiprock" | "Navajo" | "US/Mountain" => "America/Denver",
+        "America/Virgin" => "America/St_Thomas",
+        "America/Yellowknife" | "Canada/Mountain" => "America/Edmonton",
+        "Antarctica/South_Pole" => "Antarctica/McMurdo",
+        "Asia/Ashkhabad" => "Asia/Ashgabat",
+        "Asia/Choibalsan" | "Asia/Ulan_Bator" => "Asia/Ulaanbaatar",
+        "Asia/Chongqing" | "Asia/Chungking" | "Asia/Harbin" | "PRC" => "Asia/Shanghai",
+        "Asia/Dacca" => "Asia/Dhaka",
+        "Asia/Ho_Chi_Minh" => "Asia/Saigon",
+        "Asia/Istanbul" | "Turkey" => "Europe/Istanbul",
+        "Asia/Kashgar" => "Asia/Urumqi",
+        "Asia/Kathmandu" => "Asia/Katmandu",
+        "Asia/Kolkata" => "Asia/Calcutta",
+        "Asia/Macao" => "Asia/Macau",
+        "Asia/Tel_Aviv" | "Israel" => "Asia/Jerusalem",
+        "Asia/Thimbu" => "Asia/Thimphu",
+        "Asia/Ujung_Pandang" => "Asia/Makassar",
+        "Asia/Yangon" => "Asia/Rangoon",
+        "Atlantic/Faroe" => "Atlantic/Faeroe",
+        "Atlantic/Jan_Mayen" => "Arctic/Longyearbyen",
+        "Australia/ACT" | "Australia/Canberra" | "Australia/NSW" => "Australia/Sydney",
+        "Australia/Currie" | "Australia/Tasmania" => "Australia/Hobart",
+        "Australia/LHI" => "Australia/Lord_Howe",
+        "Australia/North" => "Australia/Darwin",
+        "Australia/Queensland" => "Australia/Brisbane",
+        "Australia/South" => "Australia/Adelaide",
+        "Australia/Victoria" => "Australia/Melbourne",
+        "Australia/West" => "Australia/Perth",
+        "Australia/Yancowinna" => "Australia/Broken_Hill",
+        "Brazil/DeNoronha" => "America/Noronha",
+        "Brazil/East" => "America/Sao_Paulo",
+        "Brazil/West" => "America/Manaus",
+        "Canada/Atlantic" => "America/Halifax",
+        "Canada/Newfoundland" => "America/St_Johns",
+        "Canada/Pacific" => "America/Vancouver",
+        "Canada/Saskatchewan" => "America/Regina",
+        "Canada/Yukon" => "America/Whitehorse",
+        "CET" | "MET" => "Europe/Brussels",
+        "Chile/Continental" => "America/Santiago",
+        "Chile/EasterIsland" => "Pacific/Easter",
+        "Cuba" => "America/Havana",
+        "EET" => "Europe/Athens",
+        "Egypt" => "Africa/Cairo",
+        "Eire" => "Europe/Dublin",
+        "EST" => "America/Panama",
+        "Etc/GMT" | "Etc/GMT-0" | "Etc/GMT+0" | "Etc/GMT0" | "Etc/Greenwich" | "Etc/UCT"
+        | "Etc/Universal" | "Etc/UTC" | "Etc/Zulu" | "GMT" | "GMT-0" | "GMT+0" | "GMT0"
+        | "Greenwich" | "UCT" | "Universal" | "Zulu" => "UTC",
+        "Europe/Belfast" | "GB" | "GB-Eire" => "Europe/London",
+        "Europe/Kyiv" | "Europe/Uzhgorod" | "Europe/Zaporozhye" => "Europe/Kiev",
+        "Europe/Nicosia" => "Asia/Nicosia",
+        "Europe/Tiraspol" => "Europe/Chisinau",
+        "Hongkong" => "Asia/Hong_Kong",
+        "HST" | "Pacific/Johnston" | "US/Hawaii" => "Pacific/Honolulu",
+        "Iceland" => "Atlantic/Reykjavik",
+        "Iran" => "Asia/Tehran",
+        "Jamaica" => "America/Jamaica",
+        "Japan" => "Asia/Tokyo",
+        "Kwajalein" => "Pacific/Kwajalein",
+        "Libya" => "Africa/Tripoli",
+        "Mexico/BajaSur" => "America/Mazatlan",
+        "Mexico/General" => "America/Mexico_City",
+        "MST" | "US/Arizona" => "America/Phoenix",
+        "NZ" => "Pacific/Auckland",
+        "NZ-CHAT" => "Pacific/Chatham",
+        "Pacific/Chuuk" | "Pacific/Yap" => "Pacific/Truk",
+        "Pacific/Kanton" => "Pacific/Enderbury",
+        "Pacific/Pohnpei" => "Pacific/Ponape",
+        "Pacific/Samoa" | "US/Samoa" => "Pacific/Pago_Pago",
+        "Poland" => "Europe/Warsaw",
+        "Portugal" | "WET" => "Europe/Lisbon",
+        "ROC" => "Asia/Taipei",
+        "ROK" => "Asia/Seoul",
+        "Singapore" => "Asia/Singapore",
+        "US/Alaska" => "America/Anchorage",
+        "US/Central" => "America/Chicago",
+        "US/Eastern" => "America/New_York",
+        "US/Michigan" => "America/Detroit",
+        "US/Pacific" => "America/Los_Angeles",
+        "W-SU" => "Europe/Moscow",
+        other => other,
+    }
+}
+
+/// Resolves an IANA time zone name (case-insensitive, including ICU aliases)
+/// to the canonical spelling returned by JS `Intl.DateTimeFormat`, rejecting
+/// bare numeric offsets like `+05:00` or `-05:00`.
+pub fn canonical_time_zone(tz: &str) -> Option<String> {
+    if tz.starts_with('+') || tz.starts_with('-') {
+        return None;
+    }
+    if let Some(sysv) = canonical_systemv_time_zone(tz) {
+        return Some(sysv.to_string());
+    }
+    let parsed = crate::dashboard::parse_supported_timezone(tz)?;
+    Some(icu_canonical_iana_name(parsed.name()).to_string())
 }
 
 pub fn update_tenant_locale_tx(
@@ -612,12 +737,60 @@ mod tests {
 
     #[test]
     fn canonicalizes_iana_timezones_and_rejects_offsets() {
-        assert_eq!(
-            canonical_time_zone("america/bogota").as_deref(),
-            Some("America/Bogota")
-        );
-        assert_eq!(canonical_time_zone("UTC").as_deref(), Some("UTC"));
+        for (input, expected) in [
+            ("america/bogota", "America/Bogota"),
+            ("America/Bogota", "America/Bogota"),
+            ("America/Buenos_Aires", "America/Buenos_Aires"),
+            ("America/Argentina/Buenos_Aires", "America/Buenos_Aires"),
+            ("Asia/Calcutta", "Asia/Calcutta"),
+            ("Asia/Kolkata", "Asia/Calcutta"),
+            ("Europe/Kiev", "Europe/Kiev"),
+            ("Europe/Kyiv", "Europe/Kiev"),
+            ("America/Indianapolis", "America/Indianapolis"),
+            ("America/Indiana/Indianapolis", "America/Indianapolis"),
+            ("US/Eastern", "America/New_York"),
+            ("us/pacific-new", "America/Los_Angeles"),
+            ("UTC", "UTC"),
+            ("Etc/UTC", "UTC"),
+            ("Etc/GMT", "UTC"),
+            ("GMT", "UTC"),
+            ("Zulu", "UTC"),
+            ("Mexico/General", "America/Mexico_City"),
+            ("Brazil/East", "America/Sao_Paulo"),
+            ("Chile/Continental", "America/Santiago"),
+            ("EST", "America/Panama"),
+            ("CET", "Europe/Brussels"),
+            ("AGT", "America/Buenos_Aires"),
+            ("IST", "Asia/Calcutta"),
+            ("VST", "Asia/Saigon"),
+            ("systemv/est5", "SystemV/EST5"),
+        ] {
+            let resolved = canonical_time_zone(input);
+            assert_eq!(resolved.as_deref(), Some(expected), "input={input}");
+            assert!(
+                crate::dashboard::parse_supported_timezone(expected).is_some(),
+                "canonical output {expected} must remain parseable"
+            );
+        }
         assert_eq!(canonical_time_zone("+05:00"), None);
+        assert_eq!(canonical_time_zone("-05:00"), None);
         assert_eq!(canonical_time_zone("Mars/Olympus"), None);
+    }
+
+    #[test]
+    fn every_chrono_tz_canonical_output_round_trips_through_parser() {
+        for tz in chrono_tz::TZ_VARIANTS {
+            let canon = canonical_time_zone(tz.name()).expect("every chrono_tz variant resolves");
+            assert!(
+                crate::dashboard::parse_supported_timezone(&canon).is_some(),
+                "canonical {canon} from {} must parse",
+                tz.name()
+            );
+            assert_eq!(
+                canonical_time_zone(&canon).as_deref(),
+                Some(canon.as_str()),
+                "canonicalization must be idempotent for {canon}"
+            );
+        }
     }
 }

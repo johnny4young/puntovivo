@@ -2937,7 +2937,7 @@ async fn pos_ops_and_aux_parity_regressions() {
         items[1]["publishedAt"]
     );
 
-    // 7. dataRetention.runNow delegates to Fastify when chained audit rows are expired and deletes zero rows.
+    // 7. dataRetention.runNow fails closed on an untrusted/broken expired audit chain and rolls back all deletes.
     let ret_run = send(
         &app,
         signed(
@@ -2946,7 +2946,10 @@ async fn pos_ops_and_aux_parity_regressions() {
         ),
     )
     .await;
-    assert_eq!(ret_run["error"]["data"]["code"], "NOT_FOUND", "{ret_run}");
+    assert_eq!(
+        ret_run["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+        "{ret_run}"
+    );
     {
         let conn = Connection::open(&shop.config.db_path).unwrap();
         let audit_cnt: i64 = conn

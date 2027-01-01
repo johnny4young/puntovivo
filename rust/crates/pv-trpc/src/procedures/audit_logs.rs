@@ -5,8 +5,8 @@ use std::sync::{Mutex, OnceLock};
 
 use chrono::DateTime;
 use pv_db::audit::{
-    AUDIT_REVIEW_CATEGORIES, ListAuditLogsInput, get_sensitive_audit_summary, list_audit_logs,
-    verify_audit_chain,
+    AUDIT_LOG_ACTIONS, AUDIT_LOG_RESOURCE_TYPES, AUDIT_REVIEW_CATEGORIES, ListAuditLogsInput,
+    get_sensitive_audit_summary, list_audit_logs, verify_audit_chain,
 };
 use pv_db::now_epoch_ms;
 use serde::Deserialize;
@@ -221,38 +221,23 @@ pub async fn list(
     {
         return ProcedureOutcome::Handled(Err(err));
     }
-    if parsed.action.is_some() || parsed.resource_type.is_some() {
-        // Delegate enum-filtered queries to Fastify when proxying so Drizzle's
-        // canonical `auditLogActionEnum` / `auditLogResourceTypeEnum` Zod validation
-        // remains the single source of truth without enum drift.
-        if state.proxy.is_some() {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-        if let Some(ref action) = parsed.action
-            && (action.is_empty()
-                || !action.contains('.')
-                || !action.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.'
-                }))
-        {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Invalid audit log action",
-            )
-            .with_zod_field_error("action", "Invalid audit log action")));
-        }
-        if let Some(ref rt) = parsed.resource_type
-            && (rt.is_empty()
-                || !rt
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
-        {
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Invalid audit log resourceType",
-            )
-            .with_zod_field_error("resourceType", "Invalid audit log resourceType")));
-        }
+    if let Some(ref action) = parsed.action
+        && !AUDIT_LOG_ACTIONS.contains(&action.as_str())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid audit log action",
+        )
+        .with_zod_field_error("action", "Invalid audit log action")));
+    }
+    if let Some(ref rt) = parsed.resource_type
+        && !AUDIT_LOG_RESOURCE_TYPES.contains(&rt.as_str())
+    {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid audit log resourceType",
+        )
+        .with_zod_field_error("resourceType", "Invalid audit log resourceType")));
     }
     if let Some(ref cat) = parsed.sensitive_category
         && !AUDIT_REVIEW_CATEGORIES.contains(&cat.as_str())
