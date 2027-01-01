@@ -3,7 +3,8 @@
 //! `packages/server/src/application/customers/createCustomer.ts`.
 
 use rusqlite::{
-    Connection, OptionalExtension, TransactionBehavior, params, types::Value as SqlValue,
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params,
+    types::Value as SqlValue,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -313,42 +314,68 @@ fn validate_customer_catalog_code(
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CustomerSyncContext<'a> {
+    pub device_id: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    pub operation_id: Option<&'a str>,
+}
+
 pub fn create_customer_tx(
     conn: &mut Connection,
     tenant_id: &str,
     input: &CreateCustomerInput,
     raw_sync_data: &Value,
 ) -> Result<CustomerRow, CustomerMutationError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let created = create_customer_in_tx(
+        &tx,
+        tenant_id,
+        input,
+        raw_sync_data,
+        CustomerSyncContext::default(),
+    )?;
+    tx.commit()?;
+    Ok(created)
+}
+
+pub fn create_customer_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    input: &CreateCustomerInput,
+    raw_sync_data: &Value,
+    sync_ctx: CustomerSyncContext<'_>,
+) -> Result<CustomerRow, CustomerMutationError> {
     let identification_type_code = validate_customer_catalog_code(
-        conn,
+        tx,
         tenant_id,
         "identification_types",
         input.identification_type_id.as_deref(),
         "identification type",
     )?;
     let person_type_code = validate_customer_catalog_code(
-        conn,
+        tx,
         tenant_id,
         "person_types",
         input.person_type_id.as_deref(),
         "person type",
     )?;
     let regime_type_code = validate_customer_catalog_code(
-        conn,
+        tx,
         tenant_id,
         "regime_types",
         input.regime_type_id.as_deref(),
         "regime type",
     )?;
     let client_type_code = validate_customer_catalog_code(
-        conn,
+        tx,
         tenant_id,
         "client_types",
         input.client_type_id.as_deref(),
         "client type",
     )?;
     let commercial_activity_code = validate_customer_catalog_code(
-        conn,
+        tx,
         tenant_id,
         "commercial_activities",
         input.commercial_activity_id.as_deref(),
@@ -357,7 +384,7 @@ pub fn create_customer_tx(
 
     let normalized_credit_limit = round_money(input.credit_limit.unwrap_or(0.0));
     let credit_limit_currency_code = if normalized_credit_limit > 0.0 {
-        Some(resolve_tenant_currency_code(conn, tenant_id)?)
+        Some(resolve_tenant_currency_code(tx, tenant_id)?)
     } else {
         None
     };
@@ -366,7 +393,6 @@ pub fn create_customer_tx(
     let id = nanoid_21();
     let price_tier = input.price_tier.unwrap_or(1);
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT INTO customers (
             id, tenant_id, name, email, phone, address, city, state, postal_code,
@@ -412,22 +438,20 @@ pub fn create_customer_tx(
     sync_obj.insert("id".to_string(), json!(id));
     let sync_payload = Value::Object(sync_obj);
     enqueue_sync_in_tx(
-        &tx,
+        tx,
         &EnqueueSyncArgs {
             tenant_id,
             entity_type: "customers",
             entity_id: &id,
             operation: "create",
             data: &sync_payload,
-            device_id: None,
-            idempotency_key: None,
-            operation_id: None,
+            device_id: sync_ctx.device_id,
+            idempotency_key: sync_ctx.idempotency_key,
+            operation_id: sync_ctx.operation_id,
         },
     )?;
 
-    tx.commit()?;
-
-    get_customer_by_id(conn, tenant_id, &id)?.ok_or(CustomerMutationError::NotFound)
+    get_customer_by_id(tx, tenant_id, &id)?.ok_or(CustomerMutationError::NotFound)
 }
 
 pub fn update_customer_tx(

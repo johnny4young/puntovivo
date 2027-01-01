@@ -16,6 +16,7 @@ pub enum TrpcCode {
     PreconditionFailed,
     PayloadTooLarge,
     TooManyRequests,
+    BadGateway,
     InternalServerError,
 }
 
@@ -32,6 +33,7 @@ impl TrpcCode {
             Self::PreconditionFailed => "PRECONDITION_FAILED",
             Self::PayloadTooLarge => "PAYLOAD_TOO_LARGE",
             Self::TooManyRequests => "TOO_MANY_REQUESTS",
+            Self::BadGateway => "BAD_GATEWAY",
             Self::InternalServerError => "INTERNAL_SERVER_ERROR",
         }
     }
@@ -48,6 +50,7 @@ impl TrpcCode {
             Self::PreconditionFailed => -32012,
             Self::PayloadTooLarge => -32013,
             Self::TooManyRequests => -32029,
+            Self::BadGateway => -32603,
             Self::InternalServerError => -32603,
         }
     }
@@ -63,6 +66,7 @@ impl TrpcCode {
             Self::PreconditionFailed => StatusCode::PRECONDITION_FAILED,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            Self::BadGateway => StatusCode::BAD_GATEWAY,
             Self::InternalServerError => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

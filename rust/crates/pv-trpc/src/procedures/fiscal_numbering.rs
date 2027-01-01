@@ -334,6 +334,7 @@ pub async fn create(
                         environment: &parsed.environment,
                         last_issued_number: parsed.last_issued_number,
                         opening_reason: parsed.opening_reason.as_deref().map(str::trim),
+                        tenant_environment_override: None,
                     },
                 )
             })

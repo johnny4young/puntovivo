@@ -425,7 +425,7 @@ impl From<rusqlite::Error> for ProductWriteError {
     }
 }
 
-fn assert_unique_product_barcode_in_tx(
+pub(crate) fn assert_unique_product_barcode_in_tx(
     tx: &rusqlite::Transaction<'_>,
     tenant_id: &str,
     exclude_product_id: Option<&str>,
@@ -548,7 +548,7 @@ fn resolve_location_id(
     }
 }
 
-fn get_or_create_default_unit_id_in_tx(
+pub(crate) fn get_or_create_default_unit_id_in_tx(
     tx: &rusqlite::Transaction<'_>,
     tenant_id: &str,
     now: &str,
@@ -600,7 +600,11 @@ fn money_to_cents_i64(amount: f64) -> i64 {
     (round_money(amount) * 100.0).round() as i64
 }
 
-fn legacy_component_key(vat_rate_id: Option<&str>, tax_kind: &str, tax_rate: f64) -> String {
+pub(crate) fn legacy_component_key(
+    vat_rate_id: Option<&str>,
+    tax_kind: &str,
+    tax_rate: f64,
+) -> String {
     match vat_rate_id {
         Some(vid) => format!("vat:{vid}"),
         None => format!("legacy:{tax_kind}:{tax_rate:.6}"),

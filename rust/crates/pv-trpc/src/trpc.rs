@@ -723,6 +723,50 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("pharmacy.listCustomerAllergies", ProcedureKind::Query),
     ("pharmacy.addCustomerAllergy", ProcedureKind::Mutation),
     ("pharmacy.removeCustomerAllergy", ProcedureKind::Mutation),
+    ("launchMigration.previewProducts", ProcedureKind::Mutation),
+    ("launchMigration.importProducts", ProcedureKind::Mutation),
+    ("launchMigration.previewCustomers", ProcedureKind::Mutation),
+    ("launchMigration.importCustomers", ProcedureKind::Mutation),
+    ("launchMigration.previewProviders", ProcedureKind::Mutation),
+    ("launchMigration.importProviders", ProcedureKind::Mutation),
+    (
+        "launchMigration.previewCustomerBalances",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "launchMigration.importCustomerBalances",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "launchMigration.previewOpeningCash",
+        ProcedureKind::Mutation,
+    ),
+    ("launchMigration.importOpeningCash", ProcedureKind::Mutation),
+    (
+        "launchMigration.previewFiscalProfiles",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "launchMigration.importFiscalProfiles",
+        ProcedureKind::Mutation,
+    ),
+    ("ai.settings.voiceAvailability", ProcedureKind::Query),
+    ("ai.settings.get", ProcedureKind::Query),
+    ("ai.settings.update", ProcedureKind::Mutation),
+    ("ai.copilot.setResponseMode", ProcedureKind::Mutation),
+    ("ai.copilot.chat", ProcedureKind::Mutation),
+    ("ai.anomalies.list", ProcedureKind::Query),
+    ("ai.anomalies.snooze", ProcedureKind::Mutation),
+    ("ai.invoiceOcr.extract", ProcedureKind::Mutation),
+    ("ai.invoiceOcr.confirm", ProcedureKind::Mutation),
+    ("ai.usage", ProcedureKind::Query),
+    ("ai.usageByBreakdown", ProcedureKind::Query),
+    ("ai.extractInvoiceLines", ProcedureKind::Mutation),
+    ("ai.matchInvoiceLines", ProcedureKind::Mutation),
+    ("ai.transcribeAudio", ProcedureKind::Mutation),
+    ("ai.parseCartCommand", ProcedureKind::Mutation),
+    ("ai.completeTest", ProcedureKind::Mutation),
+    ("ai.reconcileBudgetHold", ProcedureKind::Mutation),
 ];
 
 #[derive(Debug, Clone)]
@@ -2260,6 +2304,63 @@ async fn dispatch_rust_procedure(
         "pharmacy.removeCustomerAllergy" => {
             procedures::pharmacy::remove_customer_allergy(state, ctx, input).await
         }
+        "launchMigration.previewProducts" => {
+            procedures::launch_migration::preview_products(state, ctx, input).await
+        }
+        "launchMigration.importProducts" => {
+            procedures::launch_migration::import_products(state, ctx, input).await
+        }
+        "launchMigration.previewCustomers" => {
+            procedures::launch_migration::preview_customers(state, ctx, input).await
+        }
+        "launchMigration.importCustomers" => {
+            procedures::launch_migration::import_customers(state, ctx, input).await
+        }
+        "launchMigration.previewProviders" => {
+            procedures::launch_migration::preview_providers(state, ctx, input).await
+        }
+        "launchMigration.importProviders" => {
+            procedures::launch_migration::import_providers(state, ctx, input).await
+        }
+        "launchMigration.previewCustomerBalances" => {
+            procedures::launch_migration::preview_customer_balances(state, ctx, input).await
+        }
+        "launchMigration.importCustomerBalances" => {
+            procedures::launch_migration::import_customer_balances(state, ctx, input).await
+        }
+        "launchMigration.previewOpeningCash" => {
+            procedures::launch_migration::preview_opening_cash(state, ctx, input).await
+        }
+        "launchMigration.importOpeningCash" => {
+            procedures::launch_migration::import_opening_cash(state, ctx, input).await
+        }
+        "launchMigration.previewFiscalProfiles" => {
+            procedures::launch_migration::preview_fiscal_profiles(state, ctx, input).await
+        }
+        "launchMigration.importFiscalProfiles" => {
+            procedures::launch_migration::import_fiscal_profiles(state, ctx, input).await
+        }
+        "ai.settings.voiceAvailability" => {
+            procedures::ai::settings_voice_availability(state, ctx).await
+        }
+        "ai.settings.get" => procedures::ai::settings_get(state, ctx).await,
+        "ai.settings.update" => procedures::ai::settings_update(state, ctx, input).await,
+        "ai.copilot.setResponseMode" => {
+            procedures::ai::copilot_set_response_mode(state, ctx, input).await
+        }
+        "ai.copilot.chat" => procedures::ai::copilot_chat(state, ctx, input).await,
+        "ai.anomalies.list" => procedures::ai::anomalies_list(state, ctx, input).await,
+        "ai.anomalies.snooze" => procedures::ai::anomalies_snooze(state, ctx, input).await,
+        "ai.invoiceOcr.extract" => procedures::ai::invoice_ocr_extract(state, ctx, input).await,
+        "ai.invoiceOcr.confirm" => procedures::ai::invoice_ocr_confirm(state, ctx, input).await,
+        "ai.usage" => procedures::ai::usage(state, ctx, input).await,
+        "ai.usageByBreakdown" => procedures::ai::usage_by_breakdown(state, ctx, input).await,
+        "ai.extractInvoiceLines" => procedures::ai::extract_invoice_lines(state, ctx, input).await,
+        "ai.matchInvoiceLines" => procedures::ai::match_invoice_lines(state, ctx, input).await,
+        "ai.transcribeAudio" => procedures::ai::transcribe_audio(state, ctx, input).await,
+        "ai.parseCartCommand" => procedures::ai::parse_cart_command(state, ctx, input).await,
+        "ai.completeTest" => procedures::ai::complete_test(state, ctx).await,
+        "ai.reconcileBudgetHold" => procedures::ai::reconcile_budget_hold(state, ctx, input).await,
         _ => {
             if let Some((router, operation)) = path.split_once('.')
                 && let Some(kind) = CustomerCatalogKind::from_router(router)
