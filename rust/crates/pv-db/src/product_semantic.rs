@@ -249,8 +249,7 @@ pub fn load_embeddable_products(
     Ok(products)
 }
 
-/// Returns how many products still existed. Run it in one transaction, so a failed write leaves
-/// no catalog split between two models.
+/// Returns how many products still existed.
 pub fn store_product_embeddings(
     conn: &Connection,
     tenant_id: &str,

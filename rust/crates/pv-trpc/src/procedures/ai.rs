@@ -78,7 +78,7 @@ const VOICE_TRANSCRIBE_MAX_BYTES: usize = 10 * 1024 * 1024;
 const VOICE_TRANSCRIBE_MAX_BASE64_LEN: usize = ((VOICE_TRANSCRIBE_MAX_BYTES * 14) / 10) + 32 * 1024;
 const VOICE_CART_COMMAND_MAX_TRANSCRIPT_CHARS: usize = 1_000;
 const COPILOT_SQL_STEP_TIMEOUT_SECS: u64 = 5;
-const EMBEDDING_BATCH_SIZE: usize = 256;
+pub(super) const EMBEDDING_BATCH_SIZE: usize = 256;
 
 // Once a tenant budget hold is reserved, detach the provider + settlement work
 // from the HTTP request future so client disconnects cannot strand `pending`
@@ -2286,7 +2286,7 @@ pub async fn extract_invoice_lines(
 const CATALOG_TURN_WAIT: Duration = Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS + 5);
 const BUDGET_POLL: Duration = Duration::from_millis(200);
 /// Between two chunks, so a call that is waiting polls while the budget is free.
-const CATALOG_PAUSE: Duration = Duration::from_millis(500);
+pub(super) const CATALOG_PAUSE: Duration = Duration::from_millis(500);
 
 /// How long a call waits while another one holds the tenant's budget.
 #[derive(Debug, Clone, Copy)]
@@ -2327,19 +2327,18 @@ pub(super) struct EmbeddingRequest<'a> {
     pub(super) budget_wait: BudgetWait,
 }
 
-pub(super) struct EmbeddedTexts<T> {
+pub(super) struct EmbeddedTexts {
     pub(super) model_id: &'static str,
-    pub(super) vectors: Vec<T>,
+    pub(super) vectors: Vec<Vec<f64>>,
 }
 
 /// `Ok(None)` when embeddings are unavailable; an error only when another AI call kept the
-/// budget. `keep` runs per chunk, so a large catalog need not hold every raw vector.
-pub(super) async fn embed_texts<T>(
+/// budget.
+pub(super) async fn embed_texts(
     state: &AppState,
     request: &EmbeddingRequest<'_>,
     values: &[String],
-    keep: fn(Vec<f64>) -> T,
-) -> Result<Option<EmbeddedTexts<T>>, TrpcError> {
+) -> Result<Option<EmbeddedTexts>, TrpcError> {
     let EmbeddingRequest {
         tenant_id,
         site_id,
@@ -2398,10 +2397,7 @@ pub(super) async fn embed_texts<T>(
     }
 
     let mut vectors = Vec::with_capacity(values.len());
-    for (index, chunk) in values.chunks(EMBEDDING_BATCH_SIZE).enumerate() {
-        if index > 0 {
-            tokio::time::sleep(CATALOG_PAUSE).await;
-        }
+    for chunk in values.chunks(EMBEDDING_BATCH_SIZE) {
         let mut call = call.clone();
         call.started_at = Instant::now();
         let reservation = match reserve_budget_within(
@@ -2472,7 +2468,7 @@ pub(super) async fn embed_texts<T>(
         let Ok(embeddings) = embeddings else {
             return Ok(None);
         };
-        vectors.extend(embeddings.into_iter().map(keep));
+        vectors.extend(embeddings);
     }
 
     Ok(Some(EmbeddedTexts { model_id, vectors }))
@@ -2495,7 +2491,7 @@ async fn embed_texts_for_tenant(
         pace: EmbeddingPace::Batch,
         budget_wait: BudgetWait::BehindCatalog(Duration::from_secs(5)),
     };
-    let embedded = embed_texts(state, &request, values, |vector| vector).await?;
+    let embedded = embed_texts(state, &request, values).await?;
     Ok(embedded.map(|e| e.vectors))
 }
 

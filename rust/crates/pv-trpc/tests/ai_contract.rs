@@ -3232,7 +3232,7 @@ async fn product_embeddings_and_search_work_without_fastify() {
 }
 
 #[tokio::test]
-async fn catalog_embeddings_are_all_or_nothing_and_survive_a_disconnect() {
+async fn catalog_embeddings_keep_what_was_paid_and_survive_a_disconnect() {
     let _guard = lock_provider_env().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_srv = Arc::clone(&calls);
@@ -3290,9 +3290,9 @@ async fn catalog_embeddings_are_all_or_nothing_and_survive_a_disconnect() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(
         body["result"]["data"],
-        json!({ "ok": false, "reason": "ai-disabled-or-empty", "embedded": 0 })
+        json!({ "ok": false, "reason": "ai-disabled-or-empty", "embedded": 256 })
     );
-    assert_eq!((calls.load(Ordering::SeqCst), embedded()), (2, 0));
+    assert_eq!((calls.load(Ordering::SeqCst), embedded()), (2, 256));
 
     let request = tokio::spawn({
         let app = app.clone();
@@ -3301,7 +3301,7 @@ async fn catalog_embeddings_are_all_or_nothing_and_survive_a_disconnect() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     request.abort();
     for _ in 0..100 {
-        if embedded() > 0 {
+        if embedded() == 300 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

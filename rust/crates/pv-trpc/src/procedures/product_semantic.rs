@@ -21,7 +21,8 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::ai::{
-    BudgetWait, EmbeddingRequest, embed_texts, reserve_budget_within, run_detached_reserved,
+    BudgetWait, CATALOG_PAUSE, EMBEDDING_BATCH_SIZE, EmbeddingRequest, embed_texts,
+    reserve_budget_within, run_detached_reserved,
 };
 use crate::procedures::ai_call::{AiCall, CallCost, most_tokens, provider_failed};
 use crate::procedures::ai_providers::{
@@ -35,11 +36,19 @@ const MAX_CATEGORY_ENUM: usize = 250;
 
 /// The answer is an id and a number; the rest leaves room for a model that reasons first.
 const CATEGORY_MAX_OUTPUT_TOKENS: u64 = 2_000;
-/// Someone is filling in the form, and the call holds the tenant's AI budget meanwhile.
-const CATEGORY_LIMITS: StructuredLimits = StructuredLimits {
-    deadline: Duration::from_secs(20),
-    max_output_tokens: Some(CATEGORY_MAX_OUTPUT_TOKENS),
-};
+
+/// Someone is filling in the form, and the call holds the tenant's AI budget meanwhile. A local
+/// model gets longer: it may have to load first.
+fn category_limits(provider: AiProviderId) -> StructuredLimits {
+    let seconds = match provider {
+        AiProviderId::Ollama => AI_CALL_DEADLINE_SECS,
+        AiProviderId::Anthropic | AiProviderId::Openai => 20,
+    };
+    StructuredLimits {
+        deadline: Duration::from_secs(seconds),
+        max_output_tokens: Some(CATEGORY_MAX_OUTPUT_TOKENS),
+    }
+}
 
 fn require_semantic_module(
     state: &AppState,
@@ -197,7 +206,7 @@ async fn search_products_by_meaning(
         budget_wait: BudgetWait::AtMost(Duration::from_secs(1)),
     };
     // An error here only means another AI call kept the budget; text search still answers.
-    let Ok(Some(embedded)) = embed_texts(state, &request, &[query], |vector| vector).await else {
+    let Ok(Some(embedded)) = embed_texts(state, &request, &[query]).await else {
         return Ok(unavailable);
     };
     let Some(query_vector) = embedded.vectors.into_iter().next() else {
@@ -252,18 +261,14 @@ async fn embed_catalog(
     site_id: Option<&str>,
     user_id: &str,
 ) -> Result<Value, TrpcError> {
-    let nothing_embedded = json!({
-        "ok": false,
-        "reason": "ai-disabled-or-empty",
-        "embedded": 0,
-    });
+    let unavailable = |stored: usize| json!({ "ok": false, "reason": "ai-disabled-or-empty", "embedded": stored });
     let products = on_db_thread(&state.db, {
         let tenant_id = tenant_id.clone();
         move |db| db.with_conn(|conn| load_embeddable_products(conn, &tenant_id))
     })
     .await?;
     if products.is_empty() {
-        return Ok(nothing_embedded);
+        return Ok(unavailable(0));
     }
     let (ids, texts): (Vec<String>, Vec<String>) =
         products.into_iter().map(|p| (p.id, p.text)).unzip();
@@ -274,26 +279,39 @@ async fn embed_catalog(
         user_id: Some(user_id),
         capability: "catalogEmbeddings",
         pace: EmbeddingPace::Batch,
-        // Giving up discards the chunks already paid for, so outlast an ordinary AI call.
-        budget_wait: BudgetWait::AtMost(Duration::from_secs(AI_CALL_DEADLINE_SECS)),
+        // A run that gives up starts over and pays again, so outlast the longest AI call.
+        budget_wait: BudgetWait::AtMost(
+            StructuredLimits::DOCUMENT.deadline + Duration::from_secs(5),
+        ),
     };
-    let embedded = embed_texts(state, &request, &texts, |v| encode_embedding_vector(&v)).await?;
-    let Some(embedded) = embedded else {
-        return Ok(nothing_embedded);
-    };
-    let blobs: Vec<Vec<u8>> = embedded
-        .vectors
-        .into_iter()
-        .collect::<Result<_, _>>()
-        .map_err(|_| provider_failed("AI embedding call returned an unusable vector"))?;
-    let vectors: Vec<(String, Vec<u8>)> = ids.into_iter().zip(blobs).collect();
-    let model_id = embedded.model_id;
-    let stored = on_db_thread(&state.db, move |db| {
-        db.with_immediate_tx(|tx| {
-            store_product_embeddings(tx, &tenant_id, model_id, &now_iso_utc(), &vectors)
+    let (mut stored, mut model_id) = (0, "");
+    let chunks = ids
+        .chunks(EMBEDDING_BATCH_SIZE)
+        .zip(texts.chunks(EMBEDDING_BATCH_SIZE));
+    for (index, (ids, texts)) in chunks.enumerate() {
+        if index > 0 {
+            tokio::time::sleep(CATALOG_PAUSE).await;
+        }
+        let Some(embedded) = embed_texts(state, &request, texts).await? else {
+            return Ok(unavailable(stored));
+        };
+        model_id = embedded.model_id;
+        let vectors: Vec<(String, Vec<u8>)> = ids
+            .iter()
+            .zip(&embedded.vectors)
+            .map(|(id, vector)| encode_embedding_vector(vector).map(|blob| (id.clone(), blob)))
+            .collect::<Result<_, _>>()
+            .map_err(|_| provider_failed("AI embedding call returned an unusable vector"))?;
+        let tenant_id = tenant_id.clone();
+        // Stored as soon as it is paid: search ignores the vectors of another model, so a run
+        // that stops halfway leaves a catalog that is only partly searchable by meaning.
+        stored += on_db_thread(&state.db, move |db| {
+            db.with_immediate_tx(|tx| {
+                store_product_embeddings(tx, &tenant_id, model_id, &now_iso_utc(), &vectors)
+            })
         })
-    })
-    .await?;
+        .await?;
+    }
     Ok(json!({ "ok": true, "embedded": stored, "model": model_id }))
 }
 
@@ -357,6 +375,7 @@ async fn suggest_product_category(
         return Ok(None);
     };
 
+    let limits = category_limits(provider);
     let model_id = settings.effective_model_id();
     let mut call = AiCall {
         db: state.db.clone(),
@@ -380,7 +399,7 @@ async fn suggest_product_category(
     let Ok(reservation) = reserve_budget_within(
         state,
         &tenant_id,
-        BudgetWait::AtMost(CATEGORY_LIMITS.deadline + Duration::from_secs(1)),
+        BudgetWait::AtMost(limits.deadline + Duration::from_secs(1)),
         &AiBudgetAdmissionOptions::default(),
     )
     .await
@@ -406,7 +425,7 @@ async fn suggest_product_category(
                 attachment: None,
                 schema_name: "suggest_product_category",
                 json_schema: schema,
-                limits: CATEGORY_LIMITS,
+                limits,
             },
         )
         .await;
@@ -470,4 +489,17 @@ fn category_schema(categories: &[(String, String)]) -> Value {
         },
         "required": ["categoryId", "confidence"]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_model_has_time_to_load_before_suggesting_a_category() {
+        let seconds = |provider| category_limits(provider).deadline.as_secs();
+        assert_eq!(seconds(AiProviderId::Openai), 20);
+        assert_eq!(seconds(AiProviderId::Anthropic), 20);
+        assert_eq!(seconds(AiProviderId::Ollama), 60);
+    }
 }
