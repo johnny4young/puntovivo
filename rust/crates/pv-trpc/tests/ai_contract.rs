@@ -2791,8 +2791,10 @@ async fn anthropic_cart_command_sends_a_supported_schema_and_enforces_limits() {
                             },
                             "quantity": { "type": ["number", "null"] },
                             "note": {
-                                "type": nullable_string,
-                                "description": "max length: 200."
+                                "anyOf": [
+                                    { "type": "string", "description": "max length: 200." },
+                                    { "type": "null" }
+                                ]
                             }
                         },
                         "required": ["productHint", "quantity", "note"],
@@ -2809,5 +2811,103 @@ async fn anthropic_cart_command_sends_a_supported_schema_and_enforces_limits() {
 
     let (st, body) = mutate(&app, &admin, "ai.parseCartCommand", input, Some("s")).await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
+    set_ai_provider_env_overrides(None);
+}
+
+/// OpenAI rejects a strict schema whose objects are open or leave a property optional.
+fn assert_strict_schema(schema: &Value) {
+    match schema {
+        Value::Object(fields) => {
+            if fields.get("type").and_then(Value::as_str) == Some("object") {
+                assert_eq!(fields["additionalProperties"], false, "{schema}");
+                let mut names: Vec<&str> = fields["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect();
+                let mut required: Vec<&str> = fields["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                names.sort_unstable();
+                required.sort_unstable();
+                assert_eq!(names, required, "{schema}");
+            }
+            fields.values().for_each(assert_strict_schema);
+        }
+        Value::Array(items) => items.iter().for_each(assert_strict_schema),
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn openai_structured_calls_send_strict_schemas_and_enforce_limits() {
+    let _guard = lock_provider_env().await;
+    let formats = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let formats_srv = Arc::clone(&formats);
+    let mock_base = start_mock_server(Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: String| {
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let format = request["response_format"].clone();
+            let is_cart = format["json_schema"]["name"] == "parse_voice_cart_command";
+            formats_srv.lock().unwrap().push(format);
+            async move {
+                let content = if is_cart {
+                    json!({
+                        "items": [{ "productHint": "coca", "quantity": 1, "note": "x".repeat(201) }],
+                        "confidence": "high", "reason": null
+                    })
+                } else {
+                    json!({
+                        "supplierName": "Bodega", "supplierTaxId": null, "invoiceNumber": null,
+                        "invoiceDate": null, "currencyCode": null, "lines": [],
+                        "subtotal": null, "taxAmount": null, "total": null
+                    })
+                };
+                axum::Json(json!({
+                    "choices": [{ "message": { "content": content.to_string() } }],
+                    "usage": { "prompt_tokens": 180, "completion_tokens": 60 }
+                }))
+            }
+        }),
+    ))
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        openai_base_url: Some(format!("{mock_base}/v1")),
+        openai_api_key: Some("sk-openai-strict".to_string()),
+        ..Default::default()
+    }));
+    let shop = Shop::new("");
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let settings = json!({ "enabled": true, "monthlyBudgetUsd": 5.0, "providerId": "openai" });
+    let (st, body) = mutate(&app, &admin, "ai.settings.update", settings, Some("s")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    let image = base64::engine::general_purpose::STANDARD.encode(b"fake-jpeg-bytes");
+    let input = json!({ "imageBase64": image, "mimeType": "image/jpeg" });
+    let (st, body) = mutate(&app, &admin, "ai.extractInvoiceLines", input, Some("s")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let input = json!({ "transcript": "agrega una coca" });
+    let (st, body) = mutate(&app, &admin, "ai.parseCartCommand", input, Some("s")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "a 201 character note: {body}");
+
+    let formats = formats.lock().unwrap();
+    assert_eq!(formats.len(), 2);
+    for format in formats.iter() {
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["json_schema"]["strict"], true, "{format}");
+        assert_strict_schema(&format["json_schema"]["schema"]);
+    }
+    let items = &formats[1]["json_schema"]["schema"]["properties"]["items"];
+    assert_eq!(items["maxItems"], 50, "OpenAI supports these limits");
+    assert_eq!(
+        items["items"]["properties"]["note"],
+        json!({ "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }] })
+    );
     set_ai_provider_env_overrides(None);
 }

@@ -2885,7 +2885,9 @@ fn voice_cart_json_schema() -> Value {
                     "properties": {
                         "productHint": { "type": "string", "minLength": 1, "maxLength": 200 },
                         "quantity": { "type": ["number", "null"] },
-                        "note": { "type": ["string", "null"], "maxLength": 200 }
+                        "note": {
+                            "anyOf": [{ "type": "string", "maxLength": 200 }, { "type": "null" }]
+                        }
                     },
                     "required": ["productHint", "quantity", "note"]
                 }

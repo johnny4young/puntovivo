@@ -1229,8 +1229,22 @@ const DESCRIBED_LIMITS: [(&str, &str); 3] = [
     ("maxItems", "max items"),
 ];
 
-/// Closes every object and, like the AI SDK, moves limits into the description. Callers must
-/// check those limits on the parsed answer.
+/// Strict OpenAI and Claude outputs reject open objects; the AI SDK closes them for every provider.
+fn close_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            fields.values_mut().for_each(close_objects);
+            if fields.get("type").and_then(Value::as_str) == Some("object") {
+                fields.insert("additionalProperties".to_string(), json!(false));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(close_objects),
+        _ => {}
+    }
+}
+
+/// Like the AI SDK, moves limits into the description. Callers must check those limits on the
+/// parsed answer.
 fn anthropic_output_schema(schema: &Value) -> Value {
     match schema {
         Value::Object(fields) => {
@@ -1249,9 +1263,6 @@ fn anthropic_output_schema(schema: &Value) -> Value {
                     json!(format!("{}.", limits.join("; "))),
                 );
             }
-            if fields.get("type").and_then(Value::as_str) == Some("object") {
-                out.insert("additionalProperties".to_string(), json!(false));
-            }
             Value::Object(out)
         }
         Value::Array(items) => items.iter().map(anthropic_output_schema).collect(),
@@ -1266,8 +1277,9 @@ pub async fn call_structured_json(
     user_text: &str,
     attachment: Option<FileAttachment<'_>>,
     schema_name: &str,
-    json_schema: Value,
+    mut json_schema: Value,
 ) -> Result<StructuredJsonOutput, ProviderCallError> {
+    close_objects(&mut json_schema);
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
@@ -1392,6 +1404,7 @@ pub async fn call_structured_json(
                     "type": "json_schema",
                     "json_schema": {
                         "name": schema_name,
+                        "strict": true,
                         "schema": json_schema,
                     }
                 }
