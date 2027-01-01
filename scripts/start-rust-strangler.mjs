@@ -13,14 +13,35 @@
  */
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { resolvePnpmInvocation } from './lib/pnpm-command.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
+
+// Mirror packages/server/src/loadEnv.ts so pv-trpc sees the same .env keys as Fastify.
+for (const envFile of [
+  path.join(repoRoot, 'packages', 'server', '.env'),
+  path.join(repoRoot, '.env'),
+  path.resolve(process.cwd(), '.env'),
+]) {
+  if (!existsSync(envFile)) continue;
+  try {
+    for (const [key, value] of Object.entries(parseEnv(readFileSync(envFile, 'utf8')))) {
+      const existing = process.env[key];
+      if (existing === undefined || existing === '') {
+        process.env[key] = value;
+      }
+    }
+    break;
+  } catch {
+    // Keep booting if an optional .env file cannot be parsed.
+  }
+}
 const isWindows = process.platform === 'win32';
 const pnpmEntry = process.env.npm_execpath?.trim() || (isWindows ? 'pnpm.cmd' : 'pnpm');
 const pnpmInvocation = resolvePnpmInvocation(pnpmEntry);
