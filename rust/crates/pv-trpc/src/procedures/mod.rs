@@ -30,6 +30,7 @@ pub mod inventory_counts;
 pub mod inventory_lots;
 pub mod inventory_transformations;
 pub mod kds;
+pub mod launch_migration;
 pub mod locale;
 pub mod logos;
 pub mod loss_prevention;

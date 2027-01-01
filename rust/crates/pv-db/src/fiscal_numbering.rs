@@ -962,6 +962,7 @@ pub struct CreateNumberingRangeArgs<'a> {
     pub environment: &'a str,
     pub last_issued_number: Option<i64>,
     pub opening_reason: Option<&'a str>,
+    pub tenant_environment_override: Option<&'a str>,
 }
 
 pub fn create_numbering_range_tx(
@@ -1108,7 +1109,9 @@ pub fn create_numbering_range_tx(
         retire_reason: None,
     };
 
-    let tenant_env = read_co_environment(&settings);
+    let tenant_env = args
+        .tenant_environment_override
+        .unwrap_or_else(|| read_co_environment(&settings));
     let goes_live = args.environment == tenant_env
         && active_range_of(tx, &draft)?.is_none()
         && check_resolution_usable(&draft, &now).is_ok();

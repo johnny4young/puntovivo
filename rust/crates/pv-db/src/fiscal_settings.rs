@@ -1190,7 +1190,11 @@ pub fn record_co_clock_skew_measurement_tx(
 // Settings JSON merges
 // ============================================================================
 
-fn merge_country_branch(existing: &Value, country_key: &str, patch: &Map<String, Value>) -> Value {
+pub(crate) fn merge_country_branch(
+    existing: &Value,
+    country_key: &str,
+    patch: &Map<String, Value>,
+) -> Value {
     let mut base = existing.as_object().cloned().unwrap_or_default();
     let mut fiscal = base
         .get("fiscal")
@@ -1212,7 +1216,7 @@ fn merge_country_branch(existing: &Value, country_key: &str, patch: &Map<String,
     Value::Object(base)
 }
 
-fn merge_co_settings_blob(
+pub(crate) fn merge_co_settings_blob(
     existing: &Value,
     enabled: Option<bool>,
     co_patch: &Map<String, Value>,

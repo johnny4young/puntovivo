@@ -48,6 +48,8 @@ pub mod inventory_transformations;
 pub mod inventory_write;
 pub mod kds;
 pub mod labor_policy;
+pub mod launch_migration;
+mod launch_migration_cash_fiscal;
 pub mod locale;
 pub mod logos;
 pub mod loss_prevention;

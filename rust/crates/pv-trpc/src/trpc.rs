@@ -723,6 +723,33 @@ pub const NATIVE_PROCEDURES: &[(&str, ProcedureKind)] = &[
     ("pharmacy.listCustomerAllergies", ProcedureKind::Query),
     ("pharmacy.addCustomerAllergy", ProcedureKind::Mutation),
     ("pharmacy.removeCustomerAllergy", ProcedureKind::Mutation),
+    ("launchMigration.previewProducts", ProcedureKind::Mutation),
+    ("launchMigration.importProducts", ProcedureKind::Mutation),
+    ("launchMigration.previewCustomers", ProcedureKind::Mutation),
+    ("launchMigration.importCustomers", ProcedureKind::Mutation),
+    ("launchMigration.previewProviders", ProcedureKind::Mutation),
+    ("launchMigration.importProviders", ProcedureKind::Mutation),
+    (
+        "launchMigration.previewCustomerBalances",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "launchMigration.importCustomerBalances",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "launchMigration.previewOpeningCash",
+        ProcedureKind::Mutation,
+    ),
+    ("launchMigration.importOpeningCash", ProcedureKind::Mutation),
+    (
+        "launchMigration.previewFiscalProfiles",
+        ProcedureKind::Mutation,
+    ),
+    (
+        "launchMigration.importFiscalProfiles",
+        ProcedureKind::Mutation,
+    ),
 ];
 
 #[derive(Debug, Clone)]
@@ -2259,6 +2286,42 @@ async fn dispatch_rust_procedure(
         }
         "pharmacy.removeCustomerAllergy" => {
             procedures::pharmacy::remove_customer_allergy(state, ctx, input).await
+        }
+        "launchMigration.previewProducts" => {
+            procedures::launch_migration::preview_products(state, ctx, input).await
+        }
+        "launchMigration.importProducts" => {
+            procedures::launch_migration::import_products(state, ctx, input).await
+        }
+        "launchMigration.previewCustomers" => {
+            procedures::launch_migration::preview_customers(state, ctx, input).await
+        }
+        "launchMigration.importCustomers" => {
+            procedures::launch_migration::import_customers(state, ctx, input).await
+        }
+        "launchMigration.previewProviders" => {
+            procedures::launch_migration::preview_providers(state, ctx, input).await
+        }
+        "launchMigration.importProviders" => {
+            procedures::launch_migration::import_providers(state, ctx, input).await
+        }
+        "launchMigration.previewCustomerBalances" => {
+            procedures::launch_migration::preview_customer_balances(state, ctx, input).await
+        }
+        "launchMigration.importCustomerBalances" => {
+            procedures::launch_migration::import_customer_balances(state, ctx, input).await
+        }
+        "launchMigration.previewOpeningCash" => {
+            procedures::launch_migration::preview_opening_cash(state, ctx, input).await
+        }
+        "launchMigration.importOpeningCash" => {
+            procedures::launch_migration::import_opening_cash(state, ctx, input).await
+        }
+        "launchMigration.previewFiscalProfiles" => {
+            procedures::launch_migration::preview_fiscal_profiles(state, ctx, input).await
+        }
+        "launchMigration.importFiscalProfiles" => {
+            procedures::launch_migration::import_fiscal_profiles(state, ctx, input).await
         }
         _ => {
             if let Some((router, operation)) = path.split_once('.')
