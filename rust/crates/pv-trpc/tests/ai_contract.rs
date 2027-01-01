@@ -2452,7 +2452,7 @@ async fn anthropic_invoice_extraction_uses_structured_outputs() {
         let bodies = bodies.lock().unwrap();
         let request = &bodies[0];
         assert!(request.get("tool_choice").is_none(), "{request}");
-        assert_eq!(request["max_tokens"], 128_000);
+        assert_eq!(request["max_tokens"], 10_000);
         let format = &request["output_config"]["format"];
         assert_eq!(format["type"], "json_schema");
         assert_eq!(format["schema"]["additionalProperties"], false);
@@ -2586,5 +2586,102 @@ async fn invoice_matching_survives_transient_failures_and_waits_for_the_budget()
     let (st, body) = mutate(&app, &admin, "ai.matchInvoiceLines", input, Some("s")).await;
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["data"]["errorCode"], "AI_BUDGET_BUSY");
+    set_ai_provider_env_overrides(None);
+}
+
+/// The sent schema carries limits as descriptions, like the AI SDK, so they are enforced here.
+#[tokio::test]
+async fn anthropic_cart_command_sends_a_supported_schema_and_enforces_limits() {
+    let _guard = lock_provider_env().await;
+    let schemas = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let schemas_srv = Arc::clone(&schemas);
+    let mock_base = start_mock_server(Router::new().route(
+        "/v1/messages",
+        post(move |body: String| {
+            let request: Value = serde_json::from_str(&body).unwrap();
+            let call = {
+                let mut schemas = schemas_srv.lock().unwrap();
+                schemas.push(request["output_config"]["format"]["schema"].clone());
+                schemas.len()
+            };
+            async move {
+                let note = "x".repeat(if call == 1 { 200 } else { 201 });
+                let cart = json!({
+                    "items": [{ "productHint": "coca cola", "quantity": 2, "note": note }],
+                    "confidence": "high", "reason": null
+                });
+                axum::Json(json!({
+                    "content": [{ "type": "text", "text": cart.to_string() }],
+                    "stop_reason": "end_turn",
+                    "usage": { "input_tokens": 100, "output_tokens": 50 }
+                }))
+            }
+        }),
+    ))
+    .await;
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        anthropic_base_url: Some(format!("{mock_base}/v1")),
+        anthropic_api_key: Some("sk-ant-test".to_string()),
+        ..Default::default()
+    }));
+    let shop = Shop::new("");
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({ "enabled": true, "monthlyBudgetUsd": 5.0, "providerId": "anthropic" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let input = json!({ "transcript": "agrega dos cocas" });
+
+    let (st, body) = mutate(
+        &app,
+        &admin,
+        "ai.parseCartCommand",
+        input.clone(),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let nullable_string = json!(["string", "null"]);
+    assert_eq!(
+        schemas.lock().unwrap()[0],
+        json!({
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "description": "max items: 50.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "productHint": {
+                                "type": "string",
+                                "description": "min length: 1; max length: 200."
+                            },
+                            "quantity": { "type": ["number", "null"] },
+                            "note": {
+                                "type": nullable_string,
+                                "description": "max length: 200."
+                            }
+                        },
+                        "required": ["productHint", "quantity", "note"],
+                        "additionalProperties": false
+                    }
+                },
+                "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+                "reason": { "type": nullable_string }
+            },
+            "required": ["items", "confidence", "reason"],
+            "additionalProperties": false
+        })
+    );
+
+    let (st, body) = mutate(&app, &admin, "ai.parseCartCommand", input, Some("s")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
     set_ai_provider_env_overrides(None);
 }

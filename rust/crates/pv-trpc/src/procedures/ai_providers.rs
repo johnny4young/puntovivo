@@ -10,8 +10,9 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use pv_db::ai::{
-    AiProviderId, OllamaModelLocality, TokenUsage, classify_ollama_model_in_tags,
-    is_ollama_cloud_host, is_ollama_cloud_model_name, normalize_ollama_base_url,
+    AI_BUDGET_PENDING_TTL_MS, AiProviderId, OllamaModelLocality, TokenUsage,
+    classify_ollama_model_in_tags, is_ollama_cloud_host, is_ollama_cloud_model_name,
+    normalize_ollama_base_url,
 };
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,13 @@ use sha2::{Digest, Sha256};
 use crate::error::{TrpcCode, TrpcError};
 
 pub const AI_CALL_DEADLINE_SECS: u64 = 60;
+/// A 100-line invoice needs about 5,000 tokens. At the 128,000 tokens per hour that Anthropic's SDK
+/// assumes, the cap is reached before the deadline, so a long answer ends with a known cost.
+const STRUCTURED_CALL_DEADLINE_SECS: u64 = 300;
+const STRUCTURED_MAX_OUTPUT_TOKENS: u64 = 10_000;
+const _: () =
+    assert!(STRUCTURED_MAX_OUTPUT_TOKENS * 3600 / 128_000 < STRUCTURED_CALL_DEADLINE_SECS);
+const _: () = assert!(STRUCTURED_CALL_DEADLINE_SECS * 1000 < AI_BUDGET_PENDING_TTL_MS as u64);
 pub const AI_EMBEDDING_DEADLINE_SECS: u64 = 10;
 pub const AI_EMBEDDING_BATCH_DEADLINE_SECS: u64 = 30;
 const OLLAMA_TAGS_TIMEOUT_SECS: u64 = 5;
@@ -1185,20 +1193,31 @@ pub struct FileAttachment<'a> {
     pub mime_type: &'a str,
 }
 
-/// Claude structured outputs need closed objects and reject `maxItems` with a 400, so the limit
-/// travels as a description and the caller checks it.
+/// Limits Claude structured outputs reject (`maxItems`) or ignore (string lengths).
+const DESCRIBED_LIMITS: [(&str, &str); 3] = [
+    ("minLength", "min length"),
+    ("maxLength", "max length"),
+    ("maxItems", "max items"),
+];
+
+/// Closes every object and, like the AI SDK, moves limits into the description. Callers must
+/// check those limits on the parsed answer.
 fn anthropic_output_schema(schema: &Value) -> Value {
     match schema {
         Value::Object(fields) => {
             let mut out: Map<String, Value> = fields
                 .iter()
-                .filter(|(key, _)| key.as_str() != "maxItems")
+                .filter(|(key, _)| DESCRIBED_LIMITS.iter().all(|(limit, _)| key != limit))
                 .map(|(key, value)| (key.clone(), anthropic_output_schema(value)))
                 .collect();
-            if let Some(max) = fields.get("maxItems") {
+            let limits: Vec<String> = DESCRIBED_LIMITS
+                .iter()
+                .filter_map(|(key, label)| Some(format!("{label}: {}", fields.get(*key)?)))
+                .collect();
+            if !limits.is_empty() {
                 out.insert(
                     "description".to_string(),
-                    json!(format!("max items: {max}.")),
+                    json!(format!("{}.", limits.join("; "))),
                 );
             }
             if fields.get("type").and_then(Value::as_str) == Some("object") {
@@ -1208,15 +1227,6 @@ fn anthropic_output_schema(schema: &Value) -> Value {
         }
         Value::Array(items) => items.iter().map(anthropic_output_schema).collect(),
         other => other.clone(),
-    }
-}
-
-/// Model maximum: a long invoice must not be cut short, and only used tokens are billed.
-fn anthropic_max_output_tokens(model_id: &str) -> u32 {
-    if model_id.contains("-4-5") {
-        64_000
-    } else {
-        128_000
     }
 }
 
@@ -1232,7 +1242,7 @@ pub async fn call_structured_json(
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
-            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
             let mut content = vec![json!({ "type": "text", "text": user_text })];
             if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
@@ -1257,7 +1267,7 @@ pub async fn call_structured_json(
             }
             let mut body = json!({
                 "model": model_id,
-                "max_tokens": anthropic_max_output_tokens(model_id),
+                "max_tokens": STRUCTURED_MAX_OUTPUT_TOKENS,
                 "system": [{
                     "type": "text",
                     "text": system,
@@ -1316,7 +1326,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
             let user_content = if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
                     json!([
@@ -1398,7 +1408,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id, false).await?;
-            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
             let mut user_msg = json!({
                 "role": "user",
                 "content": user_text,
