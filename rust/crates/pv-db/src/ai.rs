@@ -1555,11 +1555,29 @@ pub struct AiUsagePageDto {
     pub next_cursor: Option<String>,
 }
 
+fn encode_uri_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            )
+        {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 fn encode_usage_cursor(created_at: &str, id: &str) -> String {
     format!(
         "{}|{}",
-        url::form_urlencoded::byte_serialize(created_at.as_bytes()).collect::<String>(),
-        url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
+        encode_uri_component(created_at),
+        encode_uri_component(id)
     )
 }
 
@@ -3306,15 +3324,16 @@ pub fn confirm_ocr_draft_purchase(
         let mut resolved_rows: Vec<ResolvedDraftItem> = Vec::with_capacity(input.lines.len());
 
         for line in &input.lines {
-            let prod: Option<(String, i64, i64, String)> = tx
+            let prod: Option<(String, i64, i64, String, i64)> = tx
                 .query_row(
-                    "SELECT name, COALESCE(is_active, 1), COALESCE(tracks_stock, 1), COALESCE(catalog_type, 'product')
+                    "SELECT name, COALESCE(is_active, 1), COALESCE(tracks_stock, 1), COALESCE(catalog_type, 'product'), COALESCE(tracks_serials, 0)
                      FROM products WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                     params![line.matched_product_id, tenant_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            let Some((prod_name, is_active, tracks_stock, catalog_type)) = prod else {
+            let Some((prod_name, is_active, tracks_stock, catalog_type, tracks_serials)) = prod
+            else {
                 return Err(AiDbError::not_found(format!(
                     "Product {} was not found or is inactive",
                     line.matched_product_id
@@ -3366,6 +3385,23 @@ pub fn confirm_ocr_draft_purchase(
             if !normalized_qty.is_finite() || normalized_qty <= 0.0 || equivalence <= 0.0 {
                 return Err(AiDbError::bad_request(
                     "The selected quantity must resolve to a positive stock quantity",
+                ));
+            }
+            if tracks_serials != 0 {
+                if (normalized_qty - normalized_qty.round()).abs() > 1e-9 || normalized_qty <= 0.0 {
+                    return Err(AiDbError::bad_request_code(
+                        "PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED",
+                        "Serialized products must be sold as whole base units",
+                        Some(json!({ "quantity": normalized_qty })),
+                    ));
+                }
+                return Err(AiDbError::bad_request_code(
+                    "PRODUCT_SERIAL_SELECTION_REQUIRED",
+                    "Provide exactly one serial number per received serialized unit",
+                    Some(json!({
+                        "requiredCount": normalized_qty.round() as i64,
+                        "suppliedCount": 0,
+                    })),
                 ));
             }
 
@@ -3572,5 +3608,19 @@ mod tests {
         assert_eq!(norm.invoice_number.as_deref(), Some("FV-00123"));
         assert_eq!(norm.iva_rate, Some(19));
         assert!((norm.lines_sum - 100_000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn usage_cursor_roundtrips_spaces_without_plus_corruption() {
+        let ts = "2026-05-01 12:00:00";
+        let id = "audit id+1";
+        let cursor = encode_usage_cursor(ts, id);
+        assert!(
+            cursor.contains("%20") && !cursor.contains("05-01+12"),
+            "cursor must percent-encode spaces like JS encodeURIComponent: {cursor}"
+        );
+        let (decoded_ts, decoded_id) = parse_usage_cursor(&cursor);
+        assert_eq!(decoded_ts, ts);
+        assert_eq!(decoded_id.as_deref(), Some(id));
     }
 }

@@ -2,6 +2,7 @@
 //! (SigV4), plus Ollama local-only enforcement and PDF single-page preflight.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
@@ -25,6 +26,7 @@ pub const AI_EMBEDDING_BATCH_DEADLINE_SECS: u64 = 30;
 const OLLAMA_TAGS_TIMEOUT_SECS: u64 = 5;
 const OLLAMA_TAGS_CACHE_TTL_MS: i64 = 5_000;
 const OLLAMA_MAX_TAGS_BYTES: usize = 5 * 1024 * 1024;
+const AI_MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
 
 const NOT_BILLED_HTTP_STATUSES: &[u16] = &[400, 401, 403, 404, 422, 429];
@@ -99,20 +101,45 @@ impl ProviderCallError {
     }
 }
 
-fn build_http_client(
-    timeout_secs: u64,
-    allow_redirects: bool,
-) -> Result<reqwest::Client, ProviderCallError> {
-    let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(timeout_secs));
-    if !allow_redirects {
-        builder = builder.redirect(reqwest::redirect::Policy::none());
-    }
-    builder
+// Never follow HTTP redirects on AI provider clients: reqwest does not strip
+// `x-api-key` or `x-amz-security-token` on cross-host redirects, and 307/308
+// POST redirects risk double-billing.
+fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| ProviderCallError::DefinitiveRejection {
             status: None,
             message: format!("HTTP client build failed: {e}"),
         })
+}
+
+async fn read_response_bytes_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, ProviderCallError> {
+    let status = resp.status().as_u16();
+    if let Some(len) = resp.content_length()
+        && len > max_bytes as u64
+    {
+        return Err(ProviderCallError::UncertainFailure {
+            status: Some(status),
+            message: format!("{label} response exceeded size limit"),
+        });
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(classify_reqwest_error)? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ProviderCallError::UncertainFailure {
+                status: Some(status),
+                message: format!("{label} response exceeded size limit"),
+            });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 fn classify_reqwest_error(err: reqwest::Error) -> ProviderCallError {
@@ -262,12 +289,14 @@ struct OllamaTagsCache {
 }
 
 static OLLAMA_TAGS_CACHE: OnceLock<Mutex<Option<OllamaTagsCache>>> = OnceLock::new();
+static OLLAMA_TAGS_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn tags_cache() -> &'static Mutex<Option<OllamaTagsCache>> {
     OLLAMA_TAGS_CACHE.get_or_init(|| Mutex::new(None))
 }
 
 pub fn clear_ollama_tags_cache() {
+    OLLAMA_TAGS_GEN.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut guard) = tags_cache().lock() {
         *guard = None;
     }
@@ -303,7 +332,8 @@ pub async fn verify_ollama_model_locality(model_id: &str) -> Result<String, Prov
         }
     }
 
-    let client = build_http_client(OLLAMA_TAGS_TIMEOUT_SECS, false)?;
+    let req_gen = OLLAMA_TAGS_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let client = build_http_client(Duration::from_secs(OLLAMA_TAGS_TIMEOUT_SECS))?;
     let url = format!("{base_url}/api/tags");
     let resp = client
         .get(&url)
@@ -314,13 +344,7 @@ pub async fn verify_ollama_model_locality(model_id: &str) -> Result<String, Prov
     if status != 200 {
         return Err(classify_http_status(status, "Ollama /api/tags"));
     }
-    let body = resp.bytes().await.map_err(classify_reqwest_error)?;
-    if body.len() > OLLAMA_MAX_TAGS_BYTES {
-        return Err(ProviderCallError::UncertainFailure {
-            status: Some(200),
-            message: "Ollama /api/tags response exceeded size limit".to_string(),
-        });
-    }
+    let body = read_response_bytes_capped(resp, OLLAMA_MAX_TAGS_BYTES, "Ollama /api/tags").await?;
     let payload: Value =
         serde_json::from_slice(&body).map_err(|_| ProviderCallError::UncertainFailure {
             status: Some(200),
@@ -335,10 +359,13 @@ pub async fn verify_ollama_model_locality(model_id: &str) -> Result<String, Prov
         });
     }
 
-    if let Ok(mut guard) = tags_cache().lock() {
+    let completed_ms = Utc::now().timestamp_millis();
+    if let Ok(mut guard) = tags_cache().lock()
+        && OLLAMA_TAGS_GEN.load(Ordering::SeqCst) == req_gen
+    {
         *guard = Some(OllamaTagsCache {
             base_url: base_url.clone(),
-            fetched_at_ms: now_ms,
+            fetched_at_ms: completed_ms,
             payload,
         });
     }
@@ -408,20 +435,30 @@ fn parse_anthropic_usage(body: &Value) -> Option<TokenUsage> {
 
 fn parse_openai_usage(body: &Value) -> Option<TokenUsage> {
     let u = body.get("usage")?.as_object()?;
-    let prompt_tokens = parse_non_neg_i64(u.get("prompt_tokens"))?;
-    let output_tokens = parse_non_neg_i64(u.get("completion_tokens"))?;
-    let cache_read_tokens = u
+    let prompt_tokens =
+        parse_non_neg_i64(u.get("prompt_tokens").or_else(|| u.get("input_tokens")))?;
+    let output_tokens = parse_non_neg_i64(
+        u.get("completion_tokens")
+            .or_else(|| u.get("output_tokens")),
+    )?;
+    let details = u
         .get("prompt_tokens_details")
-        .and_then(Value::as_object)
+        .or_else(|| u.get("input_tokens_details"))
+        .and_then(Value::as_object);
+    let cache_read_tokens = details
         .and_then(|d| d.get("cached_tokens"))
         .and_then(|v| parse_non_neg_i64(Some(v)))
         .unwrap_or(0);
-    let no_cache = (prompt_tokens - cache_read_tokens).max(0);
+    let cache_write_tokens = details
+        .and_then(|d| d.get("cache_write_tokens"))
+        .and_then(|v| parse_non_neg_i64(Some(v)))
+        .unwrap_or(0);
+    let no_cache = (prompt_tokens - cache_read_tokens - cache_write_tokens).max(0);
     Some(TokenUsage {
         input_tokens: no_cache,
         output_tokens,
         cache_read_tokens,
-        cache_write_tokens: 0,
+        cache_write_tokens,
     })
 }
 
@@ -479,7 +516,7 @@ pub async fn call_text_completion(
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut body = json!({
                 "model": model_id,
                 "max_tokens": max_output_tokens,
@@ -508,7 +545,7 @@ pub async fn call_text_completion(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Anthropic"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Anthropic").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -531,7 +568,7 @@ pub async fn call_text_completion(
         }
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut messages = Vec::new();
             if let Some(sys) = system {
                 messages.push(json!({ "role": "system", "content": sys }));
@@ -540,10 +577,12 @@ pub async fn call_text_completion(
             let mut body = json!({
                 "model": model_id,
                 "messages": messages,
-                "max_tokens": max_output_tokens,
             });
             if model_id == "gpt-6-luna" {
+                body["max_completion_tokens"] = json!(max_output_tokens);
                 body["reasoning_effort"] = json!("none");
+            } else {
+                body["max_tokens"] = json!(max_output_tokens);
             }
             let resp = client
                 .post(format!("{}/v1/chat/completions", openai_base_url()))
@@ -557,7 +596,7 @@ pub async fn call_text_completion(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "OpenAI"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "OpenAI").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -577,7 +616,7 @@ pub async fn call_text_completion(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id).await?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, false)?;
+            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut messages = Vec::new();
             if let Some(sys) = system {
                 messages.push(json!({ "role": "system", "content": sys }));
@@ -600,7 +639,7 @@ pub async fn call_text_completion(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Ollama"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -716,11 +755,18 @@ pub async fn call_copilot_step(
     system: &str,
     history: &[CopilotStepMessage],
     max_output_tokens: u32,
+    timeout: Duration,
 ) -> Result<CopilotStepOutput, ProviderCallError> {
+    if timeout.is_zero() {
+        return Err(ProviderCallError::UncertainFailure {
+            status: None,
+            message: "Provider request timed out".to_string(),
+        });
+    }
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+            let client = build_http_client(timeout)?;
             let mut api_msgs = Vec::new();
             for msg in history {
                 match msg {
@@ -788,7 +834,7 @@ pub async fn call_copilot_step(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Anthropic"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Anthropic").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -832,7 +878,7 @@ pub async fn call_copilot_step(
         }
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+            let client = build_http_client(timeout)?;
             let mut api_msgs = vec![json!({ "role": "system", "content": system })];
             for msg in history {
                 match msg {
@@ -878,10 +924,12 @@ pub async fn call_copilot_step(
                 "model": model_id,
                 "messages": api_msgs,
                 "tools": copilot_tools_openai(),
-                "max_tokens": max_output_tokens,
             });
             if model_id == "gpt-6-luna" {
+                body["max_completion_tokens"] = json!(max_output_tokens);
                 body["reasoning_effort"] = json!("none");
+            } else {
+                body["max_tokens"] = json!(max_output_tokens);
             }
             let resp = client
                 .post(format!("{}/v1/chat/completions", openai_base_url()))
@@ -895,7 +943,7 @@ pub async fn call_copilot_step(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "OpenAI"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "OpenAI").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -948,7 +996,7 @@ pub async fn call_copilot_step(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id).await?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, false)?;
+            let client = build_http_client(timeout)?;
             let mut api_msgs = vec![json!({ "role": "system", "content": system })];
             for msg in history {
                 match msg {
@@ -1005,7 +1053,7 @@ pub async fn call_copilot_step(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Ollama"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1077,7 +1125,7 @@ pub async fn call_structured_json(
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut content = vec![json!({ "type": "text", "text": user_text })];
             if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
@@ -1132,7 +1180,7 @@ pub async fn call_structured_json(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Anthropic"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Anthropic").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1167,17 +1215,30 @@ pub async fn call_structured_json(
         }
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let user_content = if let Some(att) = attachment {
-                json!([
-                    { "type": "text", "text": user_text },
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:{};base64,{}", att.mime_type, att.base64)
+                if att.mime_type == "application/pdf" {
+                    json!([
+                        { "type": "text", "text": user_text },
+                        {
+                            "type": "file",
+                            "file": {
+                                "filename": "invoice.pdf",
+                                "file_data": format!("data:application/pdf;base64,{}", att.base64)
+                            }
                         }
-                    }
-                ])
+                    ])
+                } else {
+                    json!([
+                        { "type": "text", "text": user_text },
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", att.mime_type, att.base64)
+                            }
+                        }
+                    ])
+                }
             } else {
                 Value::String(user_text.to_string())
             };
@@ -1210,7 +1271,7 @@ pub async fn call_structured_json(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "OpenAI"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "OpenAI").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1236,7 +1297,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id).await?;
-            let client = build_http_client(AI_CALL_DEADLINE_SECS, false)?;
+            let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
             let mut user_msg = json!({
                 "role": "user",
                 "content": user_text,
@@ -1264,7 +1325,7 @@ pub async fn call_structured_json(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Ollama"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1305,7 +1366,7 @@ pub async fn call_embeddings_batch(
     match provider {
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(AI_EMBEDDING_BATCH_DEADLINE_SECS, true)?;
+            let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
             let body = json!({
                 "model": model_id,
                 "input": values,
@@ -1322,7 +1383,8 @@ pub async fn call_embeddings_batch(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "OpenAI embeddings"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "OpenAI embeddings")
+                .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1366,7 +1428,7 @@ pub async fn call_embeddings_batch(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id).await?;
-            let client = build_http_client(AI_EMBEDDING_BATCH_DEADLINE_SECS, false)?;
+            let client = build_http_client(Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS))?;
             let body = json!({
                 "model": model_id.trim(),
                 "input": values,
@@ -1382,7 +1444,8 @@ pub async fn call_embeddings_batch(
             if !(200..300).contains(&status) {
                 return Err(classify_http_status(status, "Ollama embed"));
             }
-            let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+            let raw =
+                read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama embed").await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
                     status: Some(status),
@@ -1482,8 +1545,14 @@ pub async fn call_openai_transcription(
     audio_bytes: &[u8],
     mime_type: &str,
 ) -> Result<TranscriptionOutput, ProviderCallError> {
+    if mime_type.contains('\r') || mime_type.contains('\n') || mime_type.trim().is_empty() {
+        return Err(ProviderCallError::DefinitiveRejection {
+            status: None,
+            message: "Invalid audio MIME type".to_string(),
+        });
+    }
     let api_key = openai_api_key()?;
-    let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+    let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
     let boundary = format!("----pvWhisperBoundary{}", pv_db::nanoid_21());
     let multipart_bytes = build_whisper_multipart(&boundary, model_id, audio_bytes, mime_type);
 
@@ -1502,7 +1571,8 @@ pub async fn call_openai_transcription(
     if !(200..300).contains(&status) {
         return Err(classify_http_status(status, "OpenAI transcription"));
     }
-    let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+    let raw =
+        read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "OpenAI transcription").await?;
     let parsed: Value =
         serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
             status: Some(status),
@@ -1545,71 +1615,56 @@ pub async fn call_openai_transcription(
 /// - rejects non-PDF or structurally invalid payloads (`AI_VISION_PDF_INVALID`)
 /// - rejects PDFs whose page count is not exactly 1 (`AI_VISION_PDF_PAGE_LIMIT`)
 pub fn assert_single_page_pdf(document_base64: &str) -> Result<(), TrpcError> {
+    let invalid = || {
+        TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invoice PDF could not be validated before extraction",
+        )
+        .with_error_code("AI_VISION_PDF_INVALID")
+    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(document_base64.trim())
-        .map_err(|_| {
-            TrpcError::new(
-                TrpcCode::BadRequest,
-                "Invoice PDF could not be validated before extraction",
-            )
-            .with_error_code("AI_VISION_PDF_INVALID")
-        })?;
+        .map_err(|_| invalid())?;
     if bytes.len() < 8 || !bytes.starts_with(b"%PDF-") {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invoice PDF could not be validated before extraction",
-        )
-        .with_error_code("AI_VISION_PDF_INVALID"));
+        return Err(invalid());
     }
-    let text = String::from_utf8_lossy(&bytes);
-    if !text.contains("%%EOF") {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invoice PDF could not be validated before extraction",
-        )
-        .with_error_code("AI_VISION_PDF_INVALID"));
+    if !bytes.windows(5).any(|w| w == b"%%EOF") {
+        return Err(invalid());
     }
 
-    // Count `/Type /Page` dictionaries (excluding `/Type /Pages`).
+    // Parse indirect objects (`N G obj ... endobj`) and deduplicate by `(N, G)`
+    // so incremental updates (e.g. digitally signed 1-page LATAM invoices) overwrite
+    // earlier revisions instead of double-counting `/Type /Page` entries.
+    let objects = parse_pdf_indirect_objects(&bytes);
+    if objects.is_empty() {
+        return Err(invalid());
+    }
+
     let mut page_obj_count = 0usize;
-    let raw = text.as_bytes();
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i..].starts_with(b"/Type") {
-            let mut j = i + 5;
-            while j < raw.len() && raw[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if raw[j..].starts_with(b"/Page") {
-                let after = raw.get(j + 5).copied();
-                if !matches!(
-                    after,
-                    Some(b's')
-                        | Some(b'S')
-                        | Some(b'a'..=b'z')
-                        | Some(b'A'..=b'Z')
-                        | Some(b'0'..=b'9')
-                ) {
-                    page_obj_count += 1;
-                }
-            }
-            i = j;
-        } else {
-            i += 1;
+    let mut pages_tree_max_count: Option<usize> = None;
+    for body in objects.values() {
+        let stripped = strip_pdf_stream_body(body);
+        if has_pdf_type_token(stripped, b"/Page") {
+            page_obj_count += 1;
+        }
+        if has_pdf_type_token(stripped, b"/Pages")
+            && let Some(count) = extract_pdf_count_in_dict(stripped)
+        {
+            pages_tree_max_count = Some(pages_tree_max_count.map_or(count, |prev| prev.max(count)));
         }
     }
 
-    // Also inspect `/Count N` if no explicit `/Type /Page` token was found (e.g. compressed objstm).
-    let page_count = if page_obj_count > 0 {
-        page_obj_count
-    } else if let Some(c) = extract_pdf_pages_count(&text) {
-        c
-    } else {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invoice PDF could not be validated before extraction",
-        )
-        .with_error_code("AI_VISION_PDF_INVALID"));
+    let page_count = match (page_obj_count, pages_tree_max_count) {
+        (0, None) => return Err(invalid()),
+        (0, Some(tree_count)) => tree_count,
+        (objs, None) => objs,
+        (objs, Some(tree_count)) => {
+            if objs != 1 || tree_count != 1 {
+                objs.max(tree_count)
+            } else {
+                1
+            }
+        }
     };
 
     if page_count != 1 {
@@ -1622,11 +1677,134 @@ pub fn assert_single_page_pdf(document_base64: &str) -> Result<(), TrpcError> {
     Ok(())
 }
 
-fn extract_pdf_pages_count(text: &str) -> Option<usize> {
-    let idx = text.find("/Count")?;
-    let after = text[idx + 6..].trim_start();
-    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse::<usize>().ok()
+fn is_pdf_delimiter(b: u8) -> bool {
+    b.is_ascii_whitespace()
+        || matches!(
+            b,
+            b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
+        )
+}
+
+fn parse_pdf_indirect_objects(bytes: &[u8]) -> HashMap<(u32, u32), &[u8]> {
+    let mut map = HashMap::new();
+    let mut i = 0usize;
+    let len = bytes.len();
+    while i < len {
+        if bytes[i] == b'%' {
+            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i].is_ascii_digit() && (i == 0 || is_pdf_delimiter(bytes[i - 1])) {
+            let num_start = i;
+            while i < len && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num_end = i;
+            if i < len && bytes[i].is_ascii_whitespace() {
+                while i < len && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let gen_start = i;
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let gen_end = i;
+                if gen_end > gen_start && i < len && bytes[i].is_ascii_whitespace() {
+                    while i < len && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if bytes[i..].starts_with(b"obj")
+                        && bytes.get(i + 3).is_none_or(|&b| is_pdf_delimiter(b))
+                    {
+                        let body_start = i + 3;
+                        if let Some(rel_end) =
+                            bytes[body_start..].windows(6).position(|w| w == b"endobj")
+                        {
+                            let body_end = body_start + rel_end;
+                            if let (Ok(num), Ok(gen_num)) = (
+                                std::str::from_utf8(&bytes[num_start..num_end])
+                                    .unwrap_or("")
+                                    .parse::<u32>(),
+                                std::str::from_utf8(&bytes[gen_start..gen_end])
+                                    .unwrap_or("")
+                                    .parse::<u32>(),
+                            ) {
+                                map.insert((num, gen_num), &bytes[body_start..body_end]);
+                            }
+                            i = body_end + 6;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    map
+}
+
+fn strip_pdf_stream_body(body: &[u8]) -> &[u8] {
+    if let Some(pos) = body.windows(6).position(|w| w == b"stream") {
+        &body[..pos]
+    } else {
+        body
+    }
+}
+
+fn has_pdf_type_token(dict_bytes: &[u8], expected_type: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i + 5 <= dict_bytes.len() {
+        if dict_bytes[i..].starts_with(b"/Type")
+            && dict_bytes.get(i + 5).is_none_or(|&b| is_pdf_delimiter(b))
+        {
+            let mut j = i + 5;
+            while j < dict_bytes.len() && dict_bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if dict_bytes[j..].starts_with(expected_type)
+                && dict_bytes
+                    .get(j + expected_type.len())
+                    .is_none_or(|&b| is_pdf_delimiter(b))
+            {
+                return true;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn extract_pdf_count_in_dict(dict_bytes: &[u8]) -> Option<usize> {
+    let mut i = 0usize;
+    while i + 6 <= dict_bytes.len() {
+        if dict_bytes[i..].starts_with(b"/Count")
+            && dict_bytes.get(i + 6).is_none_or(|&b| is_pdf_delimiter(b))
+        {
+            let mut j = i + 6;
+            while j < dict_bytes.len() && dict_bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let d_start = j;
+            while j < dict_bytes.len() && dict_bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > d_start
+                && let Ok(n) = std::str::from_utf8(&dict_bytes[d_start..j])
+                    .unwrap_or("")
+                    .parse::<usize>()
+            {
+                return Some(n);
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 pub struct TextractPriceConfig {
@@ -1706,6 +1884,7 @@ fn sha256_hex(data: &[u8]) -> String {
 #[allow(clippy::too_many_arguments)]
 fn sign_aws_sigv4_headers(
     host: &str,
+    canonical_uri: &str,
     region: &str,
     service: &str,
     target: &str,
@@ -1713,11 +1892,26 @@ fn sign_aws_sigv4_headers(
     access_key: &str,
     secret_key: &str,
     session_token: Option<&str>,
-) -> HeaderMap {
+) -> Result<HeaderMap, ProviderCallError> {
+    let invalid_cfg = |field: &str| ProviderCallError::DefinitiveRejection {
+        status: None,
+        message: format!("Invalid AWS SigV4 configuration in {field}"),
+    };
     let now = Utc::now();
     let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
     let date_stamp = now.format("%Y%m%d").to_string();
     let payload_hash = sha256_hex(payload);
+
+    let amz_date_hv = HeaderValue::from_str(&amz_date).map_err(|_| invalid_cfg("x-amz-date"))?;
+    let target_hv = HeaderValue::from_str(target).map_err(|_| invalid_cfg("x-amz-target"))?;
+    let payload_hash_hv =
+        HeaderValue::from_str(&payload_hash).map_err(|_| invalid_cfg("x-amz-content-sha256"))?;
+    let session_token_hv = match session_token {
+        Some(tok) => {
+            Some(HeaderValue::from_str(tok).map_err(|_| invalid_cfg("AWS_SESSION_TOKEN"))?)
+        }
+        None => None,
+    };
 
     let mut canonical_headers_vec: Vec<(&str, String)> = vec![
         ("content-type", "application/x-amz-json-1.1".to_string()),
@@ -1742,7 +1936,7 @@ fn sign_aws_sigv4_headers(
         .join(";");
 
     let canonical_request =
-        format!("POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
+        format!("POST\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
     let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
@@ -1761,34 +1955,25 @@ fn sign_aws_sigv4_headers(
     let authorization = format!(
         "AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
     );
+    let auth_hv = HeaderValue::from_str(&authorization)
+        .map_err(|_| invalid_cfg("AWS_ACCESS_KEY_ID/AWS_REGION"))?;
 
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,
         HeaderValue::from_static("application/x-amz-json-1.1"),
     );
-    headers.insert(
-        HeaderName::from_static("x-amz-date"),
-        HeaderValue::from_str(&amz_date).expect("valid amz date"),
-    );
-    headers.insert(
-        HeaderName::from_static("x-amz-target"),
-        HeaderValue::from_str(target).expect("valid target"),
-    );
+    headers.insert(HeaderName::from_static("x-amz-date"), amz_date_hv);
+    headers.insert(HeaderName::from_static("x-amz-target"), target_hv);
     headers.insert(
         HeaderName::from_static("x-amz-content-sha256"),
-        HeaderValue::from_str(&payload_hash).expect("valid hash"),
+        payload_hash_hv,
     );
-    if let Some(tok) = session_token
-        && let Ok(hv) = HeaderValue::from_str(tok)
-    {
+    if let Some(hv) = session_token_hv {
         headers.insert(HeaderName::from_static("x-amz-security-token"), hv);
     }
-    headers.insert(
-        AUTHORIZATION,
-        HeaderValue::from_str(&authorization).expect("valid auth header"),
-    );
-    headers
+    headers.insert(AUTHORIZATION, auth_hv);
+    Ok(headers)
 }
 
 fn normalize_textract_key(raw: &str) -> String {
@@ -2022,8 +2207,18 @@ pub async fn call_textract_analyze_expense(
     })
     .to_string();
 
+    let canonical_uri = {
+        let p = parsed_url.path();
+        if p.ends_with('/') {
+            p.to_string()
+        } else {
+            format!("{p}/")
+        }
+    };
+    let request_url = format!("{endpoint}/");
     let headers = sign_aws_sigv4_headers(
         &host,
+        &canonical_uri,
         region,
         "textract",
         "Textract.AnalyzeExpense",
@@ -2031,12 +2226,12 @@ pub async fn call_textract_analyze_expense(
         &ak,
         &sk,
         session_token.as_deref(),
-    );
+    )?;
 
-    let client = build_http_client(AI_CALL_DEADLINE_SECS, true)?;
+    let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
     let started_at = Utc::now().timestamp_millis();
     let resp = client
-        .post(format!("{endpoint}/"))
+        .post(request_url)
         .headers(headers)
         .body(payload)
         .send()
@@ -2048,7 +2243,7 @@ pub async fn call_textract_analyze_expense(
         .get("x-amzn-errortype")
         .and_then(|v| v.to_str().ok())
         .map(ToString::to_string);
-    let raw = resp.bytes().await.map_err(classify_reqwest_error)?;
+    let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Textract").await?;
 
     if !(200..300).contains(&status) {
         let body_type = serde_json::from_slice::<Value>(&raw).ok().and_then(|v| {
@@ -2110,4 +2305,113 @@ pub async fn call_textract_analyze_expense(
         cost_usd: (pages as f64) * usd_per_page,
         duration_ms,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdf_preflight_deduplicates_incremental_updates_and_rejects_fakes() {
+        // Fake payload with no indirect objects must be rejected as invalid.
+        let fake =
+            base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\n/Type /Page\n%%EOF");
+        let err = assert_single_page_pdf(&fake).unwrap_err();
+        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_INVALID"));
+
+        // Digitally signed 1-page invoice with incremental update revising obj 2 0.
+        let signed_one_page = base64::engine::general_purpose::STANDARD.encode(
+            b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF\n2 0 obj << /Type /Page /Annots [3 0 R] >> endobj\n%%EOF",
+        );
+        assert!(assert_single_page_pdf(&signed_one_page).is_ok());
+
+        // 2-page PDF with an earlier `/Outlines << /Count 1 >>` must still fail page limit.
+        let outlines_plus_two_pages = base64::engine::general_purpose::STANDARD.encode(
+            b"%PDF-1.4\n1 0 obj << /Type /Outlines /Count 1 >> endobj\n2 0 obj << /Type /Pages /Count 2 >> endobj\n%%EOF",
+        );
+        let err = assert_single_page_pdf(&outlines_plus_two_pages).unwrap_err();
+        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_PAGE_LIMIT"));
+    }
+
+    #[test]
+    fn sigv4_signs_prefixed_uri_and_rejects_invalid_header_chars_without_panicking() {
+        let headers = sign_aws_sigv4_headers(
+            "proxy.lan",
+            "/textract/",
+            "us-east-1",
+            "textract",
+            "Textract.AnalyzeExpense",
+            b"{}",
+            "AKIA123",
+            "SECRET123",
+            Some("TOK123"),
+        )
+        .expect("valid sigv4 headers");
+        assert!(headers.get("x-amz-security-token").is_some());
+        assert!(
+            headers
+                .get(AUTHORIZATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("x-amz-security-token")
+        );
+
+        assert!(
+            sign_aws_sigv4_headers(
+                "textract.us-east-1.amazonaws.com",
+                "/",
+                "us-east-1",
+                "textract",
+                "Textract.AnalyzeExpense",
+                b"{}",
+                "bad\nkey",
+                "SECRET123",
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            sign_aws_sigv4_headers(
+                "textract.us-east-1.amazonaws.com",
+                "/",
+                "us-east-1",
+                "textract",
+                "Textract.AnalyzeExpense",
+                b"{}",
+                "AKIA123",
+                "SECRET123",
+                Some("bad\rtok"),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_openai_usage_accounts_for_cache_write_tokens() {
+        let body = json!({
+            "usage": {
+                "prompt_tokens": 2000,
+                "completion_tokens": 50,
+                "prompt_tokens_details": {
+                    "cached_tokens": 500,
+                    "cache_write_tokens": 1000
+                }
+            }
+        });
+        let usage = parse_openai_usage(&body).expect("usage parsed");
+        assert_eq!(usage.input_tokens, 500);
+        assert_eq!(usage.output_tokens, 50);
+        assert_eq!(usage.cache_read_tokens, 500);
+        assert_eq!(usage.cache_write_tokens, 1000);
+    }
+
+    #[tokio::test]
+    async fn openai_transcription_rejects_crlf_in_mime_type() {
+        let res = call_openai_transcription("whisper-1", b"audio", "audio/mpeg\r\nX-Test: 1").await;
+        assert!(matches!(
+            res,
+            Err(ProviderCallError::DefinitiveRejection { .. })
+        ));
+    }
 }

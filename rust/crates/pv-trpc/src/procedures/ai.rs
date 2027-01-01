@@ -6,23 +6,25 @@
 //! - `ai.{usage,usageByBreakdown,extractInvoiceLines,matchInvoiceLines,transcribeAudio,parseCartCommand,completeTest,reconcileBudgetHold}`
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use pv_db::ai::{
-    AiBudgetAdmissionOptions, AiDbError, AiFeatureFlagsPatch, AiProviderId, BreakdownScope,
-    ConfirmInvoiceDraftInput, ConfirmOcrLineInput, ConfirmOcrSupplierInput, ConfirmOcrTotalsInput,
-    CopilotResponseMode, INVOICE_LINE_SIMILARITY_FLOOR, MatchedCartProductDto,
-    MatchedProductSummaryDto, QuotaFeature, RecordAiCallArgs, SEMANTIC_SIMILARITY_FLOOR,
-    TokenUsage, WriteAiSettingsPatch, ai_usage_by_breakdown, assert_copilot_quotas_for_sites,
-    calculate_cost_usd, confirm_ocr_draft_purchase, cosine_similarity, find_invoice_upload,
-    find_provider_id_for_invoice, has_explicit_model_pricing, hydrate_cart_products,
-    hydrate_invoice_product_summaries, list_ai_usage, list_providers, load_exact_sku_product_ids,
-    load_tenant_product_embeddings, normalize_colombian_invoice, project_ai_quotas,
-    project_empty_ai_quotas, read_month_cost_summary, reconcile_ai_budget_hold, record_ai_call,
-    require_ai_quota_available, reserve_ai_budget, resolve_ai_settings,
-    set_copilot_response_mode_tx, settle_ai_budget, transcription_price_per_minute,
-    write_ai_settings,
+    AiBudgetAdmissionOptions, AiBudgetReservation, AiDbError, AiFeatureFlagsPatch, AiProviderId,
+    BreakdownScope, ConfirmInvoiceDraftInput, ConfirmOcrLineInput, ConfirmOcrSupplierInput,
+    ConfirmOcrTotalsInput, CopilotResponseMode, INVOICE_LINE_SIMILARITY_FLOOR,
+    MatchedCartProductDto, MatchedProductSummaryDto, QuotaFeature, RecordAiCallArgs,
+    SEMANTIC_SIMILARITY_FLOOR, TokenUsage, WriteAiSettingsPatch, ai_usage_by_breakdown,
+    assert_copilot_quotas_for_sites, calculate_cost_usd, confirm_ocr_draft_purchase,
+    cosine_similarity, find_invoice_upload, find_provider_id_for_invoice,
+    has_explicit_model_pricing, hydrate_cart_products, hydrate_invoice_product_summaries,
+    list_ai_usage, list_providers, load_exact_sku_product_ids, load_tenant_product_embeddings,
+    normalize_colombian_invoice, project_ai_quotas, project_empty_ai_quotas,
+    read_month_cost_summary, reconcile_ai_budget_hold, record_ai_call, require_ai_quota_available,
+    reserve_ai_budget, resolve_ai_settings, set_copilot_response_mode_tx, settle_ai_budget,
+    transcription_price_per_minute, write_ai_settings,
 };
 use pv_db::ai_anomalies::{ANALYSIS_WINDOW_DAYS, AnomalyKind, detect_anomalies, snooze_anomaly_tx};
 use pv_db::ai_copilot::{
@@ -44,11 +46,11 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::ai_providers::{
-    CopilotStepMessage, FileAttachment, InvoiceOcrDto, ProviderCallError, ToolResultMessage,
-    assert_single_page_pdf, call_copilot_step, call_embeddings_batch, call_openai_transcription,
-    call_structured_json, call_text_completion, call_textract_analyze_expense,
-    clear_ollama_tags_cache, has_usable_remote_usage, is_provider_configured,
-    resolve_textract_price_config, verify_provider_model,
+    AI_CALL_DEADLINE_SECS, CopilotStepMessage, FileAttachment, InvoiceOcrDto, ProviderCallError,
+    ToolResultMessage, assert_single_page_pdf, call_copilot_step, call_embeddings_batch,
+    call_openai_transcription, call_structured_json, call_text_completion,
+    call_textract_analyze_expense, clear_ollama_tags_cache, has_usable_remote_usage,
+    is_provider_configured, resolve_textract_price_config, verify_provider_model,
 };
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
@@ -68,6 +70,72 @@ const VOICE_TRANSCRIBE_MIME_TYPES: &[&str] = &[
 const VOICE_TRANSCRIBE_MAX_BYTES: usize = 10 * 1024 * 1024;
 const VOICE_TRANSCRIBE_MAX_BASE64_LEN: usize = ((VOICE_TRANSCRIBE_MAX_BYTES * 14) / 10) + 32 * 1024;
 const VOICE_CART_COMMAND_MAX_TRANSCRIPT_CHARS: usize = 1_000;
+const COPILOT_SQL_STEP_TIMEOUT_SECS: u64 = 5;
+
+fn settle_completion(
+    db: &pv_db::DbPool,
+    reservation: &AiBudgetReservation,
+    audit: &RecordAiCallArgs<'_>,
+    uncertain_remote_cost: bool,
+) -> Result<String, TrpcError> {
+    settle_ai_budget(db, reservation, audit, uncertain_remote_cost).map_err(|_| {
+        tracing::error!(
+            tenant_id = %reservation.tenant_id,
+            reservation_id = %reservation.id,
+            "AI budget settlement failed"
+        );
+        TrpcError::new(TrpcCode::BadGateway, "AI call could not be recorded")
+            .with_error_code("AI_PROVIDER_ERROR")
+    })
+}
+
+// Once a tenant budget hold is reserved, detach the provider + settlement work
+// from the HTTP request future so client disconnects cannot strand `pending`
+// rows for the full orphan-recovery TTL.
+async fn run_detached_reserved<T, F>(fut: F) -> Result<T, TrpcError>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, TrpcError>> + Send + 'static,
+{
+    tokio::spawn(fut).await.unwrap_or_else(|_| {
+        Err(
+            TrpcError::new(TrpcCode::BadGateway, "AI provider call failed")
+                .with_error_code("AI_PROVIDER_ERROR"),
+        )
+    })
+}
+
+async fn run_copilot_sql_bounded(
+    snapshot: Arc<Mutex<CopilotSnapshot>>,
+    query: String,
+    timeout: Duration,
+) -> Result<CopilotSqlResultDto, AiDbError> {
+    let interrupt = {
+        let guard = snapshot
+            .lock()
+            .map_err(|_| AiDbError::bad_request("Analytics SQL failed"))?;
+        guard.interrupt_handle()
+    };
+    let mut handle = tokio::task::spawn_blocking(move || {
+        let guard = snapshot
+            .lock()
+            .map_err(|_| AiDbError::bad_request("Analytics SQL failed"))?;
+        guard.execute_model_query(&query)
+    });
+    match tokio::time::timeout(timeout, &mut handle).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => Err(AiDbError::bad_request("Analytics SQL failed")),
+        Err(_) => {
+            interrupt.interrupt();
+            let _ = handle.await;
+            Err(AiDbError::bad_request_code(
+                "AI_COPILOT_SQL_REJECTED",
+                "Analytics SQL timed out; narrow the analytics question",
+                None,
+            ))
+        }
+    }
+}
 
 const EXTRACT_INVOICE_SYSTEM_PROMPT: &str = "You extract structured purchase-invoice data for a Latin American retail point of sale. \
      Read the supplied invoice photograph carefully. Return every line item you can read with confidence. \
@@ -848,17 +916,36 @@ pub async fn copilot_chat(
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
 
-    let mut history = vec![CopilotStepMessage::User(initial_prompt)];
-    let mut step_usages: Vec<TokenUsage> = Vec::new();
-    let mut sql_results: Vec<CopilotSqlResultDto> = Vec::new();
-    let mut sql_attempts: usize = 0;
-    let mut sql_over_limit = false;
-    let mut sql_rejected = false;
-    let mut usage_invalid = false;
+    let db = state.db.clone();
+    let tenant_id_owned = tenant_id.clone();
+    let audit_site_id_owned = audit_site_id.map(ToString::to_string);
+    let prompt_site_id_owned = prompt_site_id.map(ToString::to_string);
+    let user_id_owned = user.id.clone();
+    let snapshot_arc = Arc::new(Mutex::new(snapshot));
 
-    for completed_calls in 0..5usize {
-        let step_out =
-            match call_copilot_step(provider, &model_id, &system_prompt, &history, 700).await {
+    let payload = match run_detached_reserved(async move {
+        let total_deadline =
+            tokio::time::Instant::now() + Duration::from_secs(AI_CALL_DEADLINE_SECS);
+        let mut history = vec![CopilotStepMessage::User(initial_prompt)];
+        let mut step_usages: Vec<TokenUsage> = Vec::new();
+        let mut sql_results: Vec<CopilotSqlResultDto> = Vec::new();
+        let mut sql_attempts: usize = 0;
+        let mut sql_over_limit = false;
+        let mut sql_rejected = false;
+        let mut usage_invalid = false;
+
+        for completed_calls in 0..5usize {
+            let remaining = total_deadline.saturating_duration_since(tokio::time::Instant::now());
+            let step_out = match call_copilot_step(
+                provider,
+                &model_id,
+                &system_prompt,
+                &history,
+                700,
+                remaining,
+            )
+            .await
+            {
                 Ok(out) => out,
                 Err(err) => {
                     let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
@@ -875,15 +962,17 @@ pub async fn copilot_chat(
                         "unknown"
                     };
                     let err_code = err.error_code("AI_PROVIDER_ERROR");
-                    if let Err(se) = settle_ai_budget(
-                        &state.db,
+                    settle_completion(
+                        &db,
                         &reservation,
                         &RecordAiCallArgs {
                             id: None,
-                            tenant_id: &tenant_id,
-                            site_id: audit_site_id,
-                            scope_site_ids: audit_site_id.is_none().then_some(&quota_site_ids),
-                            user_id: Some(&user.id),
+                            tenant_id: &tenant_id_owned,
+                            site_id: audit_site_id_owned.as_deref(),
+                            scope_site_ids: audit_site_id_owned
+                                .is_none()
+                                .then_some(&quota_site_ids),
+                            user_id: Some(&user_id_owned),
                             feature: "copilot",
                             response_mode: Some(response_mode.as_str()),
                             provider_id: provider.as_str(),
@@ -899,197 +988,233 @@ pub async fn copilot_chat(
                             created_at: None,
                         },
                         uncertain,
-                    ) {
-                        return ProcedureOutcome::Handled(Err(map_ai_err(se)));
-                    }
-                    return ProcedureOutcome::Handled(Err(err
-                        .to_domain_trpc_error()
-                        .unwrap_or_else(|| {
-                            TrpcError::new(TrpcCode::BadGateway, "AI provider call failed")
-                                .with_error_code("AI_PROVIDER_ERROR")
-                        })));
+                    )?;
+                    return Err(err.to_domain_trpc_error().unwrap_or_else(|| {
+                        TrpcError::new(TrpcCode::BadGateway, "AI provider call failed")
+                            .with_error_code("AI_PROVIDER_ERROR")
+                    }));
                 }
             };
 
-        if provider != AiProviderId::Ollama && !has_usable_remote_usage(step_out.usage.as_ref()) {
-            usage_invalid = true;
-            break;
-        }
-        step_usages.push(step_out.usage.unwrap_or_default());
+            if provider != AiProviderId::Ollama && !has_usable_remote_usage(step_out.usage.as_ref())
+            {
+                usage_invalid = true;
+                break;
+            }
+            step_usages.push(step_out.usage.unwrap_or_default());
 
-        if step_out.tool_calls.is_empty() {
-            break;
-        }
+            if step_out.tool_calls.is_empty() {
+                break;
+            }
 
-        let mut called_sql_tool = false;
-        let mut tool_results = Vec::new();
-        for tc in &step_out.tool_calls {
-            let output_json = match tc.name.as_str() {
-                "getCurrentSiteContext" => json!({
-                    "siteId": prompt_site_id,
-                    "window": window,
-                    "allowedTables": ALLOWED_TABLES,
-                    "resultRowLimit": RESULT_ROW_LIMIT,
-                })
-                .to_string(),
-                "runReadOnlySQL" => {
-                    called_sql_tool = true;
-                    sql_attempts += 1;
-                    if sql_attempts > 5 {
-                        sql_over_limit = true;
-                        json!({ "error": "At most five analytics queries are supported per response" })
-                            .to_string()
-                    } else {
-                        let query = tc
-                            .arguments
-                            .get("query")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        match snapshot.execute_model_query(query) {
-                            Ok(res) => {
-                                let serialized = serde_json::to_string(&res)
-                                    .unwrap_or_else(|_| "{}".to_string());
-                                sql_results.push(res);
-                                serialized
-                            }
-                            Err(e) => {
-                                sql_rejected = true;
-                                let msg = match e {
-                                    AiDbError::BadRequest { message, .. } => message,
-                                    _ => "Analytics SQL rejected".to_string(),
-                                };
-                                json!({ "error": msg }).to_string()
+            let mut called_sql_tool = false;
+            let mut tool_results = Vec::new();
+            for tc in &step_out.tool_calls {
+                let output_json = match tc.name.as_str() {
+                    "getCurrentSiteContext" => json!({
+                        "siteId": prompt_site_id_owned.as_deref(),
+                        "window": window,
+                        "allowedTables": ALLOWED_TABLES,
+                        "resultRowLimit": RESULT_ROW_LIMIT,
+                    })
+                    .to_string(),
+                    "runReadOnlySQL" => {
+                        called_sql_tool = true;
+                        sql_attempts += 1;
+                        if sql_attempts > 5 {
+                            sql_over_limit = true;
+                            json!({ "error": "At most five analytics queries are supported per response" })
+                                .to_string()
+                        } else {
+                            let query = tc
+                                .arguments
+                                .get("query")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let sql_timeout = Duration::from_secs(COPILOT_SQL_STEP_TIMEOUT_SECS)
+                                .min(
+                                    total_deadline
+                                        .saturating_duration_since(tokio::time::Instant::now())
+                                        .max(Duration::from_millis(100)),
+                                );
+                            match run_copilot_sql_bounded(
+                                Arc::clone(&snapshot_arc),
+                                query,
+                                sql_timeout,
+                            )
+                            .await
+                            {
+                                Ok(res) => {
+                                    let serialized = serde_json::to_string(&res)
+                                        .unwrap_or_else(|_| "{}".to_string());
+                                    sql_results.push(res);
+                                    serialized
+                                }
+                                Err(e) => {
+                                    sql_rejected = true;
+                                    let msg = match e {
+                                        AiDbError::BadRequest { message, .. } => message,
+                                        _ => "Analytics SQL rejected".to_string(),
+                                    };
+                                    json!({ "error": msg }).to_string()
+                                }
                             }
                         }
                     }
-                }
-                other => json!({ "error": format!("Unknown tool {other}") }).to_string(),
-            };
-            tool_results.push(ToolResultMessage {
-                tool_call_id: tc.id.clone(),
-                name: tc.name.clone(),
-                output_json,
+                    other => json!({ "error": format!("Unknown tool {other}") }).to_string(),
+                };
+                tool_results.push(ToolResultMessage {
+                    tool_call_id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    output_json,
+                });
+            }
+
+            history.push(CopilotStepMessage::Assistant {
+                text: (!step_out.text.is_empty()).then_some(step_out.text),
+                tool_calls: step_out.tool_calls,
             });
+            history.push(CopilotStepMessage::ToolResults(tool_results));
+
+            if response_mode == CopilotResponseMode::Verified && called_sql_tool {
+                break;
+            }
         }
 
-        history.push(CopilotStepMessage::Assistant {
-            text: (!step_out.text.is_empty()).then_some(step_out.text),
-            tool_calls: step_out.tool_calls,
-        });
-        history.push(CopilotStepMessage::ToolResults(tool_results));
+        let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+        let total_input: i64 = step_usages.iter().map(|u| u.input_tokens).sum();
+        let total_output: i64 = step_usages.iter().map(|u| u.output_tokens).sum();
+        let total_cache_read: i64 = step_usages.iter().map(|u| u.cache_read_tokens).sum();
+        let total_cache_write: i64 = step_usages.iter().map(|u| u.cache_write_tokens).sum();
 
-        if response_mode == CopilotResponseMode::Verified && called_sql_tool {
-            break;
-        }
-    }
-
-    let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-    let total_input: i64 = step_usages.iter().map(|u| u.input_tokens).sum();
-    let total_output: i64 = step_usages.iter().map(|u| u.output_tokens).sum();
-    let total_cache_read: i64 = step_usages.iter().map(|u| u.cache_read_tokens).sum();
-    let total_cache_write: i64 = step_usages.iter().map(|u| u.cache_write_tokens).sum();
-
-    if usage_invalid {
-        if let Err(se) = settle_ai_budget(
-            &state.db,
-            &reservation,
-            &RecordAiCallArgs {
-                id: None,
-                tenant_id: &tenant_id,
-                site_id: audit_site_id,
-                scope_site_ids: audit_site_id.is_none().then_some(&quota_site_ids),
-                user_id: Some(&user.id),
-                feature: "copilot",
-                response_mode: Some(response_mode.as_str()),
-                provider_id: provider.as_str(),
-                model_id: &model_id,
-                input_tokens: total_input,
-                output_tokens: total_output,
-                cache_read_tokens: total_cache_read,
-                cache_write_tokens: total_cache_write,
-                cost_usd: 0.0,
-                cost_state: "unknown",
-                duration_ms,
-                error_code: Some("AI_PROVIDER_ERROR"),
-                created_at: None,
-            },
-            true,
-        ) {
-            return ProcedureOutcome::Handled(Err(map_ai_err(se)));
-        }
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadGateway,
-            "Co-pilot provider returned no billable usage",
-        )
-        .with_error_code("AI_PROVIDER_ERROR")));
-    }
-
-    let cost_usd: f64 = step_usages
-        .iter()
-        .map(|u| calculate_cost_usd(provider, &model_id, *u))
-        .sum();
-    let cost_state = if provider == AiProviderId::Ollama {
-        "local_zero"
-    } else {
-        "estimated"
-    };
-
-    if sql_over_limit {
-        let _ = settle_ai_budget(
-            &state.db,
-            &reservation,
-            &RecordAiCallArgs {
-                id: None,
-                tenant_id: &tenant_id,
-                site_id: audit_site_id,
-                scope_site_ids: audit_site_id.is_none().then_some(&quota_site_ids),
-                user_id: Some(&user.id),
-                feature: "copilot",
-                response_mode: Some(response_mode.as_str()),
-                provider_id: provider.as_str(),
-                model_id: &model_id,
-                input_tokens: total_input,
-                output_tokens: total_output,
-                cache_read_tokens: total_cache_read,
-                cache_write_tokens: total_cache_write,
-                cost_usd,
-                cost_state,
-                duration_ms,
-                error_code: Some("AI_COPILOT_SQL_REJECTED"),
-                created_at: None,
-            },
-            false,
-        );
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "The request needs too many queries; narrow the analytics question",
-        )
-        .with_error_code("AI_COPILOT_SQL_REJECTED")));
-    }
-
-    let Some(last_sql) = sql_results.last().cloned() else {
-        let (code, err_code, msg) = if sql_rejected {
-            (
-                TrpcCode::BadRequest,
-                "AI_COPILOT_SQL_REJECTED",
-                "Copilot analytics SQL was rejected; narrow the analytics question",
-            )
-        } else {
-            (
+        if usage_invalid {
+            settle_completion(
+                &db,
+                &reservation,
+                &RecordAiCallArgs {
+                    id: None,
+                    tenant_id: &tenant_id_owned,
+                    site_id: audit_site_id_owned.as_deref(),
+                    scope_site_ids: audit_site_id_owned.is_none().then_some(&quota_site_ids),
+                    user_id: Some(&user_id_owned),
+                    feature: "copilot",
+                    response_mode: Some(response_mode.as_str()),
+                    provider_id: provider.as_str(),
+                    model_id: &model_id,
+                    input_tokens: total_input,
+                    output_tokens: total_output,
+                    cache_read_tokens: total_cache_read,
+                    cache_write_tokens: total_cache_write,
+                    cost_usd: 0.0,
+                    cost_state: "unknown",
+                    duration_ms,
+                    error_code: Some("AI_PROVIDER_ERROR"),
+                    created_at: None,
+                },
+                true,
+            )?;
+            return Err(TrpcError::new(
                 TrpcCode::BadGateway,
-                "AI_PROVIDER_ERROR",
-                "Copilot requires a validated SQL result",
+                "Co-pilot provider returned no billable usage",
             )
+            .with_error_code("AI_PROVIDER_ERROR"));
+        }
+
+        let cost_usd: f64 = step_usages
+            .iter()
+            .map(|u| calculate_cost_usd(provider, &model_id, *u))
+            .sum();
+        let cost_state = if provider == AiProviderId::Ollama {
+            "local_zero"
+        } else {
+            "estimated"
         };
-        let _ = settle_ai_budget(
-            &state.db,
+
+        if sql_over_limit {
+            settle_completion(
+                &db,
+                &reservation,
+                &RecordAiCallArgs {
+                    id: None,
+                    tenant_id: &tenant_id_owned,
+                    site_id: audit_site_id_owned.as_deref(),
+                    scope_site_ids: audit_site_id_owned.is_none().then_some(&quota_site_ids),
+                    user_id: Some(&user_id_owned),
+                    feature: "copilot",
+                    response_mode: Some(response_mode.as_str()),
+                    provider_id: provider.as_str(),
+                    model_id: &model_id,
+                    input_tokens: total_input,
+                    output_tokens: total_output,
+                    cache_read_tokens: total_cache_read,
+                    cache_write_tokens: total_cache_write,
+                    cost_usd,
+                    cost_state,
+                    duration_ms,
+                    error_code: Some("AI_COPILOT_SQL_REJECTED"),
+                    created_at: None,
+                },
+                false,
+            )?;
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "The request needs too many queries; narrow the analytics question",
+            )
+            .with_error_code("AI_COPILOT_SQL_REJECTED"));
+        }
+
+        let Some(last_sql) = sql_results.last().cloned() else {
+            let (code, err_code, msg) = if sql_rejected {
+                (
+                    TrpcCode::BadRequest,
+                    "AI_COPILOT_SQL_REJECTED",
+                    "Copilot analytics SQL was rejected; narrow the analytics question",
+                )
+            } else {
+                (
+                    TrpcCode::BadGateway,
+                    "AI_PROVIDER_ERROR",
+                    "Copilot requires a validated SQL result",
+                )
+            };
+            settle_completion(
+                &db,
+                &reservation,
+                &RecordAiCallArgs {
+                    id: None,
+                    tenant_id: &tenant_id_owned,
+                    site_id: audit_site_id_owned.as_deref(),
+                    scope_site_ids: audit_site_id_owned.is_none().then_some(&quota_site_ids),
+                    user_id: Some(&user_id_owned),
+                    feature: "copilot",
+                    response_mode: Some(response_mode.as_str()),
+                    provider_id: provider.as_str(),
+                    model_id: &model_id,
+                    input_tokens: total_input,
+                    output_tokens: total_output,
+                    cache_read_tokens: total_cache_read,
+                    cache_write_tokens: total_cache_write,
+                    cost_usd,
+                    cost_state,
+                    duration_ms,
+                    error_code: Some(err_code),
+                    created_at: None,
+                },
+                false,
+            )?;
+            return Err(TrpcError::new(code, msg).with_error_code(err_code));
+        };
+
+        let audit_log_id = settle_completion(
+            &db,
             &reservation,
             &RecordAiCallArgs {
                 id: None,
-                tenant_id: &tenant_id,
-                site_id: audit_site_id,
-                scope_site_ids: audit_site_id.is_none().then_some(&quota_site_ids),
-                user_id: Some(&user.id),
+                tenant_id: &tenant_id_owned,
+                site_id: audit_site_id_owned.as_deref(),
+                scope_site_ids: audit_site_id_owned.is_none().then_some(&quota_site_ids),
+                user_id: Some(&user_id_owned),
                 feature: "copilot",
                 response_mode: Some(response_mode.as_str()),
                 provider_id: provider.as_str(),
@@ -1101,60 +1226,37 @@ pub async fn copilot_chat(
                 cost_usd,
                 cost_state,
                 duration_ms,
-                error_code: Some(err_code),
+                error_code: None,
                 created_at: None,
             },
             false,
-        );
-        return ProcedureOutcome::Handled(Err(TrpcError::new(code, msg).with_error_code(err_code)));
+        )?;
+
+        Ok(json!({
+            "sql": last_sql.sql,
+            "columns": last_sql.columns,
+            "rows": last_sql.rows,
+            "rowCount": last_sql.row_count,
+            "truncated": last_sql.truncated,
+            "chart": last_sql.chart,
+            "window": last_sql.window,
+            "answer": "",
+            "queries": sql_results,
+            "responseMode": response_mode.as_str(),
+            "costUsd": cost_usd,
+            "durationMs": duration_ms,
+            "provider": provider.as_str(),
+            "model": model_id,
+            "auditLogId": audit_log_id,
+        }))
+    })
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
-    let audit_log_id = match settle_ai_budget(
-        &state.db,
-        &reservation,
-        &RecordAiCallArgs {
-            id: None,
-            tenant_id: &tenant_id,
-            site_id: audit_site_id,
-            scope_site_ids: audit_site_id.is_none().then_some(&quota_site_ids),
-            user_id: Some(&user.id),
-            feature: "copilot",
-            response_mode: Some(response_mode.as_str()),
-            provider_id: provider.as_str(),
-            model_id: &model_id,
-            input_tokens: total_input,
-            output_tokens: total_output,
-            cache_read_tokens: total_cache_read,
-            cache_write_tokens: total_cache_write,
-            cost_usd,
-            cost_state,
-            duration_ms,
-            error_code: None,
-            created_at: None,
-        },
-        false,
-    ) {
-        Ok(id) => id,
-        Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
-    };
-
-    ok_json(json!({
-        "sql": last_sql.sql,
-        "columns": last_sql.columns,
-        "rows": last_sql.rows,
-        "rowCount": last_sql.row_count,
-        "truncated": last_sql.truncated,
-        "chart": last_sql.chart,
-        "window": last_sql.window,
-        "answer": "",
-        "queries": sql_results,
-        "responseMode": response_mode.as_str(),
-        "costUsd": cost_usd,
-        "durationMs": duration_ms,
-        "provider": provider.as_str(),
-        "model": model_id,
-        "auditLogId": audit_log_id,
-    }))
+    ok_json(payload)
 }
 
 // ============================================================================
@@ -1526,28 +1628,68 @@ pub async fn invoice_ocr_extract(
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
 
-    let started_at = Utc::now().timestamp_millis();
-    let textract_out = match call_textract_analyze_expense(
-        &upload.payload_base64,
-        &price_cfg.region,
-        price_cfg.usd_per_page,
-    )
-    .await
-    {
-        Ok(out) => out,
-        Err(err) => {
-            let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-            let rejected = err.is_definitive_rejection();
-            let cost_state = if rejected { "not_incurred" } else { "unknown" };
-            if let Err(se) = settle_ai_budget(
-                &state.db,
+    let db = state.db.clone();
+    let tenant_id_owned = tenant_id.clone();
+    let site_id_owned = site_id.to_string();
+    let user_id_owned = user.id.clone();
+    let payload_base64 = upload.payload_base64.clone();
+    let region = price_cfg.region.clone();
+    let usd_per_page = price_cfg.usd_per_page;
+
+    let (textract_out, ai_audit_log_id) = match run_detached_reserved(async move {
+        let started_at = Utc::now().timestamp_millis();
+        let textract_out =
+            match call_textract_analyze_expense(&payload_base64, &region, usd_per_page).await {
+                Ok(out) => out,
+                Err(err) => {
+                    let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+                    let rejected = err.is_definitive_rejection();
+                    let cost_state = if rejected { "not_incurred" } else { "unknown" };
+                    settle_completion(
+                        &db,
+                        &reservation,
+                        &RecordAiCallArgs {
+                            id: None,
+                            tenant_id: &tenant_id_owned,
+                            site_id: Some(&site_id_owned),
+                            scope_site_ids: None,
+                            user_id: Some(&user_id_owned),
+                            feature: "invoiceOcr",
+                            response_mode: None,
+                            provider_id: "textract",
+                            model_id: "aws-textract-analyze-expense",
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            cost_usd: 0.0,
+                            cost_state,
+                            duration_ms,
+                            error_code: Some("AI_PROVIDER_ERROR"),
+                            created_at: None,
+                        },
+                        !rejected,
+                    )?;
+                    let msg = if rejected {
+                        "Textract rejected the invoice request"
+                    } else {
+                        "Textract invoice extraction failed; billing requires reconciliation"
+                    };
+                    return Err(TrpcError::new(TrpcCode::BadGateway, msg)
+                        .with_error_code("AI_PROVIDER_ERROR"));
+                }
+            };
+
+        if !textract_out.cost_usd.is_finite() || textract_out.cost_usd <= 0.0 {
+            settle_completion(
+                &db,
                 &reservation,
                 &RecordAiCallArgs {
                     id: None,
-                    tenant_id: &tenant_id,
-                    site_id: Some(site_id),
+                    tenant_id: &tenant_id_owned,
+                    site_id: Some(&site_id_owned),
                     scope_site_ids: None,
-                    user_id: Some(&user.id),
+                    user_id: Some(&user_id_owned),
                     feature: "invoiceOcr",
                     response_mode: None,
                     provider_id: "textract",
@@ -1557,36 +1699,29 @@ pub async fn invoice_ocr_extract(
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,
                     cost_usd: 0.0,
-                    cost_state,
-                    duration_ms,
+                    cost_state: "unknown",
+                    duration_ms: textract_out.duration_ms,
                     error_code: Some("AI_PROVIDER_ERROR"),
                     created_at: None,
                 },
-                !rejected,
-            ) {
-                return ProcedureOutcome::Handled(Err(map_ai_err(se)));
-            }
-            let msg = if rejected {
-                "Textract rejected the invoice request"
-            } else {
-                "Textract invoice extraction failed; billing requires reconciliation"
-            };
-            return ProcedureOutcome::Handled(Err(
-                TrpcError::new(TrpcCode::BadGateway, msg).with_error_code("AI_PROVIDER_ERROR")
-            ));
+                true,
+            )?;
+            return Err(TrpcError::new(
+                TrpcCode::BadGateway,
+                "Textract returned an unpriceable page count",
+            )
+            .with_error_code("AI_PROVIDER_ERROR"));
         }
-    };
 
-    if !textract_out.cost_usd.is_finite() || textract_out.cost_usd <= 0.0 {
-        let _ = settle_ai_budget(
-            &state.db,
+        let ai_audit_log_id = settle_completion(
+            &db,
             &reservation,
             &RecordAiCallArgs {
                 id: None,
-                tenant_id: &tenant_id,
-                site_id: Some(site_id),
+                tenant_id: &tenant_id_owned,
+                site_id: Some(&site_id_owned),
                 scope_site_ids: None,
-                user_id: Some(&user.id),
+                user_id: Some(&user_id_owned),
                 feature: "invoiceOcr",
                 response_mode: None,
                 provider_id: "textract",
@@ -1595,48 +1730,20 @@ pub async fn invoice_ocr_extract(
                 output_tokens: 0,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
-                cost_usd: 0.0,
-                cost_state: "unknown",
+                cost_usd: textract_out.cost_usd,
+                cost_state: "estimated",
                 duration_ms: textract_out.duration_ms,
-                error_code: Some("AI_PROVIDER_ERROR"),
+                error_code: None,
                 created_at: None,
             },
-            true,
-        );
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadGateway,
-            "Textract returned an unpriceable page count",
-        )
-        .with_error_code("AI_PROVIDER_ERROR")));
-    }
-
-    let ai_audit_log_id = match settle_ai_budget(
-        &state.db,
-        &reservation,
-        &RecordAiCallArgs {
-            id: None,
-            tenant_id: &tenant_id,
-            site_id: Some(site_id),
-            scope_site_ids: None,
-            user_id: Some(&user.id),
-            feature: "invoiceOcr",
-            response_mode: None,
-            provider_id: "textract",
-            model_id: "aws-textract-analyze-expense",
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cost_usd: textract_out.cost_usd,
-            cost_state: "estimated",
-            duration_ms: textract_out.duration_ms,
-            error_code: None,
-            created_at: None,
-        },
-        false,
-    ) {
-        Ok(id) => id,
-        Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
+            false,
+        )?;
+        Ok((textract_out, ai_audit_log_id))
+    })
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
     let line_totals: Vec<Option<f64>> = textract_out
@@ -2295,144 +2402,185 @@ pub async fn extract_invoice_lines(
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
 
+    let db = state.db.clone();
+    let tenant_id_owned = tenant_id.clone();
+    let site_id_owned = ctx.site_id.clone();
+    let user_id_owned = user.id.clone();
+    let clean_base64_owned = clean_base64.to_string();
+    let mime_type_owned = input.mime_type.clone();
     let remote_cost = provider != AiProviderId::Ollama;
-    let started_at = Utc::now().timestamp_millis();
 
-    let raw_out = call_structured_json(
-        provider,
-        &model_id,
-        EXTRACT_INVOICE_SYSTEM_PROMPT,
-        EXTRACT_INVOICE_USER_PROMPT,
-        Some(FileAttachment {
-            base64: clean_base64,
-            mime_type: &input.mime_type,
-        }),
-        "extract_invoice_lines",
-        invoice_ocr_json_schema(),
-    )
-    .await;
+    let payload = match run_detached_reserved(async move {
+        let started_at = Utc::now().timestamp_millis();
 
-    let structured = match raw_out {
-        Ok(s) => s,
-        Err(err) => {
-            let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-            if let Some(domain) = err.to_domain_trpc_error() {
-                let _ = settle_ai_budget(
-                    &state.db,
+        let raw_out = call_structured_json(
+            provider,
+            &model_id,
+            EXTRACT_INVOICE_SYSTEM_PROMPT,
+            EXTRACT_INVOICE_USER_PROMPT,
+            Some(FileAttachment {
+                base64: &clean_base64_owned,
+                mime_type: &mime_type_owned,
+            }),
+            "extract_invoice_lines",
+            invoice_ocr_json_schema(),
+        )
+        .await;
+
+        let structured = match raw_out {
+            Ok(s) => s,
+            Err(err) => {
+                let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+                if let Some(domain) = err.to_domain_trpc_error() {
+                    settle_completion(
+                        &db,
+                        &reservation,
+                        &RecordAiCallArgs {
+                            id: None,
+                            tenant_id: &tenant_id_owned,
+                            site_id: site_id_owned.as_deref(),
+                            scope_site_ids: None,
+                            user_id: Some(&user_id_owned),
+                            feature: "invoiceOcr",
+                            response_mode: None,
+                            provider_id: provider.as_str(),
+                            model_id: &model_id,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            cache_read_tokens: 0,
+                            cache_write_tokens: 0,
+                            cost_usd: 0.0,
+                            cost_state: "not_incurred",
+                            duration_ms,
+                            error_code: Some("AI_OLLAMA_CLOUD_MODEL_REFUSED"),
+                            created_at: None,
+                        },
+                        false,
+                    )?;
+                    return Err(domain);
+                }
+                let (is_schema, usage_opt) = match &err {
+                    ProviderCallError::ParseFailure { usage, .. } => (true, *usage),
+                    _ => (false, None),
+                };
+                let error_code = if is_schema {
+                    "AI_VISION_PARSE_FAILED"
+                } else {
+                    "AI_PROVIDER_ERROR"
+                };
+                let u = usage_opt.unwrap_or_default();
+                let (cost_state, cost_usd, uncertain) = if !remote_cost {
+                    ("local_zero", 0.0, false)
+                } else if is_schema && has_usable_remote_usage(usage_opt.as_ref()) {
+                    (
+                        "estimated",
+                        calculate_cost_usd(provider, &model_id, u),
+                        false,
+                    )
+                } else if err.is_definitive_rejection() {
+                    ("not_incurred", 0.0, false)
+                } else {
+                    ("unknown", 0.0, true)
+                };
+                settle_completion(
+                    &db,
                     &reservation,
                     &RecordAiCallArgs {
                         id: None,
-                        tenant_id: &tenant_id,
-                        site_id: ctx.site_id.as_deref(),
+                        tenant_id: &tenant_id_owned,
+                        site_id: site_id_owned.as_deref(),
                         scope_site_ids: None,
-                        user_id: Some(&user.id),
+                        user_id: Some(&user_id_owned),
                         feature: "invoiceOcr",
                         response_mode: None,
                         provider_id: provider.as_str(),
                         model_id: &model_id,
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        cache_read_tokens: 0,
-                        cache_write_tokens: 0,
-                        cost_usd: 0.0,
-                        cost_state: "not_incurred",
+                        input_tokens: u.input_tokens,
+                        output_tokens: u.output_tokens,
+                        cache_read_tokens: u.cache_read_tokens,
+                        cache_write_tokens: u.cache_write_tokens,
+                        cost_usd,
+                        cost_state,
                         duration_ms,
-                        error_code: Some("AI_OLLAMA_CLOUD_MODEL_REFUSED"),
+                        error_code: Some(error_code),
                         created_at: None,
                     },
-                    false,
-                );
-                return ProcedureOutcome::Handled(Err(domain));
+                    uncertain,
+                )?;
+                return Err(TrpcError::new(
+                    if is_schema {
+                        TrpcCode::BadRequest
+                    } else {
+                        TrpcCode::BadGateway
+                    },
+                    if is_schema {
+                        "Invoice could not be parsed"
+                    } else {
+                        "Vision provider call failed"
+                    },
+                )
+                .with_error_code(error_code));
             }
-            let (is_schema, usage_opt) = match &err {
-                ProviderCallError::ParseFailure { usage, .. } => (true, *usage),
-                _ => (false, None),
-            };
-            let error_code = if is_schema {
-                "AI_VISION_PARSE_FAILED"
-            } else {
-                "AI_PROVIDER_ERROR"
-            };
-            let u = usage_opt.unwrap_or_default();
-            let (cost_state, cost_usd, uncertain) = if !remote_cost {
-                ("local_zero", 0.0, false)
-            } else if is_schema && has_usable_remote_usage(usage_opt.as_ref()) {
-                (
-                    "estimated",
-                    calculate_cost_usd(provider, &model_id, u),
-                    false,
-                )
-            } else if err.is_definitive_rejection() {
-                ("not_incurred", 0.0, false)
-            } else {
-                ("unknown", 0.0, true)
-            };
-            let _ = settle_ai_budget(
-                &state.db,
-                &reservation,
-                &RecordAiCallArgs {
-                    id: None,
-                    tenant_id: &tenant_id,
-                    site_id: ctx.site_id.as_deref(),
-                    scope_site_ids: None,
-                    user_id: Some(&user.id),
-                    feature: "invoiceOcr",
-                    response_mode: None,
-                    provider_id: provider.as_str(),
-                    model_id: &model_id,
-                    input_tokens: u.input_tokens,
-                    output_tokens: u.output_tokens,
-                    cache_read_tokens: u.cache_read_tokens,
-                    cache_write_tokens: u.cache_write_tokens,
-                    cost_usd,
-                    cost_state,
-                    duration_ms,
-                    error_code: Some(error_code),
-                    created_at: None,
-                },
-                uncertain,
-            );
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                if is_schema {
-                    TrpcCode::BadRequest
-                } else {
-                    TrpcCode::BadGateway
-                },
-                if is_schema {
-                    "Invoice could not be parsed"
-                } else {
-                    "Vision provider call failed"
-                },
-            )
-            .with_error_code(error_code)));
-        }
-    };
+        };
 
-    let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-    let usage = structured.usage.unwrap_or_default();
-    let invoice: InvoiceOcrDto = match serde_json::from_value(structured.object) {
-        Ok(inv) => inv,
-        Err(_) => {
-            let (cost_state, cost_usd, uncertain) = if !remote_cost {
-                ("local_zero", 0.0, false)
-            } else if has_usable_remote_usage(structured.usage.as_ref()) {
-                (
-                    "estimated",
-                    calculate_cost_usd(provider, &model_id, usage),
-                    false,
-                )
-            } else {
-                ("unknown", 0.0, true)
-            };
-            let _ = settle_ai_budget(
-                &state.db,
+        let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+        let usage = structured.usage.unwrap_or_default();
+        let invoice: InvoiceOcrDto = match serde_json::from_value(structured.object) {
+            Ok(inv) => inv,
+            Err(_) => {
+                let (cost_state, cost_usd, uncertain) = if !remote_cost {
+                    ("local_zero", 0.0, false)
+                } else if has_usable_remote_usage(structured.usage.as_ref()) {
+                    (
+                        "estimated",
+                        calculate_cost_usd(provider, &model_id, usage),
+                        false,
+                    )
+                } else {
+                    ("unknown", 0.0, true)
+                };
+                settle_completion(
+                    &db,
+                    &reservation,
+                    &RecordAiCallArgs {
+                        id: None,
+                        tenant_id: &tenant_id_owned,
+                        site_id: site_id_owned.as_deref(),
+                        scope_site_ids: None,
+                        user_id: Some(&user_id_owned),
+                        feature: "invoiceOcr",
+                        response_mode: None,
+                        provider_id: provider.as_str(),
+                        model_id: &model_id,
+                        input_tokens: usage.input_tokens,
+                        output_tokens: usage.output_tokens,
+                        cache_read_tokens: usage.cache_read_tokens,
+                        cache_write_tokens: usage.cache_write_tokens,
+                        cost_usd,
+                        cost_state,
+                        duration_ms,
+                        error_code: Some("AI_VISION_PARSE_FAILED"),
+                        created_at: None,
+                    },
+                    uncertain,
+                )?;
+                return Err(
+                    TrpcError::new(TrpcCode::BadRequest, "Invoice could not be parsed")
+                        .with_error_code("AI_VISION_PARSE_FAILED"),
+                );
+            }
+        };
+
+        if remote_cost && !has_usable_remote_usage(structured.usage.as_ref()) {
+            settle_completion(
+                &db,
                 &reservation,
                 &RecordAiCallArgs {
                     id: None,
-                    tenant_id: &tenant_id,
-                    site_id: ctx.site_id.as_deref(),
+                    tenant_id: &tenant_id_owned,
+                    site_id: site_id_owned.as_deref(),
                     scope_site_ids: None,
-                    user_id: Some(&user.id),
+                    user_id: Some(&user_id_owned),
                     feature: "invoiceOcr",
                     response_mode: None,
                     provider_id: provider.as_str(),
@@ -2441,32 +2589,35 @@ pub async fn extract_invoice_lines(
                     output_tokens: usage.output_tokens,
                     cache_read_tokens: usage.cache_read_tokens,
                     cache_write_tokens: usage.cache_write_tokens,
-                    cost_usd,
-                    cost_state,
+                    cost_usd: 0.0,
+                    cost_state: "unknown",
                     duration_ms,
-                    error_code: Some("AI_VISION_PARSE_FAILED"),
+                    error_code: Some("AI_PROVIDER_ERROR"),
                     created_at: None,
                 },
-                uncertain,
-            );
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                TrpcCode::BadRequest,
-                "Invoice could not be parsed",
+                true,
+            )?;
+            return Err(TrpcError::new(
+                TrpcCode::BadGateway,
+                "Vision provider returned missing or unpriceable token usage",
             )
-            .with_error_code("AI_VISION_PARSE_FAILED")));
+            .with_error_code("AI_PROVIDER_ERROR"));
         }
-    };
 
-    if remote_cost && !has_usable_remote_usage(structured.usage.as_ref()) {
-        let _ = settle_ai_budget(
-            &state.db,
+        let cost_usd = if remote_cost {
+            calculate_cost_usd(provider, &model_id, usage)
+        } else {
+            0.0
+        };
+        let audit_log_id = settle_completion(
+            &db,
             &reservation,
             &RecordAiCallArgs {
                 id: None,
-                tenant_id: &tenant_id,
-                site_id: ctx.site_id.as_deref(),
+                tenant_id: &tenant_id_owned,
+                site_id: site_id_owned.as_deref(),
                 scope_site_ids: None,
-                user_id: Some(&user.id),
+                user_id: Some(&user_id_owned),
                 feature: "invoiceOcr",
                 response_mode: None,
                 provider_id: provider.as_str(),
@@ -2475,67 +2626,35 @@ pub async fn extract_invoice_lines(
                 output_tokens: usage.output_tokens,
                 cache_read_tokens: usage.cache_read_tokens,
                 cache_write_tokens: usage.cache_write_tokens,
-                cost_usd: 0.0,
-                cost_state: "unknown",
+                cost_usd,
+                cost_state: if remote_cost {
+                    "estimated"
+                } else {
+                    "local_zero"
+                },
                 duration_ms,
-                error_code: Some("AI_PROVIDER_ERROR"),
+                error_code: None,
                 created_at: None,
             },
-            true,
-        );
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadGateway,
-            "Vision provider returned missing or unpriceable token usage",
-        )
-        .with_error_code("AI_PROVIDER_ERROR")));
-    }
+            false,
+        )?;
 
-    let cost_usd = if remote_cost {
-        calculate_cost_usd(provider, &model_id, usage)
-    } else {
-        0.0
-    };
-    let audit_log_id = match settle_ai_budget(
-        &state.db,
-        &reservation,
-        &RecordAiCallArgs {
-            id: None,
-            tenant_id: &tenant_id,
-            site_id: ctx.site_id.as_deref(),
-            scope_site_ids: None,
-            user_id: Some(&user.id),
-            feature: "invoiceOcr",
-            response_mode: None,
-            provider_id: provider.as_str(),
-            model_id: &model_id,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
-            cost_usd,
-            cost_state: if remote_cost {
-                "estimated"
-            } else {
-                "local_zero"
-            },
-            duration_ms,
-            error_code: None,
-            created_at: None,
-        },
-        false,
-    ) {
-        Ok(id) => id,
-        Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
+        Ok(json!({
+            "invoice": invoice,
+            "costUsd": cost_usd,
+            "durationMs": duration_ms,
+            "provider": provider.as_str(),
+            "model": model_id,
+            "auditLogId": audit_log_id,
+        }))
+    })
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
-    ok_json(json!({
-        "invoice": invoice,
-        "costUsd": cost_usd,
-        "durationMs": duration_ms,
-        "provider": provider.as_str(),
-        "model": model_id,
-        "auditLogId": audit_log_id,
-    }))
+    ok_json(payload)
 }
 
 // ============================================================================
@@ -3077,7 +3196,7 @@ pub async fn transcribe_audio(
         .default_transcription_model_id()
         .unwrap_or_else(|| provider.default_model_id());
     let per_minute_usd = transcription_price_per_minute(provider, model_id);
-    let price_audio = |secs: Option<f64>| -> Option<f64> {
+    let price_audio = move |secs: Option<f64>| -> Option<f64> {
         let s = secs?;
         let ppm = per_minute_usd?;
         if !s.is_finite() || s <= 0.0 || !ppm.is_finite() || ppm <= 0.0 {
@@ -3097,44 +3216,99 @@ pub async fn transcribe_audio(
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
 
-    let started_at = Utc::now().timestamp_millis();
-    let out = match call_openai_transcription(model_id, &audio_bytes, &input.mime_type).await {
-        Ok(v) => v,
-        Err(err) => {
-            let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-            let (is_parse, reported_secs) = match &err {
-                ProviderCallError::ParseFailure {
-                    audio_duration_seconds,
-                    ..
-                } => (true, *audio_duration_seconds),
-                _ => (false, None),
-            };
-            let err_code = if is_parse {
-                "AI_VOICE_PARSE_FAILED"
-            } else {
-                "AI_PROVIDER_ERROR"
-            };
-            let (cost_state, cost_usd, uncertain) =
-                if is_parse && let Some(c) = price_audio(reported_secs) {
-                    ("estimated", c, false)
-                } else if err.is_definitive_rejection() {
-                    ("not_incurred", 0.0, false)
-                } else {
-                    ("unknown", 0.0, true)
+    let db = state.db.clone();
+    let tenant_id_owned = tenant_id.clone();
+    let site_id_owned = ctx.site_id.clone();
+    let user_id_owned = user.id.clone();
+    let mime_type_owned = input.mime_type.clone();
+
+    let payload = match run_detached_reserved(async move {
+        let started_at = Utc::now().timestamp_millis();
+        let out = match call_openai_transcription(model_id, &audio_bytes, &mime_type_owned).await {
+            Ok(v) => v,
+            Err(err) => {
+                let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+                let (is_parse, reported_secs) = match &err {
+                    ProviderCallError::ParseFailure {
+                        audio_duration_seconds,
+                        ..
+                    } => (true, *audio_duration_seconds),
+                    _ => (false, None),
                 };
-            let rounded_secs = reported_secs
+                let err_code = if is_parse {
+                    "AI_VOICE_PARSE_FAILED"
+                } else {
+                    "AI_PROVIDER_ERROR"
+                };
+                let (cost_state, cost_usd, uncertain) =
+                    if is_parse && let Some(c) = price_audio(reported_secs) {
+                        ("estimated", c, false)
+                    } else if err.is_definitive_rejection() {
+                        ("not_incurred", 0.0, false)
+                    } else {
+                        ("unknown", 0.0, true)
+                    };
+                let rounded_secs = reported_secs
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+                    .map(|s| s.round() as i64)
+                    .unwrap_or(0);
+                settle_completion(
+                    &db,
+                    &reservation,
+                    &RecordAiCallArgs {
+                        id: None,
+                        tenant_id: &tenant_id_owned,
+                        site_id: site_id_owned.as_deref(),
+                        scope_site_ids: None,
+                        user_id: Some(&user_id_owned),
+                        feature: "voiceTranscribe",
+                        response_mode: None,
+                        provider_id: provider.as_str(),
+                        model_id,
+                        input_tokens: rounded_secs,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        cost_usd,
+                        cost_state,
+                        duration_ms,
+                        error_code: Some(err_code),
+                        created_at: None,
+                    },
+                    uncertain,
+                )?;
+                return Err(TrpcError::new(
+                    if is_parse {
+                        TrpcCode::BadRequest
+                    } else {
+                        TrpcCode::BadGateway
+                    },
+                    if is_parse {
+                        "Voice transcription could not be parsed"
+                    } else {
+                        "Voice provider call failed"
+                    },
+                )
+                .with_error_code(err_code));
+            }
+        };
+
+        let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+        let Some(cost_usd) = price_audio(out.duration_seconds) else {
+            let rounded_secs = out
+                .duration_seconds
                 .filter(|s| s.is_finite() && *s >= 0.0)
                 .map(|s| s.round() as i64)
                 .unwrap_or(0);
-            let _ = settle_ai_budget(
-                &state.db,
+            settle_completion(
+                &db,
                 &reservation,
                 &RecordAiCallArgs {
                     id: None,
-                    tenant_id: &tenant_id,
-                    site_id: ctx.site_id.as_deref(),
+                    tenant_id: &tenant_id_owned,
+                    site_id: site_id_owned.as_deref(),
                     scope_site_ids: None,
-                    user_id: Some(&user.id),
+                    user_id: Some(&user_id_owned),
                     feature: "voiceTranscribe",
                     response_mode: None,
                     provider_id: provider.as_str(),
@@ -3143,109 +3317,66 @@ pub async fn transcribe_audio(
                     output_tokens: 0,
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,
-                    cost_usd,
-                    cost_state,
+                    cost_usd: 0.0,
+                    cost_state: "unknown",
                     duration_ms,
-                    error_code: Some(err_code),
+                    error_code: Some("AI_PROVIDER_ERROR"),
                     created_at: None,
                 },
-                uncertain,
-            );
-            return ProcedureOutcome::Handled(Err(TrpcError::new(
-                if is_parse {
-                    TrpcCode::BadRequest
-                } else {
-                    TrpcCode::BadGateway
-                },
-                if is_parse {
-                    "Voice transcription could not be parsed"
-                } else {
-                    "Voice provider call failed"
-                },
+                true,
+            )?;
+            return Err(TrpcError::new(
+                TrpcCode::BadGateway,
+                "Voice provider returned unpriceable audio duration",
             )
-            .with_error_code(err_code)));
-        }
-    };
+            .with_error_code("AI_PROVIDER_ERROR"));
+        };
 
-    let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-    let Some(cost_usd) = price_audio(out.duration_seconds) else {
-        let rounded_secs = out
-            .duration_seconds
-            .filter(|s| s.is_finite() && *s >= 0.0)
-            .map(|s| s.round() as i64)
-            .unwrap_or(0);
-        let _ = settle_ai_budget(
-            &state.db,
+        let audio_secs = out.duration_seconds.unwrap_or(0.0);
+        let audit_log_id = settle_completion(
+            &db,
             &reservation,
             &RecordAiCallArgs {
                 id: None,
-                tenant_id: &tenant_id,
-                site_id: ctx.site_id.as_deref(),
+                tenant_id: &tenant_id_owned,
+                site_id: site_id_owned.as_deref(),
                 scope_site_ids: None,
-                user_id: Some(&user.id),
+                user_id: Some(&user_id_owned),
                 feature: "voiceTranscribe",
                 response_mode: None,
                 provider_id: provider.as_str(),
                 model_id,
-                input_tokens: rounded_secs,
+                input_tokens: audio_secs.round() as i64,
                 output_tokens: 0,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
-                cost_usd: 0.0,
-                cost_state: "unknown",
+                cost_usd,
+                cost_state: "estimated",
                 duration_ms,
-                error_code: Some("AI_PROVIDER_ERROR"),
+                error_code: None,
                 created_at: None,
             },
-            true,
-        );
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadGateway,
-            "Voice provider returned unpriceable audio duration",
-        )
-        .with_error_code("AI_PROVIDER_ERROR")));
+            false,
+        )?;
+
+        Ok(json!({
+            "transcript": out.transcript,
+            "language": out.language,
+            "audioDurationSeconds": audio_secs,
+            "costUsd": cost_usd,
+            "durationMs": duration_ms,
+            "provider": provider.as_str(),
+            "model": model_id,
+            "auditLogId": audit_log_id,
+        }))
+    })
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
-    let audio_secs = out.duration_seconds.unwrap_or(0.0);
-    let audit_log_id = match settle_ai_budget(
-        &state.db,
-        &reservation,
-        &RecordAiCallArgs {
-            id: None,
-            tenant_id: &tenant_id,
-            site_id: ctx.site_id.as_deref(),
-            scope_site_ids: None,
-            user_id: Some(&user.id),
-            feature: "voiceTranscribe",
-            response_mode: None,
-            provider_id: provider.as_str(),
-            model_id,
-            input_tokens: audio_secs.round() as i64,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cost_usd,
-            cost_state: "estimated",
-            duration_ms,
-            error_code: None,
-            created_at: None,
-        },
-        false,
-    ) {
-        Ok(id) => id,
-        Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
-    };
-
-    ok_json(json!({
-        "transcript": out.transcript,
-        "language": out.language,
-        "audioDurationSeconds": audio_secs,
-        "costUsd": cost_usd,
-        "durationMs": duration_ms,
-        "provider": provider.as_str(),
-        "model": model_id,
-        "auditLogId": audit_log_id,
-    }))
+    ok_json(payload)
 }
 
 // ============================================================================
@@ -3482,7 +3613,16 @@ pub async fn parse_cart_command(
         match serde_json::from_value::<ParsedVoiceCartCommand>(structured.object) {
             Ok(p)
                 if matches!(p.confidence.as_str(), "high" | "medium" | "low")
-                    && p.items.len() <= 50 =>
+                    && p.items.len() <= 50
+                    && p.items.iter().all(|item| {
+                        let hint_len = item.product_hint.trim().chars().count();
+                        (1..=200).contains(&hint_len)
+                            && item.quantity.is_none_or(f64::is_finite)
+                            && item
+                                .note
+                                .as_deref()
+                                .is_none_or(|n| n.chars().count() <= 200)
+                    }) =>
             {
                 p
             }
@@ -3796,75 +3936,119 @@ pub async fn complete_test(state: &AppState, ctx: &RequestContext) -> ProcedureO
         Err(e) => return ProcedureOutcome::Handled(Err(map_ai_err(e))),
     };
 
-    let started_at = Utc::now().timestamp_millis();
-    let out = match call_text_completion(
-        provider,
-        &model_id,
-        Some("You are the connection-test endpoint of the Puntovivo POS. Reply with a one-line confirmation."),
-        "Reply with the single word: pong",
-        32,
-    )
-    .await
-    {
-        Ok(v) => v,
-        Err(err) => {
-            let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-            let cloud_refused = err.is_ollama_cloud_refusal();
-            let not_incurred = err.is_definitive_rejection();
-            let uncertain = provider != AiProviderId::Ollama && !not_incurred;
-            let cost_state = if cloud_refused {
-                "not_incurred"
-            } else if provider == AiProviderId::Ollama {
-                "local_zero"
-            } else if not_incurred {
-                "not_incurred"
-            } else {
-                "unknown"
-            };
-            let _ = settle_ai_budget(
-                &state.db,
+    let db = state.db.clone();
+    let tenant_id_owned = tenant_id.clone();
+    let site_id_owned = ctx.site_id.clone();
+    let user_id_owned = user.id.clone();
+
+    let payload = match run_detached_reserved(async move {
+        let started_at = Utc::now().timestamp_millis();
+        let out = match call_text_completion(
+            provider,
+            &model_id,
+            Some("You are the connection-test endpoint of the Puntovivo POS. Reply with a one-line confirmation."),
+            "Reply with the single word: pong",
+            32,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+                let cloud_refused = err.is_ollama_cloud_refusal();
+                let not_incurred = err.is_definitive_rejection();
+                let uncertain = provider != AiProviderId::Ollama && !not_incurred;
+                let cost_state = if cloud_refused {
+                    "not_incurred"
+                } else if provider == AiProviderId::Ollama {
+                    "local_zero"
+                } else if not_incurred {
+                    "not_incurred"
+                } else {
+                    "unknown"
+                };
+                settle_completion(
+                    &db,
+                    &reservation,
+                    &RecordAiCallArgs {
+                        id: None,
+                        tenant_id: &tenant_id_owned,
+                        site_id: site_id_owned.as_deref(),
+                        scope_site_ids: None,
+                        user_id: Some(&user_id_owned),
+                        feature: "completeTest",
+                        response_mode: None,
+                        provider_id: provider.as_str(),
+                        model_id: &model_id,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        cache_read_tokens: 0,
+                        cache_write_tokens: 0,
+                        cost_usd: 0.0,
+                        cost_state,
+                        duration_ms,
+                        error_code: Some(err.error_code("AI_PROVIDER_ERROR")),
+                        created_at: None,
+                    },
+                    uncertain,
+                )?;
+                return Err(err.to_domain_trpc_error().unwrap_or_else(|| {
+                    TrpcError::new(TrpcCode::BadGateway, "AI provider call failed")
+                        .with_error_code("AI_PROVIDER_ERROR")
+                }));
+            }
+        };
+
+        let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
+        let usage = out.usage.unwrap_or_default();
+        if provider != AiProviderId::Ollama && !has_usable_remote_usage(out.usage.as_ref()) {
+            settle_completion(
+                &db,
                 &reservation,
                 &RecordAiCallArgs {
                     id: None,
-                    tenant_id: &tenant_id,
-                    site_id: ctx.site_id.as_deref(),
+                    tenant_id: &tenant_id_owned,
+                    site_id: site_id_owned.as_deref(),
                     scope_site_ids: None,
-                    user_id: Some(&user.id),
+                    user_id: Some(&user_id_owned),
                     feature: "completeTest",
                     response_mode: None,
                     provider_id: provider.as_str(),
                     model_id: &model_id,
-                    input_tokens: 0,
-                    output_tokens: 0,
-                    cache_read_tokens: 0,
-                    cache_write_tokens: 0,
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cache_read_tokens: usage.cache_read_tokens,
+                    cache_write_tokens: usage.cache_write_tokens,
                     cost_usd: 0.0,
-                    cost_state,
+                    cost_state: "unknown",
                     duration_ms,
-                    error_code: Some(err.error_code("AI_PROVIDER_ERROR")),
+                    error_code: Some("AI_PROVIDER_ERROR"),
                     created_at: None,
                 },
-                uncertain,
-            );
-            return ProcedureOutcome::Handled(Err(err.to_domain_trpc_error().unwrap_or_else(|| {
-                TrpcError::new(TrpcCode::BadGateway, "AI provider call failed")
-                    .with_error_code("AI_PROVIDER_ERROR")
-            })));
+                true,
+            )?;
+            return Err(TrpcError::new(
+                TrpcCode::BadGateway,
+                "AI provider returned no billable usage",
+            )
+            .with_error_code("AI_PROVIDER_ERROR"));
         }
-    };
 
-    let duration_ms = (Utc::now().timestamp_millis() - started_at).max(0);
-    let usage = out.usage.unwrap_or_default();
-    if provider != AiProviderId::Ollama && !has_usable_remote_usage(out.usage.as_ref()) {
-        let _ = settle_ai_budget(
-            &state.db,
+        let cost_usd = calculate_cost_usd(provider, &model_id, usage);
+        let cost_state = if provider == AiProviderId::Ollama {
+            "local_zero"
+        } else {
+            "estimated"
+        };
+        settle_completion(
+            &db,
             &reservation,
             &RecordAiCallArgs {
                 id: None,
-                tenant_id: &tenant_id,
-                site_id: ctx.site_id.as_deref(),
+                tenant_id: &tenant_id_owned,
+                site_id: site_id_owned.as_deref(),
                 scope_site_ids: None,
-                user_id: Some(&user.id),
+                user_id: Some(&user_id_owned),
                 feature: "completeTest",
                 response_mode: None,
                 provider_id: provider.as_str(),
@@ -3873,62 +4057,30 @@ pub async fn complete_test(state: &AppState, ctx: &RequestContext) -> ProcedureO
                 output_tokens: usage.output_tokens,
                 cache_read_tokens: usage.cache_read_tokens,
                 cache_write_tokens: usage.cache_write_tokens,
-                cost_usd: 0.0,
-                cost_state: "unknown",
+                cost_usd,
+                cost_state,
                 duration_ms,
-                error_code: Some("AI_PROVIDER_ERROR"),
+                error_code: None,
                 created_at: None,
             },
-            true,
-        );
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::BadGateway,
-            "AI provider returned no billable usage",
-        )
-        .with_error_code("AI_PROVIDER_ERROR")));
-    }
+            false,
+        )?;
 
-    let cost_usd = calculate_cost_usd(provider, &model_id, usage);
-    let cost_state = if provider == AiProviderId::Ollama {
-        "local_zero"
-    } else {
-        "estimated"
+        Ok(json!({
+            "text": out.text,
+            "costUsd": cost_usd,
+            "durationMs": duration_ms,
+            "provider": provider.as_str(),
+            "model": model_id,
+        }))
+    })
+    .await
+    {
+        Ok(p) => p,
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
-    if let Err(e) = settle_ai_budget(
-        &state.db,
-        &reservation,
-        &RecordAiCallArgs {
-            id: None,
-            tenant_id: &tenant_id,
-            site_id: ctx.site_id.as_deref(),
-            scope_site_ids: None,
-            user_id: Some(&user.id),
-            feature: "completeTest",
-            response_mode: None,
-            provider_id: provider.as_str(),
-            model_id: &model_id,
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cache_read_tokens: usage.cache_read_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
-            cost_usd,
-            cost_state,
-            duration_ms,
-            error_code: None,
-            created_at: None,
-        },
-        false,
-    ) {
-        return ProcedureOutcome::Handled(Err(map_ai_err(e)));
-    }
 
-    ok_json(json!({
-        "text": out.text,
-        "costUsd": cost_usd,
-        "durationMs": duration_ms,
-        "provider": provider.as_str(),
-        "model": model_id,
-    }))
+    ok_json(payload)
 }
 
 // ============================================================================

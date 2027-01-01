@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::customers::{CreateCustomerInput, create_customer_tx};
+use crate::customers::{CreateCustomerInput, CustomerSyncContext, create_customer_with_sync_tx};
 use crate::inventory_write::{RecordEntryArgs, record_inventory_entry_tx};
 use crate::money::round_money;
 use crate::products_write::{
@@ -1391,7 +1391,14 @@ fn create_product_for_import_tx(
     )
     .map_err(|_| ProductRowCreateError::Failed)?;
 
-    let sync_payload = json!({
+    let tax_components = json!([{
+        "componentKey": comp_key,
+        "vatRateId": vat_rate_id,
+        "taxKind": tax_kind,
+        "taxRate": tax_rate,
+        "position": 0,
+    }]);
+    let mut sync_payload = json!({
         "id": id,
         "name": row.name,
         "sku": row.sku,
@@ -1434,6 +1441,9 @@ fn create_product_for_import_tx(
             "isBase": true,
         }],
     });
+    if let Some(obj) = sync_payload.as_object_mut() {
+        obj.insert("taxComponents".to_string(), tax_components);
+    }
     enqueue_sync_in_tx(
         &tx,
         &EnqueueSyncArgs {
@@ -1474,8 +1484,14 @@ pub fn commit_launch_product_import(
         let now = now_iso_utc();
         let default_unit_id = {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let uid = get_or_create_default_unit_id_in_tx(&tx, actor.tenant_id, &now)
-                .map_err(|e| LaunchMigrationError::BadRequest(format!("{e:?}")))?;
+            let uid = get_or_create_default_unit_id_in_tx(&tx, actor.tenant_id, &now).map_err(
+                |e| match e {
+                    ProductWriteError::Db(db_err) => LaunchMigrationError::Db(db_err),
+                    _ => LaunchMigrationError::BadRequest(
+                        "Failed to resolve default unit".to_string(),
+                    ),
+                },
+            )?;
             tx.commit()?;
             uid
         };
@@ -2074,11 +2090,16 @@ pub fn commit_launch_customer_import(
         }
         raw_sync.insert("isActive".to_string(), json!(true));
 
-        match create_customer_tx(
+        match create_customer_with_sync_tx(
             conn,
             actor.tenant_id,
             &create_input,
             &Value::Object(raw_sync),
+            CustomerSyncContext {
+                device_id: actor.device_id,
+                idempotency_key: actor.idempotency_key,
+                operation_id: actor.operation_id,
+            },
         ) {
             Ok(created) => {
                 imported_rows.push(PartyImportedRow {

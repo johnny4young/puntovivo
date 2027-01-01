@@ -313,11 +313,34 @@ fn validate_customer_catalog_code(
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CustomerSyncContext<'a> {
+    pub device_id: Option<&'a str>,
+    pub idempotency_key: Option<&'a str>,
+    pub operation_id: Option<&'a str>,
+}
+
 pub fn create_customer_tx(
     conn: &mut Connection,
     tenant_id: &str,
     input: &CreateCustomerInput,
     raw_sync_data: &Value,
+) -> Result<CustomerRow, CustomerMutationError> {
+    create_customer_with_sync_tx(
+        conn,
+        tenant_id,
+        input,
+        raw_sync_data,
+        CustomerSyncContext::default(),
+    )
+}
+
+pub fn create_customer_with_sync_tx(
+    conn: &mut Connection,
+    tenant_id: &str,
+    input: &CreateCustomerInput,
+    raw_sync_data: &Value,
+    sync_ctx: CustomerSyncContext<'_>,
 ) -> Result<CustomerRow, CustomerMutationError> {
     let identification_type_code = validate_customer_catalog_code(
         conn,
@@ -419,9 +442,9 @@ pub fn create_customer_tx(
             entity_id: &id,
             operation: "create",
             data: &sync_payload,
-            device_id: None,
-            idempotency_key: None,
-            operation_id: None,
+            device_id: sync_ctx.device_id,
+            idempotency_key: sync_ctx.idempotency_key,
+            operation_id: sync_ctx.operation_id,
         },
     )?;
 

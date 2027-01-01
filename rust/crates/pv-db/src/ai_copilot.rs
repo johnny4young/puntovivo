@@ -45,6 +45,8 @@ const FORBIDDEN_SQL_WORDS: &[&str] = &[
     "release",
     "load_extension",
     "readfile",
+    "zeroblob",
+    "randomblob",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -364,7 +366,6 @@ fn match_keyword_at(lower: &str, index: usize) -> Option<(&'static str, usize)> 
 fn from_clause_sources(inspected: &str) -> Vec<String> {
     let lower = inspected.to_ascii_lowercase();
     let words = extract_ascii_words_lower(&lower);
-    let bytes = lower.as_bytes();
     let mut sources = Vec::new();
 
     for (_, end, word) in words {
@@ -374,8 +375,7 @@ fn from_clause_sources(inspected: &str) -> Vec<String> {
         let mut depth: usize = 0;
         let mut current = String::new();
         let mut index = end;
-        while index < bytes.len() {
-            let ch = bytes[index] as char;
+        while let Some(ch) = lower[index..].chars().next() {
             if ch == '(' {
                 depth += 1;
             } else if ch == ')' {
@@ -388,10 +388,12 @@ fn from_clause_sources(inspected: &str) -> Vec<String> {
                 if ch == ',' {
                     sources.push(current.trim().to_string());
                     current.clear();
-                    index += 1;
+                    index += ch.len_utf8();
                     continue;
                 }
-                if let Some((kw, len)) = match_keyword_at(&lower, index) {
+                if ch.is_ascii()
+                    && let Some((kw, len)) = match_keyword_at(&lower, index)
+                {
                     if kw == "join" {
                         sources.push(current.trim().to_string());
                         current.clear();
@@ -402,7 +404,7 @@ fn from_clause_sources(inspected: &str) -> Vec<String> {
                 }
             }
             current.push(ch);
-            index += 1;
+            index += ch.len_utf8();
         }
         sources.push(current.trim().to_string());
     }
@@ -546,10 +548,20 @@ impl IdentityProjection {
             return text.to_string();
         }
         let text_chars: Vec<char> = text.chars().collect();
-        let lower_chars: Vec<char> = text_chars
-            .iter()
-            .map(|c| c.to_lowercase().next().unwrap_or(*c))
-            .collect();
+        // Track each lowercased char back to its source char index so multi-char
+        // Unicode lowercase expansions (e.g. U+0130 'İ' -> 'i' + U+0307) match cleanly.
+        let mut lower_chars: Vec<char> = Vec::with_capacity(text_chars.len());
+        let mut lower_orig_idx: Vec<usize> = Vec::with_capacity(text_chars.len());
+        let mut orig_to_lower_start: Vec<usize> = Vec::with_capacity(text_chars.len() + 1);
+        for (orig_idx, &c) in text_chars.iter().enumerate() {
+            orig_to_lower_start.push(lower_chars.len());
+            for lc in c.to_lowercase() {
+                lower_chars.push(lc);
+                lower_orig_idx.push(orig_idx);
+            }
+        }
+        orig_to_lower_start.push(lower_chars.len());
+
         let needles_chars: Vec<(Vec<char>, &str)> = self
             .sorted_needles
             .iter()
@@ -560,20 +572,29 @@ impl IdentityProjection {
         let mut i = 0;
         while i < text_chars.len() {
             let prev_is_word = i > 0 && is_word_char(text_chars[i - 1]);
+            let lower_start = orig_to_lower_start[i];
             let mut matched: Option<(usize, String)> = None;
             if !prev_is_word {
                 for (needle, _) in &needles_chars {
                     let nlen = needle.len();
-                    if nlen == 0 || i + nlen > lower_chars.len() {
+                    if nlen == 0 || lower_start + nlen > lower_chars.len() {
                         continue;
                     }
+                    let lower_end = lower_start + nlen;
+                    // Match must end on an original char boundary (not mid-expansion).
+                    if lower_end < lower_chars.len()
+                        && lower_orig_idx[lower_end] == lower_orig_idx[lower_end - 1]
+                    {
+                        continue;
+                    }
+                    let orig_end = lower_orig_idx[lower_end - 1] + 1;
                     let after_is_word =
-                        i + nlen < text_chars.len() && is_word_char(text_chars[i + nlen]);
+                        orig_end < text_chars.len() && is_word_char(text_chars[orig_end]);
                     if after_is_word {
                         continue;
                     }
-                    if lower_chars[i..i + nlen] == needle[..] {
-                        let raw_match: String = text_chars[i..i + nlen].iter().collect();
+                    if lower_chars[lower_start..lower_end] == needle[..] {
+                        let raw_match: String = text_chars[i..orig_end].iter().collect();
                         let replacement = self
                             .replacements
                             .get(&raw_match)
@@ -584,14 +605,14 @@ impl IdentityProjection {
                                     .and_then(|opt| opt.clone())
                             })
                             .unwrap_or_else(|| "[ambiguous identity]".to_string());
-                        matched = Some((nlen, replacement));
+                        matched = Some((orig_end - i, replacement));
                         break;
                     }
                 }
             }
-            if let Some((nlen, repl)) = matched {
+            if let Some((orig_span, repl)) = matched {
                 out.push_str(&repl);
-                i += nlen;
+                i += orig_span;
             } else {
                 out.push(text_chars[i]);
                 i += 1;
@@ -671,18 +692,20 @@ fn load_sales_snapshot(
         bind.push(SqlValue::from(sid.to_string()));
         sql.push_str(&format!(" AND cs.site_id = ?{}", bind.len()));
     }
-    if let Some(sids) = scope_site_ids
-        && !sids.is_empty()
-    {
-        let start_idx = bind.len() + 1;
-        let placeholders: String = (0..sids.len())
-            .map(|i| format!("?{}", start_idx + i))
-            .collect::<Vec<_>>()
-            .join(", ");
-        for s in sids {
-            bind.push(SqlValue::from(s.clone()));
+    if let Some(sids) = scope_site_ids {
+        if sids.is_empty() {
+            sql.push_str(" AND 1 = 0");
+        } else {
+            let start_idx = bind.len() + 1;
+            let placeholders: String = (0..sids.len())
+                .map(|i| format!("?{}", start_idx + i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            for s in sids {
+                bind.push(SqlValue::from(s.clone()));
+            }
+            sql.push_str(&format!(" AND cs.site_id IN ({placeholders})"));
         }
-        sql.push_str(&format!(" AND cs.site_id IN ({placeholders})"));
     }
     bind.push(SqlValue::from((SALES_SNAPSHOT_ROW_LIMIT + 1) as i64));
     sql.push_str(&format!(
@@ -753,18 +776,20 @@ fn load_line_items_snapshot(
         bind.push(SqlValue::from(sid.to_string()));
         sql.push_str(&format!(" AND cs.site_id = ?{}", bind.len()));
     }
-    if let Some(sids) = scope_site_ids
-        && !sids.is_empty()
-    {
-        let start_idx = bind.len() + 1;
-        let placeholders: String = (0..sids.len())
-            .map(|i| format!("?{}", start_idx + i))
-            .collect::<Vec<_>>()
-            .join(", ");
-        for s in sids {
-            bind.push(SqlValue::from(s.clone()));
+    if let Some(sids) = scope_site_ids {
+        if sids.is_empty() {
+            sql.push_str(" AND 1 = 0");
+        } else {
+            let start_idx = bind.len() + 1;
+            let placeholders: String = (0..sids.len())
+                .map(|i| format!("?{}", start_idx + i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            for s in sids {
+                bind.push(SqlValue::from(s.clone()));
+            }
+            sql.push_str(&format!(" AND cs.site_id IN ({placeholders})"));
         }
-        sql.push_str(&format!(" AND cs.site_id IN ({placeholders})"));
     }
     bind.push(SqlValue::from((LINE_ITEMS_SNAPSHOT_ROW_LIMIT + 1) as i64));
     sql.push_str(&format!(
@@ -876,19 +901,28 @@ fn infer_chart(columns: &[String], rows: &[Map<String, Value>]) -> Option<Copilo
     })
 }
 
-fn sql_val_to_json(v: ValueRef<'_>) -> Value {
+const MAX_CELL_BYTES: usize = 64 * 1024;
+
+fn sql_val_to_json(v: ValueRef<'_>) -> Result<Value, AiDbError> {
     match v {
-        ValueRef::Null => Value::Null,
-        ValueRef::Integer(i) => json!(i),
+        ValueRef::Null => Ok(Value::Null),
+        ValueRef::Integer(i) => Ok(json!(i)),
         ValueRef::Real(f) => {
             if f.is_finite() {
-                json!(f)
+                Ok(json!(f))
             } else {
-                Value::Null
+                Ok(Value::Null)
             }
         }
-        ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            if bytes.len() > MAX_CELL_BYTES {
+                return Err(reject_sql(
+                    "Analytics query output cell exceeded size limit",
+                    None,
+                ));
+            }
+            Ok(Value::String(String::from_utf8_lossy(bytes).into_owned()))
+        }
     }
 }
 
@@ -1036,6 +1070,10 @@ impl CopilotSnapshot {
         &self.window
     }
 
+    pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.sqlite.get_interrupt_handle()
+    }
+
     pub fn execute_model_query(&self, query: &str) -> Result<CopilotSqlResultDto, AiDbError> {
         let safe_query = validate_model_analytics_sql(query)?;
         let wrapped = format!(
@@ -1062,7 +1100,10 @@ impl CopilotSnapshot {
         {
             let mut map = Map::new();
             for (idx, col) in columns.iter().enumerate().take(col_count) {
-                let val = row.get_ref(idx).map(sql_val_to_json).unwrap_or(Value::Null);
+                let val = match row.get_ref(idx) {
+                    Ok(v) => sql_val_to_json(v)?,
+                    Err(_) => Value::Null,
+                };
                 map.insert(col.clone(), val);
             }
             raw_rows.push(map);
@@ -1197,6 +1238,22 @@ mod tests {
         assert!(validate_model_analytics_sql("SELECT * FROM \"sales_summary\"").is_err());
         assert!(validate_model_analytics_sql("SELECT * FROM [sales_summary]").is_err());
         assert!(validate_model_analytics_sql("SELECT * FROM users").is_err());
+        // Regression: multi-byte UTF-8 Spanish aliases must not panic.
+        assert!(
+            validate_model_analytics_sql(
+                "SELECT día.sale_date FROM sales_summary AS día JOIN sale_line_items AS línea ON día.sale_id = línea.sale_id"
+            )
+            .is_ok()
+        );
+        // Regression: block SQLite memory-amplification helpers.
+        assert!(
+            validate_model_analytics_sql("SELECT hex(zeroblob(50000000)) FROM sales_summary")
+                .is_err()
+        );
+        assert!(
+            validate_model_analytics_sql("SELECT hex(randomblob(50000000)) FROM sales_summary")
+                .is_err()
+        );
     }
 
     #[test]
@@ -1212,5 +1269,14 @@ mod tests {
         assert!(redacted.contains(&long_tok));
         assert!(redacted.contains(&short_tok));
         assert!(redacted.contains("customer_name"));
+
+        // Regression: multi-char Unicode lowercase expansion (U+0130 'İ' -> 'i' + U+0307).
+        let uni_proj = IdentityProjection::new([Some("İstanbul".to_string())]);
+        let uni_tok = uni_proj.identity("İstanbul");
+        let uni_redacted = uni_proj.redact("Ventas de İstanbul hoy");
+        assert!(
+            uni_redacted.contains(&uni_tok) && !uni_redacted.contains("İstanbul"),
+            "expected İstanbul to be redacted, got: {uni_redacted}"
+        );
     }
 }

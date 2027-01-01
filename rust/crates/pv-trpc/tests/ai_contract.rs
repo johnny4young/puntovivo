@@ -1526,3 +1526,522 @@ async fn vision_match_transcribe_and_parse_cart_command() {
 
     set_ai_provider_env_overrides(None);
 }
+
+#[tokio::test]
+async fn ai_review_regressions_security_durability_and_isolation() {
+    let _guard = lock_provider_env().await;
+
+    let shop = Shop::new(
+        "
+        INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+        VALUES ('s-b', 't', 'co', 'Sede B', 1);
+        INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, initial_cost,
+            currency_code, min_stock, is_active, tracks_stock, tracks_serials,
+            sync_status, sync_version
+        ) VALUES (
+            'p-serial', 't', 'Celular Serializado', 'SER-1', 500000, 350000, 350000,
+            'COP', 0, 1, 1, 1, 'pending', 1
+        );
+        INSERT INTO units (id, tenant_id, name, abbreviation, is_active)
+        VALUES ('u-ser', 't', 'Unidad', 'UND', 1);
+        INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+        VALUES ('uxp-ser', 'p-serial', 'u-ser', 1, 500000, 1);
+        INSERT INTO sequentials (id, tenant_id, site_id, document_type, prefix, current_value)
+        VALUES ('seq_p_ser', 't', 's', 'purchase', 'COM-', 0);
+        ",
+    );
+    let app = shop.app();
+    let admin = login(&app, "admin@t.co").await;
+    let mgr = login(&app, "mgr@t.co").await;
+    let cashier = login(&app, "u@t.co").await;
+    let admin2 = login(&app, "admin2@t2.co").await;
+
+    // Mock server covering: 500 wire code, 307 redirect leak check, delayed disconnect,
+    // and malformed parseCartCommand item.
+    let leak_hits = Arc::new(AtomicUsize::new(0));
+    let leak_hits_srv = Arc::clone(&leak_hits);
+    let leak_router = Router::new().route(
+        "/v1/messages",
+        post(move || {
+            let hits = Arc::clone(&leak_hits_srv);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "{}")
+            }
+        }),
+    );
+    let leak_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let leak_addr = leak_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(leak_listener, leak_router).await.unwrap();
+    });
+
+    let mode = Arc::new(AtomicUsize::new(0));
+    let mode_srv = Arc::clone(&mode);
+    let leak_target = format!("http://{leak_addr}/v1/messages");
+    let mock_router = Router::new()
+        .route(
+            "/v1/messages",
+            post(move || {
+                let m = mode_srv.load(Ordering::SeqCst);
+                let target = leak_target.clone();
+                async move {
+                    match m {
+                        0 => Response::builder()
+                            .status(StatusCode::INTERNAL_SERVER_ERROR)
+                            .body(Body::from("upstream boom"))
+                            .unwrap(),
+                        1 => Response::builder()
+                            .status(StatusCode::TEMPORARY_REDIRECT)
+                            .header(header::LOCATION, target)
+                            .body(Body::empty())
+                            .unwrap(),
+                        _ => {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/json")
+                                .body(Body::from(
+                                    json!({
+                                        "content": [{ "type": "text", "text": "pong" }],
+                                        "usage": { "input_tokens": 10, "output_tokens": 2 }
+                                    })
+                                    .to_string(),
+                                ))
+                                .unwrap()
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(|| async move {
+                (
+                    StatusCode::OK,
+                    json!({
+                        "choices": [{
+                            "message": {
+                                "content": json!({
+                                    "items": [{ "productHint": "   ", "quantity": 1, "note": null }],
+                                    "confidence": "high",
+                                    "reason": null
+                                }).to_string()
+                            }
+                        }],
+                        "usage": { "prompt_tokens": 20, "completion_tokens": 10 }
+                    })
+                    .to_string(),
+                )
+            }),
+        );
+    let mock_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(mock_listener, mock_router).await.unwrap();
+    });
+
+    set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+        anthropic_base_url: Some(format!("http://{mock_addr}")),
+        anthropic_api_key: Some("sk-ant-secret".to_string()),
+        openai_base_url: Some(format!("http://{mock_addr}")),
+        openai_api_key: Some("sk-openai-secret".to_string()),
+        ..Default::default()
+    }));
+
+    // Enable AI for tenant t with Anthropic first.
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({
+            "enabled": true,
+            "providerId": "anthropic",
+            "monthlyBudgetUsd": 20.0
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 1. TrpcCode::BadGateway wire parity: JSON-RPC code must be -32603 (tRPC v11).
+    mode.store(0, Ordering::SeqCst);
+    let (st, err_body) = mutate(&app, &admin, "ai.completeTest", json!({}), Some("s")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "expected 502: {err_body}");
+    assert_eq!(err_body["error"]["code"], -32603);
+    assert_eq!(err_body["error"]["data"]["code"], "BAD_GATEWAY");
+
+    // Reconcile the unknown hold left by the 500 error before next call.
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.reconcileBudgetHold",
+        json!({ "costUsd": 0.0, "note": "500 test" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Cross-host HTTP 307 redirect must NOT be followed (x-api-key must not leak).
+    mode.store(1, Ordering::SeqCst);
+    let (st, _) = mutate(&app, &admin, "ai.completeTest", json!({}), Some("s")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        leak_hits.load(Ordering::SeqCst),
+        0,
+        "provider client must not follow redirects and leak x-api-key"
+    );
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.reconcileBudgetHold",
+        json!({ "costUsd": 0.0, "note": "redirect test" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. Client disconnect / future drop must NOT strand `ai_budget_reservations` in `pending`.
+    mode.store(2, Ordering::SeqCst);
+    let app_drop = app.clone();
+    let token_drop = admin.token.clone();
+    let csrf_cookie_drop = admin.csrf_cookie.clone();
+    let csrf_val_drop = admin.csrf_val.clone();
+    let req_handle = tokio::spawn(async move {
+        let req = with_ip(
+            Request::builder()
+                .method("POST")
+                .uri("/api/trpc/ai.completeTest")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {token_drop}"))
+                .header(header::COOKIE, csrf_cookie_drop)
+                .header("x-csrf-token", csrf_val_drop)
+                .header("x-site-id", "s")
+                .body(Body::from("{}"))
+                .unwrap(),
+        );
+        let _ = app_drop.oneshot(req).await;
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    req_handle.abort();
+    tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+    {
+        let db = shop.open_db();
+        let pending_count: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM ai_budget_reservations WHERE tenant_id = 't' AND state = 'pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            pending_count, 0,
+            "detached task must settle reservation even after caller drops request"
+        );
+    }
+
+    // 4. Settlement failure must NOT be swallowed: returns 502 AI_PROVIDER_ERROR ("AI call could not be recorded").
+    mode.store(0, Ordering::SeqCst);
+    shop.open_db()
+        .execute_batch(
+            "CREATE TRIGGER fail_ai_audit_insert BEFORE INSERT ON ai_audit_log
+             BEGIN SELECT RAISE(ABORT, 'forced_settlement_fail'); END;",
+        )
+        .unwrap();
+    let (st, settle_err) = mutate(&app, &admin, "ai.completeTest", json!({}), Some("s")).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        settle_err["error"]["message"],
+        "AI call could not be recorded"
+    );
+    shop.open_db()
+        .execute_batch(
+            "DROP TRIGGER fail_ai_audit_insert;
+             DELETE FROM ai_budget_reservations WHERE tenant_id = 't' AND state = 'pending';",
+        )
+        .unwrap();
+
+    // 5. Pending hold concurrency & reconcileBudgetHold guard: live pending hold returns 409 AI_BUDGET_BUSY.
+    {
+        let db = shop.open_db();
+        let now = chrono::Utc::now();
+        let now_iso = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let (month_start, _) = pv_db::ai::ai_cost_month_window(now);
+        db.execute(
+            "INSERT INTO ai_budget_reservations (id, tenant_id, month_start, state, created_at)
+             VALUES ('res-busy', 't', ?1, 'pending', ?2)",
+            params![month_start, now_iso],
+        )
+        .unwrap();
+    }
+    let (st, busy_err) = mutate(&app, &admin, "ai.completeTest", json!({}), Some("s")).await;
+    assert_eq!(st, StatusCode::CONFLICT, "expected 409 busy: {busy_err}");
+    assert_eq!(busy_err["error"]["data"]["errorCode"], "AI_BUDGET_BUSY");
+    let (st, rec_err) = mutate(
+        &app,
+        &admin,
+        "ai.reconcileBudgetHold",
+        json!({ "costUsd": 0.0, "note": "cannot clear live pending" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "expected 409 busy on reconcile: {rec_err}"
+    );
+    assert_eq!(rec_err["error"]["data"]["errorCode"], "AI_BUDGET_BUSY");
+    shop.open_db()
+        .execute(
+            "DELETE FROM ai_budget_reservations WHERE id = 'res-busy'",
+            [],
+        )
+        .unwrap();
+
+    // 6. ai.parseCartCommand rejects blank productHint with 502 BAD_GATEWAY / AI_PROVIDER_ERROR.
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({ "providerId": "openai" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, parse_err) = mutate(
+        &app,
+        &cashier,
+        "ai.parseCartCommand",
+        json!({ "transcript": "agrega algo" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_GATEWAY,
+        "blank productHint must fail: {parse_err}"
+    );
+    assert_eq!(parse_err["error"]["data"]["errorCode"], "AI_PROVIDER_ERROR");
+
+    // 7. ai.invoiceOcr.confirm rejects tracks_serials products (whole and fractional).
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.settings.update",
+        json!({
+            "providerId": "anthropic",
+            "features": {
+                "invoiceOcr": { "enabled": true, "provider": "textract" },
+                "copilot": { "enabled": true }
+            }
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = mutate(
+        &app,
+        &admin2,
+        "ai.settings.update",
+        json!({
+            "enabled": true,
+            "providerId": "anthropic",
+            "monthlyBudgetUsd": 20.0,
+            "features": {
+                "invoiceOcr": { "enabled": true, "provider": "textract" }
+            }
+        }),
+        Some("s2"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let img_b64 = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfakepng");
+    let (st, up_body) = mutate(
+        &app,
+        &mgr,
+        "upload.uploadInvoice",
+        json!({ "imageBase64": img_b64, "mimeType": "image/png", "fileName": "ser.png" }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "uploadInvoice failed: {up_body}");
+    let ser_upload_id = up_body["result"]["data"]["uploadId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    {
+        let db = shop.open_db();
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        db.execute(
+            "INSERT INTO providers (id, tenant_id, name, tax_id, is_active, created_at, updated_at)
+             VALUES ('prov-ser', 't', 'Prov Serial', '900111222-3', 1, ?1, ?1)",
+            params![now_iso],
+        )
+        .unwrap();
+        let payload_hash: String = db
+            .query_row(
+                "SELECT payload_hash FROM invoice_uploads WHERE id = ?1",
+                params![ser_upload_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO ai_audit_log (
+                id, tenant_id, site_id, user_id, feature, provider_id, model_id,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                cost_usd, cost_state, duration_ms, created_at
+             ) VALUES (
+                'ocr-aud-1', 't', 's', 'mgr', 'invoiceOcr', 'textract',
+                'aws-textract-analyze-expense', 0, 0, 0, 0, 0.01, 'estimated', 50, ?1
+             )",
+            params![now_iso],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO audit_logs (
+                id, tenant_id, actor_id, action, resource_type, resource_id, metadata, created_at
+             ) VALUES (
+                'aud-ocr-link', 't', 'mgr', 'ai.invoice_ocr.extract', 'ai_feature', ?1, ?2, ?3
+             )",
+            params![
+                ser_upload_id,
+                json!({ "aiAuditLogId": "ocr-aud-1", "payloadHash": payload_hash }).to_string(),
+                now_iso
+            ],
+        )
+        .unwrap();
+    }
+    let (st, ser_err) = mutate(
+        &app,
+        &mgr,
+        "ai.invoiceOcr.confirm",
+        json!({
+            "uploadId": ser_upload_id,
+            "extractAuditId": "ocr-aud-1",
+            "providerId": "prov-ser",
+            "supplier": { "name": "Prov Serial", "nit": "900111222-3" },
+            "invoiceNumber": "FV-SER-1",
+            "totals": { "subtotal": 500000, "iva": 0, "total": 500000, "linesSum": 500000 },
+            "lines": [{
+                "description": "Celular Serializado",
+                "matchedProductId": "p-serial",
+                "unitId": "u-ser",
+                "quantity": 1,
+                "unitPrice": 500000,
+                "netCostConfirmed": true
+            }]
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "expected 400 serialized: {ser_err}"
+    );
+    assert_eq!(
+        ser_err["error"]["data"]["errorCode"], "PRODUCT_SERIAL_SELECTION_REQUIRED",
+        "unexpected error body: {ser_err}"
+    );
+
+    let (st, frac_err) = mutate(
+        &app,
+        &mgr,
+        "ai.invoiceOcr.confirm",
+        json!({
+            "uploadId": ser_upload_id,
+            "extractAuditId": "ocr-aud-1",
+            "providerId": "prov-ser",
+            "supplier": { "name": "Prov Serial", "nit": "900111222-3" },
+            "invoiceNumber": "FV-SER-2",
+            "totals": { "subtotal": 750000, "iva": 0, "total": 750000, "linesSum": 750000 },
+            "lines": [{
+                "description": "Celular Serializado",
+                "matchedProductId": "p-serial",
+                "unitId": "u-ser",
+                "quantity": 1.5,
+                "unitPrice": 500000,
+                "netCostConfirmed": true
+            }]
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "expected 400 fractional: {frac_err}"
+    );
+    assert_eq!(
+        frac_err["error"]["data"]["errorCode"], "PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED",
+        "unexpected error body: {frac_err}"
+    );
+
+    // 8. Cross-tenant isolation + role denials.
+    let (st, _) = mutate(
+        &app,
+        &admin,
+        "ai.copilot.chat",
+        json!({
+            "messages": [{ "role": "user", "content": "Ventas de hoy" }],
+            "context": { "siteId": "s2" }
+        }),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "foreign tenant siteId must be rejected"
+    );
+
+    let (st, foreign_conf) = mutate(
+        &app,
+        &admin2,
+        "ai.invoiceOcr.confirm",
+        json!({
+            "uploadId": ser_upload_id,
+            "extractAuditId": "ocr-aud-1",
+            "providerId": "prov-ser",
+            "supplier": { "name": "Other" },
+            "invoiceNumber": "FV-X",
+            "totals": { "subtotal": 100, "iva": 0, "total": 100, "linesSum": 100 },
+            "lines": [{
+                "description": "Item",
+                "matchedProductId": "p-serial",
+                "unitId": "u-ser",
+                "quantity": 1,
+                "unitPrice": 100,
+                "netCostConfirmed": true
+            }]
+        }),
+        Some("s2"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::NOT_FOUND,
+        "foreign tenant extractAuditId must be rejected: {foreign_conf}"
+    );
+
+    // Role boundaries: cashier denied on manager/admin endpoints; manager denied on admin-only endpoints.
+    for (sess, proc, is_query) in [
+        (&cashier, "ai.anomalies.list", true),
+        (&cashier, "ai.copilot.chat", false),
+        (&mgr, "ai.usage", true),
+        (&mgr, "ai.usageByBreakdown", true),
+        (&mgr, "ai.completeTest", false),
+        (&mgr, "ai.reconcileBudgetHold", false),
+        (&mgr, "ai.copilot.setResponseMode", false),
+    ] {
+        let (st, _) = if is_query {
+            query(&app, sess, proc, Some(json!({})), Some("s")).await
+        } else {
+            mutate(&app, sess, proc, json!({}), Some("s")).await
+        };
+        assert_eq!(st, StatusCode::FORBIDDEN, "expected 403 on {proc}");
+    }
+
+    set_ai_provider_env_overrides(None);
+}

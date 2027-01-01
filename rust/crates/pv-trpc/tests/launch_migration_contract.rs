@@ -929,12 +929,6 @@ async fn fiscal_profiles_preview_and_import_covers_co_numbering_mx_cl_and_rollba
     );
 
     // 2. MX & CL imports
-    db.execute(
-        "UPDATE tenants SET settings = '{}' WHERE id = 't';
-         UPDATE tenant_locale_settings SET country_code = 'MX' WHERE tenant_id = 't';",
-        [],
-    )
-    .ok();
     db.execute_batch(
         "UPDATE tenants SET settings = '{}' WHERE id = 't';
          UPDATE tenant_locale_settings SET country_code = 'MX' WHERE tenant_id = 't';",
@@ -1163,4 +1157,336 @@ async fn rbac_demo_boundary_and_strict_schema_guards_apply_to_all_procedures() {
         )
         .unwrap();
     assert_eq!(demo_count, 0);
+}
+
+#[tokio::test]
+async fn launch_migration_review_regressions_and_isolation() {
+    let shop = Shop::new(
+        "
+        INSERT OR REPLACE INTO tenant_locale_settings (tenant_id, country_code) VALUES ('t', 'CO');
+        INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+        VALUES ('s-norte', 't', 'co', 'Sede Norte', 1);
+        INSERT INTO vat_rates (id, tenant_id, name, rate, kind, is_active)
+        VALUES ('vr-19', 't', 'IVA 19%', 19, 'iva', 1);
+        INSERT INTO tenants (id, name, slug, default_currency_code, is_active)
+        VALUES ('t-nounit', 'No Unit Co', 'no-unit-co', 'COP', 1);
+        INSERT INTO companies (id, tenant_id, name) VALUES ('co-nu', 't-nounit', 'No Unit');
+        INSERT INTO sites (id, tenant_id, company_id, name, is_active)
+        VALUES ('s-nu', 't-nounit', 'co-nu', 'Main NU', 1);
+        ",
+    );
+    let app = shop.app();
+    let admin = login_with_device(&app, "admin@t.co").await;
+    let manager = login_with_device(&app, "mgr@t.co").await;
+
+    // 1. Savepoint atomicity in importFiscalProfiles: if UPDATE tenants fails after DEE
+    // numbering range insert, the row fails without leaving an orphaned resolution.
+    {
+        let db = shop.open_db();
+        db.execute_batch(
+            "CREATE TRIGGER fail_tenant_update BEFORE UPDATE ON tenants
+             BEGIN SELECT RAISE(ABORT, 'forced_tenant_update_fail'); END;",
+        )
+        .unwrap();
+    }
+    let co_input = json!({
+        "dataMode": "real",
+        "sourceName": "co.csv",
+        "rows": [{
+            "rowNumber": 2,
+            "values": {
+                "countryCode": "CO",
+                "taxIdentifier": "900123456-8",
+                "environment": "habilitacion",
+                "siteName": "Sede Norte",
+                "resolutionNumber": "18764000099999",
+                "resolutionDate": "2026-01-01T00:00:00.000Z",
+                "numberingPrefix": "ATOM",
+                "rangeFrom": "1",
+                "rangeTo": "500",
+                "validFrom": "2026-01-01T00:00:00.000Z",
+                "validUntil": "2027-12-31T00:00:00.000Z"
+            }
+        }]
+    });
+    let (st, co_prev) = mutate(
+        &app,
+        &admin,
+        "launchMigration.previewFiscalProfiles",
+        &co_input,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "preview failed: {co_prev}");
+    let co_hash = co_prev["result"]["data"]["previewHash"].as_str().unwrap();
+    let (st, co_res) = mutate(
+        &app,
+        &admin,
+        "launchMigration.importFiscalProfiles",
+        &json!({
+            "dataMode": "real",
+            "confirmedRealData": true,
+            "sourceName": "co.csv",
+            "previewHash": co_hash,
+            "rows": co_input["rows"],
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "importFiscalProfiles failed: {co_res}");
+    assert_eq!(co_res["result"]["data"]["summary"]["failed"], 1);
+    assert_eq!(co_res["result"]["data"]["summary"]["imported"], 0);
+    {
+        let db = shop.open_db();
+        let orphaned: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM fiscal_numbering_resolutions WHERE resolution_number = '18764000099999'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            orphaned, 0,
+            "numbering resolution must be rolled back with row savepoint"
+        );
+        db.execute_batch("DROP TRIGGER fail_tenant_update;")
+            .unwrap();
+    }
+
+    // 2. Sync outbox parity: imported products include taxComponents; imported customers carry device_id.
+    let prod_input = json!({
+        "dataMode": "real",
+        "sourceName": "prod.csv",
+        "rows": [{
+            "rowNumber": 2,
+            "values": {
+                "name": "Cafe Tostado",
+                "sku": "SYNC-CAFE-1",
+                "unit": "Unidad",
+                "price": "15000",
+                "cost": "9000",
+                "stock": "5",
+                "taxName": "IVA 19%",
+                "taxRate": "19"
+            }
+        }]
+    });
+    let (st, p_prev) = mutate(&app, &admin, "launchMigration.previewProducts", &prod_input).await;
+    assert_eq!(st, StatusCode::OK);
+    let p_hash = p_prev["result"]["data"]["previewHash"].as_str().unwrap();
+    // Multi-site without x-site-id: product still imports, stockInitialized = 0 with stock_failed warning.
+    let (st, p_imp) = mutate(
+        &app,
+        &admin,
+        "launchMigration.importProducts",
+        &json!({
+            "dataMode": "real",
+            "confirmedRealData": true,
+            "sourceName": "prod.csv",
+            "previewHash": p_hash,
+            "rows": prod_input["rows"],
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "importProducts failed: {p_imp}");
+    assert_eq!(p_imp["result"]["data"]["summary"]["imported"], 1);
+    assert_eq!(p_imp["result"]["data"]["summary"]["stockInitialized"], 0);
+    assert_eq!(
+        p_imp["result"]["data"]["importedRows"][0]["issues"][0]["code"],
+        "stock_failed"
+    );
+
+    // Multi-site WITH x-site-id initializes stock on selected site.
+    let prod_site_input = json!({
+        "dataMode": "real",
+        "sourceName": "prod2.csv",
+        "rows": [{
+            "rowNumber": 2,
+            "values": {
+                "name": "Cafe Molido",
+                "sku": "SYNC-CAFE-2",
+                "unit": "Unidad",
+                "price": "16000",
+                "cost": "9500",
+                "stock": "7",
+                "taxName": "IVA 19%",
+                "taxRate": "19"
+            }
+        }]
+    });
+    let (st, p2_prev) = call_mutation(
+        &app,
+        &admin,
+        "launchMigration.previewProducts",
+        &prod_site_input,
+        Some("s-norte"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let p2_hash = p2_prev["result"]["data"]["previewHash"].as_str().unwrap();
+    let (st, p2_imp) = call_mutation(
+        &app,
+        &admin,
+        "launchMigration.importProducts",
+        &json!({
+            "dataMode": "real",
+            "confirmedRealData": true,
+            "sourceName": "prod2.csv",
+            "previewHash": p2_hash,
+            "rows": prod_site_input["rows"],
+        }),
+        Some("s-norte"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "importProducts with site failed: {p2_imp}"
+    );
+    assert_eq!(p2_imp["result"]["data"]["summary"]["stockInitialized"], 1);
+
+    let cust_input = json!({
+        "dataMode": "real",
+        "sourceName": "cust.csv",
+        "rows": [{
+            "rowNumber": 2,
+            "values": { "name": "Cliente Sync", "taxId": "1020304050" }
+        }]
+    });
+    let (st, c_prev) = mutate(
+        &app,
+        &admin,
+        "launchMigration.previewCustomers",
+        &cust_input,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let c_hash = c_prev["result"]["data"]["previewHash"].as_str().unwrap();
+    let (st, c_imp) = mutate(
+        &app,
+        &admin,
+        "launchMigration.importCustomers",
+        &json!({
+            "dataMode": "real",
+            "confirmedRealData": true,
+            "sourceName": "cust.csv",
+            "previewHash": c_hash,
+            "rows": cust_input["rows"],
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "importCustomers failed: {c_imp}");
+
+    {
+        let db = shop.open_db();
+        let prod_tax_comps: String = db
+            .query_row(
+                "SELECT json_extract(payload, '$.taxComponents') FROM sync_outbox
+                 WHERE tenant_id = 't' AND entity_type = 'products' AND operation = 'create'
+                 ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let comps: Value = serde_json::from_str(&prod_tax_comps).unwrap();
+        assert_eq!(comps.as_array().unwrap().len(), 1);
+        assert_eq!(comps[0]["vatRateId"], "vr-19");
+
+        let cust_dev: Option<String> = db
+            .query_row(
+                "SELECT device_id FROM sync_outbox
+                 WHERE tenant_id = 't' AND entity_type = 'customers' ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(cust_dev.as_deref(), Some(admin.device_id.as_str()));
+    }
+
+    // 3. DB failure creating default unit returns 500 INTERNAL_SERVER_ERROR (not 400 with Debug text).
+    {
+        let db = shop.open_db();
+        let admin_hash: String = db
+            .query_row(
+                "SELECT password_hash FROM users WHERE email = 'admin@t.co' LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "INSERT INTO users (id, tenant_id, email, name, password_hash, role)
+             VALUES ('admin-nu', 't-nounit', 'admin@nu.co', 'NU Admin', ?1, 'admin')",
+            [admin_hash],
+        )
+        .unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER fail_units_insert BEFORE INSERT ON units
+             BEGIN SELECT RAISE(ABORT, 'forced_unit_db_failure'); END;",
+        )
+        .unwrap();
+    }
+    let nu_admin = login_with_device(&app, "admin@nu.co").await;
+    let nu_prod = json!({
+        "dataMode": "real",
+        "sourceName": "nu.csv",
+        "rows": [{ "rowNumber": 2, "values": { "name": "Item", "sku": "NU-1", "price": "1000" } }]
+    });
+    let (st, nu_prev) = mutate(&app, &nu_admin, "launchMigration.previewProducts", &nu_prod).await;
+    assert_eq!(st, StatusCode::OK);
+    let nu_hash = nu_prev["result"]["data"]["previewHash"].as_str().unwrap();
+    let (st, nu_err) = mutate(
+        &app,
+        &nu_admin,
+        "launchMigration.importProducts",
+        &json!({
+            "dataMode": "real",
+            "confirmedRealData": true,
+            "sourceName": "nu.csv",
+            "previewHash": nu_hash,
+            "rows": nu_prod["rows"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "expected 500, got: {nu_err}"
+    );
+    assert!(
+        !nu_err["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SqliteFailure"),
+        "must not leak raw Debug error: {nu_err}"
+    );
+    shop.open_db()
+        .execute_batch("DROP TRIGGER fail_units_insert;")
+        .unwrap();
+
+    // 4. Manager RBAC denied across all 6 import* procedures too.
+    for proc in [
+        "launchMigration.importProducts",
+        "launchMigration.importCustomers",
+        "launchMigration.importProviders",
+        "launchMigration.importCustomerBalances",
+        "launchMigration.importOpeningCash",
+        "launchMigration.importFiscalProfiles",
+    ] {
+        let (st, _) = mutate(
+            &app,
+            &manager,
+            proc,
+            &json!({
+                "dataMode": "real",
+                "confirmedRealData": true,
+                "sourceName": "x.csv",
+                "previewHash": "a".repeat(64),
+                "rows": [{ "rowNumber": 2, "values": {} }]
+            }),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "expected 403 for manager on {proc}"
+        );
+    }
 }

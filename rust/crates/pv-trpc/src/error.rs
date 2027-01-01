@@ -50,7 +50,7 @@ impl TrpcCode {
             Self::PreconditionFailed => -32012,
             Self::PayloadTooLarge => -32013,
             Self::TooManyRequests => -32029,
-            Self::BadGateway => -32502,
+            Self::BadGateway => -32603,
             Self::InternalServerError => -32603,
         }
     }

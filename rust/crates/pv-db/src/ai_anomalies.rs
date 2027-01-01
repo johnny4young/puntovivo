@@ -155,6 +155,9 @@ pub fn leave_one_out_z_score(idx: usize, population: &[f64]) -> f64 {
 }
 
 pub fn severity_from_distance(distance: f64) -> Option<AnomalySeverity> {
+    if !distance.is_finite() {
+        return None;
+    }
     let abs = distance.abs();
     if abs < MAHALANOBIS_THRESHOLD {
         None
@@ -802,5 +805,9 @@ mod tests {
             leave_one_out_z_score(4, &flat_plus_one),
             LOO_EXTREME_DISTANCE
         );
+        // Regression: non-finite distances must never emit alerts.
+        assert_eq!(severity_from_distance(f64::NAN), None);
+        assert_eq!(severity_from_distance(f64::INFINITY), None);
+        assert_eq!(severity_from_distance(f64::NEG_INFINITY), None);
     }
 }

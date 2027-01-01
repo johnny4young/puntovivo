@@ -1790,150 +1790,151 @@ pub fn commit_launch_fiscal_profile_import(
         let Some(row_cc) = row.normalized.country_code else {
             continue;
         };
-        let state = match load_fiscal_profile_state(&tx, actor.tenant_id) {
-            Ok(s) => s,
-            Err(_) => {
-                failed_rows.push(FiscalProfileIssueRow {
-                    row_number: row.row_number,
-                    issues: vec![FiscalProfileImportIssue::plain(
+        tx.execute_batch("SAVEPOINT launch_fiscal_profile_row")?;
+        enum RowOutcome {
+            Imported,
+            Skipped(FiscalProfileImportIssue),
+            Invalid(FiscalProfileImportIssue),
+            Failed(FiscalProfileImportIssue),
+        }
+        let outcome = (|| -> RowOutcome {
+            let state = match load_fiscal_profile_state(&tx, actor.tenant_id) {
+                Ok(s) => s,
+                Err(_) => {
+                    return RowOutcome::Failed(FiscalProfileImportIssue::plain(
                         "import_failed",
                         "taxIdentifier",
-                    )],
-                });
-                continue;
-            }
-        };
-        if state.country_code != Some(row_cc) {
-            invalid_rows.push(FiscalProfileIssueRow {
-                row_number: row.row_number,
-                issues: vec![FiscalProfileImportIssue::plain(
-                    "concurrent_profile_change",
-                    "countryCode",
-                )],
-            });
-            continue;
-        }
-        if profile_equals(row_cc, &state.settings, &row.normalized) {
-            skipped_rows.push(FiscalProfileIssueRow {
-                row_number: row.row_number,
-                issues: vec![FiscalProfileImportIssue::plain(
-                    "duplicate_existing_profile",
-                    "taxIdentifier",
-                )],
-            });
-            continue;
-        }
-        if !is_pristine_profile(row_cc, &state.settings) {
-            invalid_rows.push(FiscalProfileIssueRow {
-                row_number: row.row_number,
-                issues: vec![FiscalProfileImportIssue::plain(
-                    "concurrent_profile_change",
-                    "taxIdentifier",
-                )],
-            });
-            continue;
-        }
-
-        if let Some(ref numbering) = row.normalized.numbering {
-            let site_id = match resolve_numbering_site(&tx, actor.tenant_id, numbering) {
-                Ok(Ok(sid)) => sid,
-                Ok(Err(issue)) => {
-                    invalid_rows.push(FiscalProfileIssueRow {
-                        row_number: row.row_number,
-                        issues: vec![issue],
-                    });
-                    continue;
-                }
-                Err(_) => {
-                    failed_rows.push(FiscalProfileIssueRow {
-                        row_number: row.row_number,
-                        issues: vec![FiscalProfileImportIssue::plain(
-                            "import_failed",
-                            "taxIdentifier",
-                        )],
-                    });
-                    continue;
+                    ));
                 }
             };
-            let range_res = create_numbering_range_tx(
-                &tx,
-                anchor_key,
-                &CreateNumberingRangeArgs {
-                    tenant_id: actor.tenant_id,
-                    actor_id: actor.user_id,
-                    site_id: &site_id,
-                    kind: "DEE",
-                    resolution_number: &numbering.resolution_number,
-                    resolution_date: &numbering.resolution_date,
-                    prefix: &numbering.prefix,
-                    from_number: numbering.from_number,
-                    to_number: numbering.to_number,
-                    valid_from: &numbering.valid_from,
-                    valid_until: &numbering.valid_until,
-                    technical_key: None,
-                    environment: &row.normalized.environment,
-                    last_issued_number: None,
-                    opening_reason: None,
-                    tenant_environment_override: Some(&row.normalized.environment),
-                },
-            );
-            if let Err(err) = range_res {
-                if is_numbering_range_rejection(&err) {
-                    invalid_rows.push(FiscalProfileIssueRow {
-                        row_number: row.row_number,
-                        issues: vec![FiscalProfileImportIssue::plain(
-                            "numbering_range_rejected",
-                            "rangeFrom",
-                        )],
-                    });
-                } else {
-                    failed_rows.push(FiscalProfileIssueRow {
-                        row_number: row.row_number,
-                        issues: vec![FiscalProfileImportIssue::plain(
+            if state.country_code != Some(row_cc) {
+                return RowOutcome::Invalid(FiscalProfileImportIssue::plain(
+                    "concurrent_profile_change",
+                    "countryCode",
+                ));
+            }
+            if profile_equals(row_cc, &state.settings, &row.normalized) {
+                return RowOutcome::Skipped(FiscalProfileImportIssue::plain(
+                    "duplicate_existing_profile",
+                    "taxIdentifier",
+                ));
+            }
+            if !is_pristine_profile(row_cc, &state.settings) {
+                return RowOutcome::Invalid(FiscalProfileImportIssue::plain(
+                    "concurrent_profile_change",
+                    "taxIdentifier",
+                ));
+            }
+
+            if let Some(ref numbering) = row.normalized.numbering {
+                let site_id = match resolve_numbering_site(&tx, actor.tenant_id, numbering) {
+                    Ok(Ok(sid)) => sid,
+                    Ok(Err(issue)) => return RowOutcome::Invalid(issue),
+                    Err(_) => {
+                        return RowOutcome::Failed(FiscalProfileImportIssue::plain(
                             "import_failed",
                             "taxIdentifier",
-                        )],
-                    });
-                }
-                continue;
-            }
-        }
-
-        let next_settings = merge_imported_profile(&state.settings, &row.normalized);
-        let encoded = match serde_json::to_string(&next_settings) {
-            Ok(s) => s,
-            Err(_) => {
-                failed_rows.push(FiscalProfileIssueRow {
-                    row_number: row.row_number,
-                    issues: vec![FiscalProfileImportIssue::plain(
+                        ));
+                    }
+                };
+                let range_res = create_numbering_range_tx(
+                    &tx,
+                    anchor_key,
+                    &CreateNumberingRangeArgs {
+                        tenant_id: actor.tenant_id,
+                        actor_id: actor.user_id,
+                        site_id: &site_id,
+                        kind: "DEE",
+                        resolution_number: &numbering.resolution_number,
+                        resolution_date: &numbering.resolution_date,
+                        prefix: &numbering.prefix,
+                        from_number: numbering.from_number,
+                        to_number: numbering.to_number,
+                        valid_from: &numbering.valid_from,
+                        valid_until: &numbering.valid_until,
+                        technical_key: None,
+                        environment: &row.normalized.environment,
+                        last_issued_number: None,
+                        opening_reason: None,
+                        tenant_environment_override: Some(&row.normalized.environment),
+                    },
+                );
+                if let Err(err) = range_res {
+                    if is_numbering_range_rejection(&err) {
+                        return RowOutcome::Invalid(FiscalProfileImportIssue::plain(
+                            "numbering_range_rejected",
+                            "rangeFrom",
+                        ));
+                    }
+                    return RowOutcome::Failed(FiscalProfileImportIssue::plain(
                         "import_failed",
                         "taxIdentifier",
-                    )],
-                });
-                continue;
+                    ));
+                }
             }
-        };
-        if tx
-            .execute(
-                "UPDATE tenants SET settings = ?1, updated_at = ?2 WHERE id = ?3",
-                params![encoded, now_iso_utc(), actor.tenant_id],
-            )
-            .is_err()
-        {
-            failed_rows.push(FiscalProfileIssueRow {
-                row_number: row.row_number,
-                issues: vec![FiscalProfileImportIssue::plain(
+
+            let next_settings = merge_imported_profile(&state.settings, &row.normalized);
+            let encoded = match serde_json::to_string(&next_settings) {
+                Ok(s) => s,
+                Err(_) => {
+                    return RowOutcome::Failed(FiscalProfileImportIssue::plain(
+                        "import_failed",
+                        "taxIdentifier",
+                    ));
+                }
+            };
+            if tx
+                .execute(
+                    "UPDATE tenants SET settings = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![encoded, now_iso_utc(), actor.tenant_id],
+                )
+                .is_err()
+            {
+                return RowOutcome::Failed(FiscalProfileImportIssue::plain(
                     "import_failed",
                     "taxIdentifier",
-                )],
-            });
-            continue;
+                ));
+            }
+            RowOutcome::Imported
+        })();
+
+        match outcome {
+            RowOutcome::Imported => {
+                tx.execute_batch("RELEASE SAVEPOINT launch_fiscal_profile_row")?;
+                imported_rows.push(FiscalProfileImportedRow {
+                    row_number: row.row_number,
+                    country_code: row_cc,
+                    issues: Vec::new(),
+                });
+            }
+            RowOutcome::Skipped(issue) => {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT launch_fiscal_profile_row; RELEASE SAVEPOINT launch_fiscal_profile_row;",
+                )?;
+                skipped_rows.push(FiscalProfileIssueRow {
+                    row_number: row.row_number,
+                    issues: vec![issue],
+                });
+            }
+            RowOutcome::Invalid(issue) => {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT launch_fiscal_profile_row; RELEASE SAVEPOINT launch_fiscal_profile_row;",
+                )?;
+                invalid_rows.push(FiscalProfileIssueRow {
+                    row_number: row.row_number,
+                    issues: vec![issue],
+                });
+            }
+            RowOutcome::Failed(issue) => {
+                tx.execute_batch(
+                    "ROLLBACK TO SAVEPOINT launch_fiscal_profile_row; RELEASE SAVEPOINT launch_fiscal_profile_row;",
+                )?;
+                failed_rows.push(FiscalProfileIssueRow {
+                    row_number: row.row_number,
+                    issues: vec![issue],
+                });
+            }
         }
-        imported_rows.push(FiscalProfileImportedRow {
-            row_number: row.row_number,
-            country_code: row_cc,
-            issues: Vec::new(),
-        });
     }
 
     let country_for_audit = imported_rows

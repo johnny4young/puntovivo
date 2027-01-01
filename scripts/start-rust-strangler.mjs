@@ -82,12 +82,14 @@ if (!existsSync(rustBin)) {
   process.exit(1);
 }
 
-const dbPath = path.resolve(
-  repoRoot,
-  process.env.PUNTOVIVO_DB_PATH?.trim() ||
-    process.env.DATABASE_URL?.trim() ||
-    path.join('packages', 'server', 'data', 'local.db')
-);
+const serverDir = path.join(repoRoot, 'packages', 'server');
+const rawDbPath = process.env.PUNTOVIVO_DB_PATH?.trim();
+const rawDatabaseUrl = process.env.DATABASE_URL?.trim();
+const dbPath = rawDbPath
+  ? path.resolve(repoRoot, rawDbPath)
+  : rawDatabaseUrl
+    ? path.resolve(serverDir, rawDatabaseUrl)
+    : path.join(serverDir, 'data', 'local.db');
 const jwtSecret = process.env.JWT_SECRET?.trim() || randomBytes(32).toString('base64');
 const internalPublishToken =
   process.env.PUNTOVIVO_INTERNAL_PUBLISH_TOKEN?.trim() || randomBytes(24).toString('hex');
