@@ -135,6 +135,8 @@ pub(super) fn build_http_client(timeout: Duration) -> Result<reqwest::Client, Pr
 
 /// Checks certificates with the operating system, so a store behind an
 /// inspecting proxy works once its root certificate is installed.
+// ring is deprecated only for lacking post-quantum key exchange; aws-lc-rs adds a C build.
+#[allow(deprecated)]
 fn tls_config() -> Result<rustls::ClientConfig, rustls::Error> {
     static CONFIG: OnceLock<rustls::ClientConfig> = OnceLock::new();
     if let Some(config) = CONFIG.get() {
