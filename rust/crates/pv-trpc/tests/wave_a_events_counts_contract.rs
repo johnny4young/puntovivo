@@ -852,3 +852,175 @@ async fn approve_count_session_appends_fne_ledger_natively_for_controlled_pharma
         ]
     );
 }
+
+#[tokio::test]
+async fn cash_session_start_handoff_runs_natively_when_push_subscriber_exists() {
+    let sql = format!(
+        "{EVENTS_ON_WITH_SUB_SQL}
+         INSERT INTO push_subscriptions (
+             id, tenant_id, user_id, endpoint, sealed_keys, language, session_version, created_at
+         ) VALUES (
+             'ps-1', 't', 'm', 'https://push.example.invalid/sub/1', 'sealed', 'es', 1,
+             '2026-06-01T00:00:00.000Z'
+         );"
+    );
+    let shop = Shop::new(&sql);
+    let app = shop.router();
+    let cashier1 = login_with_device(&app, "u@t.co", "Register 1").await;
+
+    let (st_start, start_body) = call_mutation(
+        &app,
+        &cashier1,
+        "cashSessions.startHandoff",
+        &json!({
+            "actualCount": 500,
+            "denominations": [{ "value": 500, "count": 1 }],
+            "toCashierId": "c2",
+            "note": "Shift change with push subscriber present"
+        }),
+        Some((&uuid_for(351), "idem-start-handoff-push")),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st_start,
+        StatusCode::OK,
+        "startHandoff must run natively even with push_subscriptions: {start_body}"
+    );
+}
+
+#[tokio::test]
+async fn approve_controlled_count_returns_412_on_tampered_pharmacist_credential() {
+    let shop = Shop::new(
+        "UPDATE tenants SET settings = '{\"modules\":{\"pharmacy\":true,\"inventory\":true}}' WHERE id = 't';
+         INSERT INTO tenant_locale_settings (tenant_id, country_code, version, updated_at)
+         VALUES ('t', 'CO', 1, '2026-06-01T00:00:00.000Z');
+         INSERT INTO products (id, tenant_id, name, sku, price, cost, tracks_stock, tracks_lots, tracks_serials)
+         VALUES ('med-ctrl-412', 't', 'Fentanilo 50mcg', 'FNT-50', 40000, 20000, 1, 1, 0);
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+         VALUES ('ux-ctrl-412', 'med-ctrl-412', 'un', 1, 40000, 1);
+         INSERT INTO pharmacy_product_profiles (
+             product_id, tenant_id, classification, created_at, updated_at
+         ) VALUES ('med-ctrl-412', 't', 'controlled', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+         INSERT INTO inventory_lots (id, tenant_id, site_id, product_id, lot_number, on_hand, unit_cost)
+         VALUES ('lot-412', 't', 's', 'med-ctrl-412', 'CTRL-412', 10, 20000);
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+         VALUES ('bal-412', 't', 's', 'med-ctrl-412', 10);",
+    );
+    let app = shop.router();
+    let admin = login_with_device(&app, "m@t.co", "Pharmacy POS").await;
+
+    for (n, path, input) in [
+        (
+            460,
+            "pharmacy.createAuthorization",
+            json!({
+                "userId": "m",
+                "siteId": "s",
+                "countryCode": "CO",
+                "credentialType": "professional_card",
+                "credential": "RETHUS-412",
+                "validFrom": "2020-01-01",
+                "validUntil": "2035-12-31"
+            }),
+        ),
+        (
+            461,
+            "pharmacy.createFneAuthorization",
+            json!({
+                "siteId": "s",
+                "countryCode": "CO",
+                "resolutionNumber": "RES-FNE-412",
+                "issuingAuthority": "Fondo Nacional de Estupefacientes",
+                "responsibleUserId": "m",
+                "validFrom": "2020-01-01",
+                "validUntil": "2035-12-31"
+            }),
+        ),
+    ] {
+        let (st, body) = call_mutation(
+            &app,
+            &admin,
+            path,
+            &input,
+            Some((&uuid_for(n), &format!("idem-412-{n}"))),
+            Some("s"),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{path}: {body}");
+    }
+
+    let (st, created) = call_mutation(
+        &app,
+        &admin,
+        "inventory.createCountSession",
+        &json!({ "siteId": "s", "productIds": ["med-ctrl-412"] }),
+        Some((&uuid_for(462), "idem-412-create")),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "createCountSession: {created}");
+    let session = &created["result"]["data"];
+    let session_id = session["id"].as_str().unwrap().to_string();
+    let line = &session["lines"][0];
+
+    let (st, saved) = call_mutation(
+        &app,
+        &admin,
+        "inventory.saveCountSession",
+        &json!({
+            "id": session_id,
+            "version": session["version"],
+            "lines": [{
+                "lineId": line["id"],
+                "version": line["version"],
+                "countedQuantity": 8,
+                "identities": [{ "code": "CTRL-412", "quantity": 8 }],
+            }]
+        }),
+        Some((&uuid_for(463), "idem-412-save")),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "saveCountSession: {saved}");
+
+    let (st, submitted) = call_mutation(
+        &app,
+        &admin,
+        "inventory.submitCountSession",
+        &json!({ "id": session_id, "version": saved["result"]["data"]["version"] }),
+        Some((&uuid_for(464), "idem-412-submit")),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "submitCountSession: {submitted}");
+
+    // Corrupt the stored sealed credential so pharmacy evidence verification fails with PreconditionFailed.
+    {
+        let conn = shop.open_db();
+        conn.execute(
+            "UPDATE pharmacy_professional_authorizations SET sealed_credential = 'v2.invalid' WHERE tenant_id = 't'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let (st, approved) = call_mutation(
+        &app,
+        &admin,
+        "inventory.approveCountSession",
+        &json!({ "id": session_id, "version": submitted["result"]["data"]["version"] }),
+        Some((&uuid_for(465), "idem-412-approve")),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::PRECONDITION_FAILED,
+        "tampered pharmacist credential must return 412 PRECONDITION_FAILED: {approved}"
+    );
+    assert_eq!(
+        approved["error"]["data"]["errorCode"],
+        json!("PHARMACY_AUTHORIZATION_INVALID")
+    );
+}

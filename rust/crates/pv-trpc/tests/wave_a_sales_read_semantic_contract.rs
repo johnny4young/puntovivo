@@ -608,3 +608,236 @@ async fn product_semantic_regenerate_search_and_suggest_category_run_natively() 
         assert_eq!(budget_audits, 1);
     }
 }
+
+#[tokio::test]
+async fn fiscal_receipt_renders_frozen_fiscal_snapshot_after_sale_and_customer_edits() {
+    let extra_sql = r#"
+        INSERT OR IGNORE INTO fiscal_identification_types (
+            country_code, code, abbr, name_es, name_en
+        ) VALUES ('CO', '13', 'CC', 'Cédula', 'National ID');
+
+        INSERT INTO receipt_templates (
+            id, tenant_id, kind, name, paper_width, layout, is_default, is_active,
+            created_by, created_at, updated_at
+        ) VALUES (
+            'tpl-fiscal-snap', 't', 'fiscal_dee', 'Fiscal Snapshot', '80mm',
+            '{"paperWidth":"80mm","blocks":[{"type":"text","value":"{{sale.customer}} {{sale.customerTaxId}}"},{"type":"itemsTable","columns":["name","qty","total"]},{"type":"totalsBlock","show":["subtotal","tax","grandTotal"]}]}',
+            1, 1, 'admin', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+        );
+
+        INSERT INTO customers (
+            id, tenant_id, name, tax_id, created_at, updated_at
+        ) VALUES (
+            'cust-snap', 't', 'Cliente Mutado', '999999999',
+            '2026-01-01T00:00:00.000Z', '2026-05-02T00:00:00.000Z'
+        );
+
+        INSERT INTO fiscal_numbering_resolutions (
+            id, tenant_id, site_id, kind, resolution_number, prefix,
+            from_number, to_number, current_number, valid_from, valid_until,
+            is_active, created_at, updated_at
+        ) VALUES (
+            'res-snap', 't', 's', 'DEE', '18764000009999', 'FSP',
+            1, 5000, 7, '2026-01-01T05:00:00.000Z', '2027-01-01T04:59:59.000Z',
+            1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+        );
+
+        INSERT INTO sales (
+            id, tenant_id, sale_number, customer_id, customer_name_snapshot,
+            currency_code, subtotal, tax_amount, discount_amount,
+            total, rounding_adjustment, payment_method, payment_status, status,
+            cash_session_id, created_by, created_at, updated_at
+        ) VALUES (
+            'sale-snap', 't', 'V-9050', 'cust-snap', 'Cliente Mutado',
+            'COP', 999999, 0, 0,
+            999999, 0.25, 'cash', 'paid', 'completed',
+            'cs', 'admin', '2026-05-01T15:00:00.000Z', '2026-05-02T15:00:00.000Z'
+        );
+
+        INSERT INTO sale_items (
+            id, sale_id, product_id, product_name_snapshot, product_sku_snapshot,
+            quantity, unit_price, discount, tax_rate, tax_kind, tax_amount, cost_at_sale, total
+        ) VALUES (
+            'si-snap', 'sale-snap', 'p', 'Producto Mutado', 'MUT-1',
+            1, 999999, 0, 0, 'iva', 0, 1000, 999999
+        );
+
+        INSERT INTO sale_payments (
+            id, tenant_id, sale_id, method, amount, created_at
+        ) VALUES (
+            'sp-snap', 't', 'sale-snap', 'cash', 100000, '2026-05-01T15:00:00.000Z'
+        );
+
+        INSERT INTO fiscal_documents (
+            id, tenant_id, resolution_id, source, source_id, kind,
+            consecutive, document_number, cufe, status, provider_id,
+            buyer_country_code, buyer_tax_id_type_code, buyer_tax_id, buyer_name,
+            subtotal, tax_amount, discount_amount, total_amount,
+            currency_code, locale_code, emitted_by_user_id,
+            emitted_at, updated_at
+        ) VALUES (
+            'fdoc-snap', 't', 'res-snap', 'sale', 'sale-snap', 'DEE',
+            7, 'FSP7', 'cufe-frozen-007', 'accepted', 'mock-co',
+            'CO', '13', '900111222', 'Comprador Congelado',
+            84033.61, 15966.39, 0, 100000.0,
+            'COP', 'es-CO', 'admin',
+            '2026-05-01T15:01:00.000Z', '2026-05-01T15:01:00.000Z'
+        );
+
+        INSERT INTO fiscal_document_items (
+            id, fiscal_document_id, line_number, product_id, product_name, product_sku,
+            unit_measure_code, quantity, unit_price, discount_amount,
+            tax_rate, tax_amount, tax_category_code, line_total
+        ) VALUES (
+            'fdi-snap', 'fdoc-snap', 1, 'p', 'Item Fiscal Congelado', 'FISC-01',
+            'EA', 1, 100000, 0,
+            19, 15966.39, '01', 100000
+        );
+
+        INSERT INTO fiscal_document_item_tax_components (
+            id, tenant_id, fiscal_document_item_id, component_key,
+            tax_kind, tax_category_code, tax_rate, taxable_amount, tax_amount,
+            position, created_at
+        ) VALUES (
+            'fditc-snap', 't', 'fdi-snap', 'iva:19',
+            'iva', '01', 19, 84033.61, 15966.39,
+            0, '2026-05-01T15:01:00.000Z'
+        );
+    "#;
+
+    let shop = Shop::new(extra_sql);
+    let app = shop.app();
+    let sess = login(&app, "admin@t.co").await;
+
+    let (status, body) = query(
+        &app,
+        &sess,
+        "peripherals.renderReceiptShare",
+        Some(json!({ "saleId": "sale-snap", "siteId": "s" })),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "renderReceiptShare: {body}");
+    assert_eq!(body["result"]["data"]["status"], "ready");
+    let text = body["result"]["data"]["text"].as_str().unwrap();
+    let html = body["result"]["data"]["html"].as_str().unwrap();
+    assert!(
+        text.contains("Comprador Congelado") && html.contains("Comprador Congelado"),
+        "expected frozen fiscal buyerName in receipt:\n{text}"
+    );
+    assert!(
+        text.contains("900111222"),
+        "expected frozen fiscal buyerTaxId in receipt:\n{text}"
+    );
+    assert!(
+        text.contains("Item Fiscal Congelado") && html.contains("Item Fiscal Congelado"),
+        "expected frozen fiscal item name in receipt:\n{text}"
+    );
+    assert!(
+        !text.contains("Cliente Mutado") && !text.contains("Producto Mutado"),
+        "mutated sale/customer fields leaked into fiscal receipt:\n{text}"
+    );
+}
+
+#[tokio::test]
+async fn regenerate_embeddings_rejects_non_numeric_elements_and_float32_overflow() {
+    let _lock = lock_provider_env().await;
+
+    let extra_sql = r#"
+        UPDATE tenants
+        SET settings = '{"modules":{"semantic-search":true},"ai":{"enabled":true,"providerId":"openai","modelId":"gpt-4o-mini","monthlyBudgetUsd":10}}'
+        WHERE id = 't';
+
+        INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, tax_rate, tax_kind,
+            catalog_type, is_active, embedding_model, embedding_blob, created_at, updated_at
+        ) VALUES (
+            'p-embed-guard', 't', 'Guardia Cafe', 'GRD-1', 5000, 2000, 0, 'iva',
+            'standard', 1, 'old-model', X'50564543', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+        );
+    "#;
+
+    let shop = Shop::new(extra_sql);
+    let app = shop.app();
+    let sess = login(&app, "admin@t.co").await;
+
+    // 1. Non-numeric element inside embedding vector must fail rather than shrink vector dims.
+    let mode = Arc::new(AtomicUsize::new(0));
+    let mode_c = mode.clone();
+    let mock_router = Router::new().route(
+        "/v1/embeddings",
+        post(move |axum::Json(payload): axum::Json<Value>| {
+            let mode = mode_c.clone();
+            async move {
+                let inputs = payload["input"].as_array().cloned().unwrap_or_default();
+                let m = mode.load(Ordering::SeqCst);
+                let data: Vec<Value> = inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| {
+                        if m == 0 {
+                            json!({ "index": i, "embedding": [0.5, null, 0.5] })
+                        } else {
+                            json!({ "index": i, "embedding": [1.0e308, 0.0] })
+                        }
+                    })
+                    .collect();
+                axum::Json(json!({
+                    "data": data,
+                    "usage": { "prompt_tokens": 10, "total_tokens": 10 }
+                }))
+            }
+        }),
+    );
+
+    let mock_base = spawn_mock_http(mock_router).await;
+    let _ov = OverrideGuard::set(AiProviderEnvOverrides {
+        openai_api_key: Some("test-key".to_string()),
+        openai_base_url: Some(format!("{mock_base}/v1")),
+        ..Default::default()
+    });
+
+    let (st1, body1) = mutate(
+        &app,
+        &sess,
+        "products.regenerateEmbeddings",
+        json!({}),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK, "malformed vector: {body1}");
+    assert_eq!(
+        body1["result"]["data"]["ok"], false,
+        "non-numeric embedding element must fail, not shrink vector: {body1}"
+    );
+
+    // 2. Float32 overflow during PVEC encoding must fail with 500 INTERNAL_SERVER_ERROR
+    //    and leave existing embeddings untouched.
+    mode.store(1, Ordering::SeqCst);
+    let (st2, body2) = mutate(
+        &app,
+        &sess,
+        "products.regenerateEmbeddings",
+        json!({}),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st2,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "float32 overflow must return 500 INTERNAL_SERVER_ERROR: {body2}"
+    );
+
+    let conn = shop.open_db();
+    let model: String = conn
+        .query_row(
+            "SELECT embedding_model FROM products WHERE id = 'p-embed-guard'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        model, "old-model",
+        "existing embedding must remain untouched"
+    );
+}

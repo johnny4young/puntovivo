@@ -2269,7 +2269,9 @@ async fn restaurant_orders_report_failures_like_fastify() {
     let shop = Shop::new(
         "INSERT INTO restaurant_tables (id, tenant_id, site_id, name, seat_count, is_active, created_at, updated_at)
            VALUES ('tbl-1', 't', 's', 'Mesa 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
-                  ('tbl-2', 't', 's', 'Mesa 2', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+                  ('tbl-2', 't', 's', 'Mesa 2', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z'),
+                  ('tbl-3', 't', 's', 'Mesa 3', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
+         INSERT INTO tenants (id, name, slug) VALUES ('t-other', 'Other Tenant', 'other-tenant');
          INSERT INTO restaurant_reservations (id, tenant_id, site_id, table_id, guest_name, party_size, starts_at, ends_at, status, arrived_at, version, created_at, updated_at)
            VALUES ('res-1', 't', 's', 'tbl-1', 'Gomez', 2, '2026-12-30T11:00:00.000Z', '2026-12-30T14:00:00.000Z', 'arrived', '2026-12-30T11:05:00.000Z', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
          INSERT INTO products (id, tenant_id, name, sku, price, tracks_stock, sell_by_fraction, is_active)
@@ -2321,19 +2323,37 @@ async fn restaurant_orders_report_failures_like_fastify() {
     conn.execute("UPDATE sequentials SET current_value = 50", [])
         .unwrap();
 
-    // A committed check that Rust cannot read back is answered by a replay, never as a failure.
+    // A committed check with a pending transfer payment now hydrates natively in Rust.
     conn.execute_batch(
-        "CREATE TRIGGER unreadable_sale AFTER INSERT ON sale_payments BEGIN
+        "CREATE TRIGGER transfer_sale AFTER INSERT ON sale_payments BEGIN
            UPDATE sale_payments SET method = 'transfer', confirmation_status = 'pending'
            WHERE id = NEW.id;
          END;",
     )
     .unwrap();
-    let (st, body) = call_mutation(&app, &cashier, open, &input, "unreadable").await;
+    let (st, body) = call_mutation(&app, &cashier, open, &input, "transfer hydrated").await;
+    assert_eq!(st, StatusCode::OK, "transfer hydrated: {body}");
+    assert_eq!(
+        body["result"]["data"]["payments"][0]["method"],
+        json!("transfer")
+    );
+    conn.execute_batch("DROP TRIGGER transfer_sale;").unwrap();
+
+    // A committed check that Rust cannot read back is answered by a replay, never as a failure.
+    conn.execute_batch(
+        "CREATE TRIGGER unreadable_sale AFTER UPDATE OF status ON idempotency_keys
+         WHEN NEW.status = 'succeeded' BEGIN
+           UPDATE sales SET tenant_id = 't-other'
+           WHERE id = json_extract(NEW.result_ref, '$.__puntovivoCommandResult.saleId');
+         END;",
+    )
+    .unwrap();
+    let input_unreadable = order("tbl-3", "p", "un", 1.0);
+    let (st, body) = call_mutation(&app, &cashier, open, &input_unreadable, "unreadable").await;
     assert_eq!(st, StatusCode::NOT_FOUND, "unreadable: {body}");
     assert!(body.to_string().contains("No procedure found"), "{body}");
     let checks: i64 = conn
         .query_row("SELECT COUNT(*) FROM restaurant_checks", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(checks, 2);
+    assert_eq!(checks, 3);
 }

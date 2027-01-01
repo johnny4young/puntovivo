@@ -1569,8 +1569,16 @@ async fn call_embeddings_impl(
                         message: "OpenAI embedding entry invalid".to_string(),
                     })?
                     .iter()
-                    .filter_map(Value::as_f64)
-                    .collect();
+                    .map(|val| {
+                        val.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                            ProviderCallError::UncertainFailure {
+                                status: Some(status),
+                                message: "OpenAI embedding entry contains non-numeric value"
+                                    .to_string(),
+                            }
+                        })
+                    })
+                    .collect::<Result<Vec<f64>, _>>()?;
                 indexed.push((idx, vec));
             }
             indexed.sort_by_key(|(idx, _)| *idx);
@@ -1633,8 +1641,16 @@ async fn call_embeddings_impl(
                         message: "Ollama embedding row invalid".to_string(),
                     })?
                     .iter()
-                    .filter_map(Value::as_f64)
-                    .collect();
+                    .map(|val| {
+                        val.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                            ProviderCallError::UncertainFailure {
+                                status: Some(status),
+                                message: "Ollama embedding row contains non-numeric value"
+                                    .to_string(),
+                            }
+                        })
+                    })
+                    .collect::<Result<Vec<f64>, _>>()?;
                 embeddings.push(vec);
             }
             let tokens = parsed

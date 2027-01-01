@@ -215,12 +215,16 @@ pub fn find_semantic_product_candidates(
     }
 
     let like_limit = (max_candidates - matches.len()) as i64;
-    let pattern = format!("%{query}%");
+    let escaped = query
+        .replace('!', "!!")
+        .replace('%', "!%")
+        .replace('_', "!_");
+    let pattern = format!("%{escaped}%");
     let mut stmt = conn.prepare_cached(
         "SELECT id FROM products
          WHERE tenant_id = ?1
            AND catalog_type <> 'variant_parent'
-           AND (name LIKE ?2 OR sku LIKE ?2 OR barcode LIKE ?2)
+           AND (name LIKE ?2 ESCAPE '!' OR sku LIKE ?2 ESCAPE '!' OR barcode LIKE ?2 ESCAPE '!')
          ORDER BY name ASC, id ASC
          LIMIT ?3",
     )?;
@@ -379,6 +383,7 @@ pub fn save_product_embeddings_tx(
 ) -> Result<usize, DbError> {
     let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut updated = 0usize;
     {
         let mut stmt = tx.prepare_cached(
             "UPDATE products
@@ -389,11 +394,11 @@ pub fn save_product_embeddings_tx(
              WHERE id = ?4 AND tenant_id = ?5",
         )?;
         for (product_id, blob) in encoded_rows {
-            stmt.execute(params![blob, model_id, now, product_id, tenant_id])?;
+            updated += stmt.execute(params![blob, model_id, now, product_id, tenant_id])?;
         }
     }
     tx.commit()?;
-    Ok(encoded_rows.len())
+    Ok(updated)
 }
 
 #[derive(Debug, Clone)]
@@ -416,4 +421,90 @@ pub fn list_tenant_category_candidates(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::encode_embedding_vector;
+
+    fn setup_products_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE products (
+                 id TEXT PRIMARY KEY,
+                 tenant_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 sku TEXT,
+                 barcode TEXT,
+                 description TEXT,
+                 catalog_type TEXT NOT NULL DEFAULT 'standard',
+                 embedding TEXT,
+                 embedding_blob BLOB,
+                 embedding_model TEXT,
+                 embedded_at TEXT
+             );
+             CREATE VIRTUAL TABLE product_search_fts USING fts5(
+                 product_id UNINDEXED,
+                 tenant_id UNINDEXED,
+                 name,
+                 sku,
+                 barcode,
+                 description,
+                 active_ingredient,
+                 generic_name,
+                 manufacturer,
+                 sanitary_registration
+             );
+             CREATE TABLE unit_x_product (
+                 id TEXT PRIMARY KEY,
+                 product_id TEXT NOT NULL,
+                 barcode TEXT
+             );
+             CREATE TABLE pharmacy_product_profiles (
+                 product_id TEXT PRIMARY KEY,
+                 tenant_id TEXT NOT NULL,
+                 sanitary_registration_normalized TEXT
+             );
+             INSERT INTO products (id, tenant_id, name, sku, barcode) VALUES
+                 ('p-1', 't1', 'Cafe Molido', 'CAF-1', '1001'),
+                 ('p-2', 't1', 'Leche 100% Pura', 'LEC-1', '1002'),
+                 ('p-3', 't1', 'Leche 1000ml', 'LEC-2', '1003');",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn find_semantic_product_candidates_escapes_like_wildcards() {
+        let conn = setup_products_db();
+        let pct = find_semantic_product_candidates(&conn, "t1", "%", 50).unwrap();
+        assert_eq!(
+            pct,
+            vec!["p-2".to_string()],
+            "wildcard '%' must match only literal '%', not all tenant products"
+        );
+        let under = find_semantic_product_candidates(&conn, "t1", "___", 50).unwrap();
+        assert!(
+            under.is_empty(),
+            "wildcard '___' must not match arbitrary products: {under:?}"
+        );
+    }
+
+    #[test]
+    fn save_product_embeddings_tx_counts_only_updated_rows() {
+        let mut conn = setup_products_db();
+        let blob = encode_embedding_vector(&[0.5, 0.5]).unwrap();
+        let updated = save_product_embeddings_tx(
+            &mut conn,
+            "t1",
+            "text-embedding-3-small",
+            &[
+                ("p-1".to_string(), blob.clone()),
+                ("deleted-product".to_string(), blob),
+            ],
+        )
+        .unwrap();
+        assert_eq!(updated, 1);
+    }
 }

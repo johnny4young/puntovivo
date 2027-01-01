@@ -69,6 +69,29 @@ fn map_count_err(err: InventoryCountError) -> TrpcError {
             }
             e
         }
+        InventoryCountError::Forbidden {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Forbidden, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        InventoryCountError::PreconditionFailed {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e =
+                TrpcError::new(TrpcCode::PreconditionFailed, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
         InventoryCountError::Db(e) => TrpcError::from(e),
     }
 }

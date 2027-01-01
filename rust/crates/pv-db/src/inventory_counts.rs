@@ -52,6 +52,16 @@ pub enum InventoryCountError {
         message: String,
         details: Option<Value>,
     },
+    Forbidden {
+        error_code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
+    PreconditionFailed {
+        error_code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
     Db(DbError),
 }
 
@@ -152,12 +162,16 @@ impl From<PharmacyError> for InventoryCountError {
                 error_code,
                 message,
                 details,
-            }
-            | PharmacyError::PreconditionFailed {
+            } => Self::Forbidden {
                 error_code,
                 message,
                 details,
-            } => Self::Conflict {
+            },
+            PharmacyError::PreconditionFailed {
+                error_code,
+                message,
+                details,
+            } => Self::PreconditionFailed {
                 error_code,
                 message,
                 details,

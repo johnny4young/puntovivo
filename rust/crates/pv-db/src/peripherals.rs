@@ -4,7 +4,7 @@
 //! `packages/server/src/services/peripherals/*`, and
 //! `packages/server/src/application/peripherals/cashDrawerApproval.ts`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use chrono::{DateTime, Utc};
@@ -1032,6 +1032,202 @@ fn summarize_sale_tax_breakdown(sale: &SaleRecord) -> (Option<f64>, Option<f64>)
     (has_iva.then_some(iva), has_inc.then_some(inc))
 }
 
+struct PrimaryFiscalHeader {
+    buyer_name: Option<String>,
+    buyer_tax_id: Option<String>,
+    subtotal: f64,
+    tax_amount: f64,
+    discount_amount: f64,
+    total_amount: f64,
+    currency_code: String,
+    locale_code: Option<String>,
+    emitted_at: String,
+}
+
+struct PrimaryFiscalTaxComponent {
+    tax_kind: String,
+    tax_amount: f64,
+}
+
+struct PrimaryFiscalItem {
+    product_name: String,
+    product_sku: Option<String>,
+    quantity: f64,
+    unit_price: f64,
+    discount_amount: f64,
+    tax_rate: f64,
+    line_total: f64,
+    tax_components: Vec<PrimaryFiscalTaxComponent>,
+}
+
+struct PrimaryFiscalSnapshot {
+    header: PrimaryFiscalHeader,
+    items: Vec<PrimaryFiscalItem>,
+}
+
+fn load_primary_fiscal_snapshot(
+    conn: &Connection,
+    tenant_id: &str,
+    fiscal_documents: &[Value],
+) -> Result<Option<PrimaryFiscalSnapshot>, PeripheralsError> {
+    let primary = fiscal_documents
+        .iter()
+        .find(|d| d.get("source").and_then(Value::as_str) == Some("sale"))
+        .or_else(|| fiscal_documents.first());
+    let Some(doc_id) = primary.and_then(|d| d.get("id")).and_then(Value::as_str) else {
+        return Ok(None);
+    };
+
+    let header: Option<PrimaryFiscalHeader> = conn
+        .query_row(
+            "SELECT buyer_name, buyer_tax_id, subtotal, tax_amount, discount_amount,
+                    total_amount, currency_code, locale_code, emitted_at
+             FROM fiscal_documents
+             WHERE id = ?1 AND tenant_id = ?2
+             LIMIT 1",
+            params![doc_id, tenant_id],
+            |r| {
+                Ok(PrimaryFiscalHeader {
+                    buyer_name: r.get(0)?,
+                    buyer_tax_id: r.get(1)?,
+                    subtotal: r.get(2)?,
+                    tax_amount: r.get(3)?,
+                    discount_amount: r.get(4)?,
+                    total_amount: r.get(5)?,
+                    currency_code: r.get(6)?,
+                    locale_code: r.get(7)?,
+                    emitted_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(header) = header else {
+        return Ok(None);
+    };
+
+    struct RawFiscalItem {
+        id: String,
+        product_name: String,
+        product_sku: Option<String>,
+        quantity: f64,
+        unit_price: f64,
+        discount_amount: f64,
+        tax_rate: f64,
+        tax_amount: f64,
+        tax_category_code: String,
+        line_total: f64,
+    }
+
+    let raw_items: Vec<RawFiscalItem> = conn
+        .prepare_cached(
+            "SELECT id, product_name, product_sku, quantity, unit_price, discount_amount,
+                    tax_rate, tax_amount, tax_category_code, line_total
+             FROM fiscal_document_items
+             WHERE fiscal_document_id = ?1
+             ORDER BY line_number ASC",
+        )?
+        .query_map(params![doc_id], |r| {
+            Ok(RawFiscalItem {
+                id: r.get(0)?,
+                product_name: r.get(1)?,
+                product_sku: r.get(2)?,
+                quantity: r.get(3)?,
+                unit_price: r.get(4)?,
+                discount_amount: r.get(5)?,
+                tax_rate: r.get(6)?,
+                tax_amount: r.get(7)?,
+                tax_category_code: r.get(8)?,
+                line_total: r.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut components_by_item: HashMap<String, Vec<PrimaryFiscalTaxComponent>> = HashMap::new();
+    if !raw_items.is_empty() {
+        let placeholders = (0..raw_items.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT fiscal_document_item_id, tax_kind, tax_amount
+             FROM fiscal_document_item_tax_components
+             WHERE tenant_id = ?1
+               AND fiscal_document_item_id IN ({placeholders})
+             ORDER BY fiscal_document_item_id ASC, position ASC"
+        );
+        let mut bind: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(raw_items.len() + 1);
+        bind.push(&tenant_id);
+        for item in &raw_items {
+            bind.push(&item.id);
+        }
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                PrimaryFiscalTaxComponent {
+                    tax_kind: r.get(1)?,
+                    tax_amount: r.get(2)?,
+                },
+            ))
+        })?;
+        for row in rows {
+            let (item_id, comp) = row?;
+            components_by_item.entry(item_id).or_default().push(comp);
+        }
+    }
+
+    let items = raw_items
+        .into_iter()
+        .map(|item| {
+            let tax_components = components_by_item.remove(&item.id).unwrap_or_else(|| {
+                vec![PrimaryFiscalTaxComponent {
+                    tax_kind: if item.tax_category_code == "04" {
+                        "inc".to_string()
+                    } else {
+                        "iva".to_string()
+                    },
+                    tax_amount: item.tax_amount,
+                }]
+            });
+            PrimaryFiscalItem {
+                product_name: item.product_name,
+                product_sku: item.product_sku,
+                quantity: item.quantity,
+                unit_price: item.unit_price,
+                discount_amount: item.discount_amount,
+                tax_rate: item.tax_rate,
+                line_total: item.line_total,
+                tax_components,
+            }
+        })
+        .collect();
+
+    Ok(Some(PrimaryFiscalSnapshot { header, items }))
+}
+
+fn summarize_fiscal_tax_breakdown(items: &[PrimaryFiscalItem]) -> (Option<f64>, Option<f64>) {
+    let mut iva = 0.0;
+    let mut has_iva = false;
+    let mut inc = 0.0;
+    let mut has_inc = false;
+    for item in items {
+        for comp in &item.tax_components {
+            if comp.tax_kind == "inc" {
+                inc = round_money(inc + comp.tax_amount);
+                if comp.tax_amount > 0.0 {
+                    has_inc = true;
+                }
+            } else {
+                iva = round_money(iva + comp.tax_amount);
+                if comp.tax_amount > 0.0 {
+                    has_iva = true;
+                }
+            }
+        }
+    }
+    (has_iva.then_some(iva), has_inc.then_some(inc))
+}
+
 pub fn build_legacy_sale_receipt_document(
     conn: &Connection,
     tenant_id: &str,
@@ -1445,6 +1641,7 @@ pub fn resolve_sale_receipt_template_context(
     };
 
     let tenant_locale = resolve_tenant_locale(conn, tenant_id)?;
+    let fiscal_snapshot = load_primary_fiscal_snapshot(conn, tenant_id, &sale.fiscal_documents)?;
     let has_ordinary_pres = sale.fiscal_documents.is_empty()
         && sale.receipt_presentation_snapshot_version.unwrap_or(0) >= 1;
     if has_ordinary_pres && sale.receipt_locale_snapshot.is_none() {
@@ -1454,17 +1651,23 @@ pub fn resolve_sale_receipt_template_context(
         });
     }
 
-    let receipt_locale_code = if has_ordinary_pres {
-        sale.receipt_locale_snapshot
-            .clone()
-            .unwrap_or_else(|| tenant_locale.locale.clone())
-    } else {
-        tenant_locale.locale.clone()
-    };
+    let receipt_locale_code = fiscal_snapshot
+        .as_ref()
+        .and_then(|fs| fs.header.locale_code.clone())
+        .unwrap_or_else(|| {
+            if has_ordinary_pres {
+                sale.receipt_locale_snapshot
+                    .clone()
+                    .unwrap_or_else(|| tenant_locale.locale.clone())
+            } else {
+                tenant_locale.locale.clone()
+            }
+        });
     let receipt_lang = language_from_locale(&receipt_locale_code);
-    let receipt_currency_code = sale
-        .currency_code
-        .clone()
+    let receipt_currency_code = fiscal_snapshot
+        .as_ref()
+        .map(|fs| fs.header.currency_code.clone())
+        .or_else(|| sale.currency_code.clone())
         .unwrap_or_else(|| tenant_locale.currency.clone());
 
     let currency_decimals: Option<(i64, i64)> = conn
@@ -1513,42 +1716,68 @@ pub fn resolve_sale_receipt_template_context(
         .map(|d| localize_render_fiscal(d, receipt_lang));
 
     let tender_total: f64 = sale.payments.iter().map(|p| p.amount).sum();
-    let receipt_items: Vec<Value> = sale
-        .items
-        .iter()
-        .map(|item| {
-            let name = item
-                .product_name_snapshot
-                .as_deref()
-                .or(item.product_name.as_deref())
-                .or(item.product_sku_snapshot.as_deref())
-                .or(item.product_sku.as_deref())
-                .unwrap_or("—");
-            let promos: Vec<Value> = item
-                .promotions
-                .iter()
-                .map(|p| {
-                    json!({
-                        "name": p.name_snapshot,
-                        "version": p.promotion_version,
-                        "discountAmount": p.discount_amount,
-                    })
+    let receipt_items: Vec<Value> = if let Some(ref fs) = fiscal_snapshot {
+        fs.items
+            .iter()
+            .map(|item| {
+                let gross_amount = item.quantity * item.unit_price;
+                let discount_pct = if gross_amount > 0.0 {
+                    (item.discount_amount / gross_amount) * 100.0
+                } else {
+                    0.0
+                };
+                json!({
+                    "name": item.product_name,
+                    "sku": item.product_sku,
+                    "qty": item.quantity,
+                    "unitPrice": item.unit_price,
+                    "taxPercent": item.tax_rate,
+                    "discount": discount_pct,
+                    "total": item.line_total,
                 })
-                .collect();
-            json!({
-                "name": name,
-                "sku": item.product_sku_snapshot.as_deref().or(item.product_sku.as_deref()),
-                "qty": item.quantity,
-                "unitPrice": item.unit_price,
-                "taxPercent": item.tax_rate,
-                "discount": item.discount,
-                "total": item.total,
-                "promotions": promos,
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        sale.items
+            .iter()
+            .map(|item| {
+                let name = item
+                    .product_name_snapshot
+                    .as_deref()
+                    .or(item.product_name.as_deref())
+                    .or(item.product_sku_snapshot.as_deref())
+                    .or(item.product_sku.as_deref())
+                    .unwrap_or("—");
+                let promos: Vec<Value> = item
+                    .promotions
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name_snapshot,
+                            "version": p.promotion_version,
+                            "discountAmount": p.discount_amount,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": name,
+                    "sku": item.product_sku_snapshot.as_deref().or(item.product_sku.as_deref()),
+                    "qty": item.quantity,
+                    "unitPrice": item.unit_price,
+                    "taxPercent": item.tax_rate,
+                    "discount": item.discount,
+                    "total": item.total,
+                    "promotions": promos,
+                })
+            })
+            .collect()
+    };
 
-    let (iva, inc) = summarize_sale_tax_breakdown(sale);
+    let receipt_header = fiscal_snapshot.as_ref().map(|fs| &fs.header);
+    let (iva, inc) = match fiscal_snapshot {
+        Some(ref fs) => summarize_fiscal_tax_breakdown(&fs.items),
+        None => summarize_sale_tax_breakdown(sale),
+    };
     let has_identity = sale.receipt_identity_snapshot_version.unwrap_or(0) >= 1;
     let tenders: Vec<Value> = sale
         .payments
@@ -1575,24 +1804,35 @@ pub fn resolve_sale_receipt_template_context(
             "city": Value::Null,
         }),
     );
+    let grand_total = match receipt_header {
+        Some(h) => round_money(h.total_amount + sale.rounding_adjustment),
+        None => sale.total,
+    };
     data_obj.insert(
         "sale".into(),
         json!({
             "saleNumber": sale.sale_number,
             "cashier": sale.cashier_name_snapshot.as_deref().or(cashier_name.as_deref()),
             "site": sale.site_name_snapshot.as_deref().unwrap_or(&sc.site_name),
-            "customer": sale.customer_name_snapshot.as_deref().or(sale.customer_name.as_deref()),
-            "customerTaxId": if has_identity { sale.customer_tax_id_snapshot.as_deref() } else { customer_tax_id_db.as_deref() },
-            "createdAt": sale.created_at,
-            "subtotal": sale.subtotal,
-            "discount": sale.discount_amount,
-            "taxTotal": sale.tax_amount,
+            "customer": receipt_header
+                .and_then(|h| h.buyer_name.as_deref())
+                .or(sale.customer_name_snapshot.as_deref())
+                .or(sale.customer_name.as_deref()),
+            "customerTaxId": receipt_header
+                .and_then(|h| h.buyer_tax_id.as_deref())
+                .or(if has_identity { sale.customer_tax_id_snapshot.as_deref() } else { customer_tax_id_db.as_deref() }),
+            "createdAt": receipt_header
+                .map(|h| h.emitted_at.as_str())
+                .unwrap_or(sale.created_at.as_str()),
+            "subtotal": receipt_header.map(|h| h.subtotal).unwrap_or(sale.subtotal),
+            "discount": receipt_header.map(|h| h.discount_amount).unwrap_or(sale.discount_amount),
+            "taxTotal": receipt_header.map(|h| h.tax_amount).unwrap_or(sale.tax_amount),
             "taxBreakdown": { "iva": iva, "inc": inc },
             "tip": sale.tip_amount,
             "serviceCharge": sale.service_charge_amount,
             "serviceChargeRate": sale.service_charge_rate,
             "rounding": sale.rounding_adjustment,
-            "grandTotal": sale.total,
+            "grandTotal": grand_total,
             "cashReceived": sale.cash_received_snapshot,
             "changeDue": sale.cash_change_snapshot.unwrap_or_else(|| (tender_total - sale.total).max(0.0)),
             "notes": sale.notes,

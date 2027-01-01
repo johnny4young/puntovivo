@@ -2281,4 +2281,143 @@ mod tests {
         })
         .unwrap();
     }
+
+    #[test]
+    fn redact_audit_log_payloads_fails_closed_on_tampered_chain_and_tracks_anchor_store() {
+        let dir = std::env::temp_dir().join(format!("pv-audit-test-{}", nanoid_21()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("audit.db");
+        let cfg = DatabaseConfig::new(db_path.to_str().unwrap());
+        let pool = DbPool::open(&cfg).unwrap();
+        let anchor_hex = "0123456789abcdef".repeat(4);
+
+        pool.with_immediate_tx(|tx| -> Result<(), DbError> {
+            tx.execute_batch(
+                "CREATE TABLE audit_logs (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    before TEXT,
+                    after TEXT,
+                    metadata TEXT,
+                    operation_id TEXT,
+                    content_hash TEXT,
+                    prev_hash TEXT,
+                    chain_hash TEXT,
+                    redacted_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE audit_chain_heads (
+                    tenant_id TEXT PRIMARY KEY,
+                    head_hash TEXT NOT NULL,
+                    head_mac TEXT,
+                    anchor_counter INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    adopted_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX idx_audit_logs_chain_hash ON audit_logs (chain_hash);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let store = AuditAnchorStore::new(&dir, &anchor_hex, &cfg).unwrap();
+        let key = AuditAnchorKey::from_source(&anchor_hex).with_store(store);
+
+        let (id1, id2) = pool
+            .with_immediate_tx(|tx| -> Result<(String, String), DbError> {
+                let id1 = write_audit_log_in_tx(
+                    tx,
+                    Some(&key),
+                    &WriteAuditLogArgs {
+                        tenant_id: "t1",
+                        actor_id: "u1",
+                        action: "customer.credit_limit.update",
+                        resource_type: "customer",
+                        resource_id: "c1",
+                        before: Some(&json!({"creditLimit": 0})),
+                        after: Some(&json!({"creditLimit": 100})),
+                        metadata: None,
+                        operation_id: None,
+                        id: None,
+                        created_at: Some("2025-01-01T00:00:00.000Z"),
+                    },
+                )?;
+                let id2 = write_audit_log_in_tx(
+                    tx,
+                    Some(&key),
+                    &WriteAuditLogArgs {
+                        tenant_id: "t1",
+                        actor_id: "u1",
+                        action: "sale.void",
+                        resource_type: "sale",
+                        resource_id: "s1",
+                        before: Some(&json!({"status": "completed"})),
+                        after: Some(&json!({"status": "voided"})),
+                        metadata: None,
+                        operation_id: None,
+                        id: None,
+                        created_at: Some("2025-01-02T00:00:00.000Z"),
+                    },
+                )?;
+                let redacted = redact_audit_log_payloads_in_tx(
+                    tx,
+                    Some(&key),
+                    "t1",
+                    std::slice::from_ref(&id1),
+                    "2026-06-01T00:00:00.000Z",
+                )?;
+                assert_eq!(redacted, 1);
+                let verified = verify_audit_chain(tx, Some(&key), "t1")?;
+                assert!(verified.valid && verified.anchored);
+                Ok((id1, id2))
+            })
+            .unwrap();
+
+        // Tamper with a chained row's payload and confirm redaction fails closed without clearing rows.
+        pool.with_conn(|conn| -> Result<(), DbError> {
+            conn.execute(
+                "UPDATE audit_logs SET after = '{\"status\":\"tampered\"}' WHERE id = ?1",
+                params![id2],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let err = pool
+            .with_immediate_tx(|tx| {
+                redact_audit_log_payloads_in_tx(
+                    tx,
+                    Some(&key),
+                    "t1",
+                    std::slice::from_ref(&id2),
+                    "2026-06-02T00:00:00.000Z",
+                )
+            })
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("AUDIT_CHAIN_UNTRUSTED"),
+            "expected AUDIT_CHAIN_UNTRUSTED, got {err}"
+        );
+        let (after_still_present, redacted_at): (Option<String>, Option<String>) = pool
+            .with_conn(|conn| -> Result<_, DbError> {
+                Ok(conn.query_row(
+                    "SELECT after, redacted_at FROM audit_logs WHERE id = ?1",
+                    params![id2],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            after_still_present.as_deref(),
+            Some("{\"status\":\"tampered\"}")
+        );
+        assert!(redacted_at.is_none());
+        let _ = id1;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

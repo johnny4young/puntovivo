@@ -174,6 +174,11 @@ pub async fn list(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "auditLogs.list") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawListAuditLogsInput = match raw_input {
         None | Some(Value::Null) => RawListAuditLogsInput::default(),
         Some(v) => match serde_json::from_value(v) {
@@ -249,10 +254,6 @@ pub async fn list(
         .with_zod_field_error("sensitiveCategory", "Invalid sensitiveCategory")));
     }
 
-    let (_, tenant_id) = match require_admin(state, ctx, "auditLogs.list") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
     let input = ListAuditLogsInput {
         limit: parsed.limit,
         action: parsed.action,
@@ -286,6 +287,11 @@ pub async fn sensitive_summary(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (_, tenant_id) = match require_admin(state, ctx, "auditLogs.sensitiveSummary") {
+        Ok(pair) => pair,
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+
     let parsed: RawSensitiveSummaryInput = match raw_input {
         None | Some(Value::Null) => RawSensitiveSummaryInput::default(),
         Some(v) => match serde_json::from_value(v) {
@@ -308,11 +314,6 @@ pub async fn sensitive_summary(
     {
         return ProcedureOutcome::Handled(Err(err));
     }
-
-    let (_, tenant_id) = match require_admin(state, ctx, "auditLogs.sensitiveSummary") {
-        Ok(pair) => pair,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
 
     let db = state.db.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {

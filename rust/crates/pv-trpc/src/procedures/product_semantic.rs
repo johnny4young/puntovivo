@@ -33,6 +33,17 @@ use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 const DEFAULT_EMBEDDING_MODEL: &str = "text-embedding-3-small";
 const EMBEDDING_BATCH_CHUNK: usize = 256;
 
+async fn run_db<T, F>(db: &pv_db::DbPool, f: F) -> Result<T, TrpcError>
+where
+    T: Send + 'static,
+    F: FnOnce(pv_db::DbPool) -> Result<T, pv_db::DbError> + Send + 'static,
+{
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || f(db).map_err(TrpcError::from))
+        .await
+        .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))?
+}
+
 fn require_semantic_module(
     state: &AppState,
     ctx: &RequestContext,
@@ -401,11 +412,17 @@ pub async fn semantic_search(
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     }
 
-    let candidates = match state.db.with_conn(|conn| {
-        find_semantic_product_candidates(conn, &tenant_id, &query, SEMANTIC_CANDIDATE_LIMIT)
-    }) {
+    let tid = tenant_id.clone();
+    let q = query.clone();
+    let candidates = match run_db(&state.db, move |db| {
+        db.with_conn(|conn| {
+            find_semantic_product_candidates(conn, &tid, &q, SEMANTIC_CANDIDATE_LIMIT)
+        })
+    })
+    .await
+    {
         Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
     if candidates.is_empty() {
@@ -503,11 +520,16 @@ pub async fn semantic_search(
         }
     };
 
-    let embedded = match state.db.with_conn(|conn| {
-        load_semantic_candidate_embeddings(conn, &tenant_id, &candidates, target.model_id)
-    }) {
+    let tid = tenant_id.clone();
+    let cand_clone = candidates.clone();
+    let model_id = target.model_id;
+    let embedded = match run_db(&state.db, move |db| {
+        db.with_conn(|conn| load_semantic_candidate_embeddings(conn, &tid, &cand_clone, model_id))
+    })
+    .await
+    {
         Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
     if embedded.is_empty() {
@@ -556,12 +578,14 @@ pub async fn semantic_search(
         }))));
     }
 
-    let hydrated = match state
-        .db
-        .with_conn(|conn| hydrate_semantic_products(conn, &tenant_id, &scored))
+    let tid = tenant_id.clone();
+    let hydrated = match run_db(&state.db, move |db| {
+        db.with_conn(|conn| hydrate_semantic_products(conn, &tid, &scored))
+    })
+    .await
     {
         Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
     ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
@@ -577,12 +601,14 @@ pub async fn regenerate_embeddings(state: &AppState, ctx: &RequestContext) -> Pr
             Err(e) => return ProcedureOutcome::Handled(Err(e)),
         };
 
-    let rows = match state
-        .db
-        .with_conn(|conn| list_products_for_embedding(conn, &tenant_id))
+    let tid = tenant_id.clone();
+    let rows = match run_db(&state.db, move |db| {
+        db.with_conn(|conn| list_products_for_embedding(conn, &tid))
+    })
+    .await
     {
         Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
     if rows.is_empty() {
@@ -711,21 +737,27 @@ pub async fn regenerate_embeddings(state: &AppState, ctx: &RequestContext) -> Pr
 
     let mut encoded_rows: Vec<(String, Vec<u8>)> = Vec::with_capacity(rows.len());
     for (row, vec) in rows.iter().zip(all_vectors.iter()) {
-        let Ok(blob) = encode_embedding_vector(vec) else {
-            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                "ok": false,
-                "reason": "ai-disabled-or-empty",
-                "embedded": 0,
-            }))));
+        let blob = match encode_embedding_vector(vec) {
+            Ok(b) => b,
+            Err(err) => {
+                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::InternalServerError,
+                    err.to_string(),
+                )));
+            }
         };
         encoded_rows.push((row.id.clone(), blob));
     }
 
-    let embedded = match state.db.with_conn(|conn| {
-        save_product_embeddings_tx(conn, &tenant_id, target.model_id, &encoded_rows)
-    }) {
+    let tid = tenant_id.clone();
+    let model_id = target.model_id;
+    let embedded = match run_db(&state.db, move |db| {
+        db.with_conn(|conn| save_product_embeddings_tx(conn, &tid, model_id, &encoded_rows))
+    })
+    .await
+    {
         Ok(n) => n,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
     ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
@@ -799,12 +831,14 @@ pub async fn suggest_category(
         Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
 
-    let candidates = match state
-        .db
-        .with_conn(|conn| list_tenant_category_candidates(conn, &tenant_id))
+    let tid = tenant_id.clone();
+    let candidates = match run_db(&state.db, move |db| {
+        db.with_conn(|conn| list_tenant_category_candidates(conn, &tid))
+    })
+    .await
     {
         Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
+        Err(e) => return ProcedureOutcome::Handled(Err(e)),
     };
     if candidates.is_empty() {
         return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({

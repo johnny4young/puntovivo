@@ -746,15 +746,6 @@ pub async fn start_handoff(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    match state
-        .db
-        .with_conn(|conn| has_approval_push_subscriber(conn, &tenant_id, &user.id))
-    {
-        Ok(true) => return ProcedureOutcome::FallbackToFastify,
-        Ok(false) => {}
-        Err(err) => return ProcedureOutcome::Handled(Err(TrpcError::from(err))),
-    }
-
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let parsed: StartHandoffInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {

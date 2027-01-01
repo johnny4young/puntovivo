@@ -862,3 +862,148 @@ async fn tenant_locale_update_canonicalizes_iana_aliases_natively() {
         );
     }
 }
+
+#[tokio::test]
+async fn non_admin_gets_forbidden_before_input_validation_on_audit_and_locale() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let res = send(
+        &app,
+        post_mutation(
+            "auth.login",
+            &json!({ "email": "u@t.co", "password": PASSWORD }),
+        ),
+    )
+    .await;
+    let cashier_token = res["result"]["data"]["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"))
+        .to_string();
+
+    let audit_list = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query("auditLogs.list", Some(&json!({ "action": "bogus" }))),
+        ),
+    )
+    .await;
+    assert_eq!(
+        audit_list["error"]["data"]["code"], "FORBIDDEN",
+        "auditLogs.list should check admin role before input validation: {audit_list}"
+    );
+
+    let audit_summary = send(
+        &app,
+        signed(
+            &cashier_token,
+            get_query(
+                "auditLogs.sensitiveSummary",
+                Some(&json!({ "createdAfter": "not-a-date" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        audit_summary["error"]["data"]["code"], "FORBIDDEN",
+        "auditLogs.sensitiveSummary should check admin role before input validation: {audit_summary}"
+    );
+
+    let locale_upd = send(
+        &app,
+        signed(
+            &cashier_token,
+            post_mutation("tenantLocale.update", &json!({ "countryCode": "X" })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        locale_upd["error"]["data"]["code"], "FORBIDDEN",
+        "tenantLocale.update should check admin role before input validation: {locale_upd}"
+    );
+}
+
+#[tokio::test]
+async fn customer_privacy_disposition_preserves_emitted_fiscal_documents_and_forces_anonymize() {
+    let shop = Shop::new(
+        "INSERT OR IGNORE INTO fiscal_identification_types (
+             country_code, code, abbr, name_es, name_en
+         ) VALUES ('CO', '13', 'CC', 'Cédula', 'National ID');
+         INSERT INTO customers (id, tenant_id, name, tax_id, email, phone, is_active, version, created_at, updated_at)
+         VALUES ('cust-fisc', 't', 'Maria Fiscal', '900888777', 'maria@fisc.co', '+573001112233', 1, 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (
+             id, tenant_id, sale_number, customer_id, customer_name_snapshot, customer_tax_id_snapshot,
+             currency_code, subtotal, tax_amount, discount_amount, total,
+             payment_method, payment_status, status, cash_session_id, created_by, created_at, updated_at
+         ) VALUES (
+             'sale-cf-1', 't', 'V-CF-1', 'cust-fisc', 'Maria Fiscal', '900888777',
+             'COP', 10000, 0, 0, 10000, 'cash', 'paid', 'completed', 'cs', 'm',
+             '2025-05-01T10:00:00.000Z', '2025-05-01T10:00:00.000Z'
+         );
+         INSERT INTO fiscal_numbering_resolutions (
+             id, tenant_id, site_id, kind, resolution_number, prefix,
+             from_number, to_number, current_number, valid_from, valid_until,
+             is_active, created_at, updated_at
+         ) VALUES (
+             'res-cf-1', 't', 's', 'DEE', '18764000001111', 'POS',
+             1, 5000, 1, '2025-01-01T05:00:00.000Z', '2027-01-01T04:59:59.000Z',
+             1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'
+         );
+         INSERT INTO fiscal_documents (
+             id, tenant_id, resolution_id, source, source_id, kind, consecutive, document_number,
+             cufe, status, provider_id, buyer_country_code, buyer_tax_id_type_code,
+             buyer_tax_id, buyer_name, currency_code, locale_code, total_amount,
+             emitted_by_user_id, emitted_at, updated_at
+         ) VALUES (
+             'fdoc-cf-1', 't', 'res-cf-1', 'sale', 'sale-cf-1', 'DEE', 1, 'POS1',
+             'cufe-cf-1', 'accepted', 'mock-co', 'CO', '13',
+             '900888777', 'Maria Fiscal', 'COP', 'es-CO', 10000,
+             'm', '2025-05-01T10:00:00.000Z', '2025-05-01T10:00:00.000Z'
+         );",
+    );
+    let app = shop.router();
+    let token = login_admin(&app).await;
+
+    let preview = send(
+        &app,
+        signed(
+            &token,
+            get_query(
+                "customers.previewPersonalDataDisposition",
+                Some(&json!({ "id": "cust-fisc" })),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        preview["result"]["data"]["disposition"], "anonymize",
+        "{preview}"
+    );
+
+    let disposed = send(
+        &app,
+        signed(
+            &token,
+            post_mutation(
+                "customers.disposePersonalData",
+                &json!({ "id": "cust-fisc", "version": 1, "confirmation": "Maria Fiscal" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(
+        disposed["result"]["data"]["disposition"], "anonymized",
+        "{disposed}"
+    );
+
+    let conn = shop.open_db();
+    let (buyer_name, buyer_tax_id): (String, String) = conn
+        .query_row(
+            "SELECT buyer_name, buyer_tax_id FROM fiscal_documents WHERE id = 'fdoc-cf-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(buyer_name, "Maria Fiscal");
+    assert_eq!(buyer_tax_id, "900888777");
+}
