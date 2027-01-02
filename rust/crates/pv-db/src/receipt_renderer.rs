@@ -1107,6 +1107,50 @@ fn tender_method_label<'a>(method: &'a str, labels: &'a ReceiptRenderLabels) -> 
     }
 }
 
+/// The rule that priced a line, so a reprint still shows the frozen one.
+fn promotion_lines(item: &Value, locale: Option<&ResolvedLocale>) -> Vec<String> {
+    let promotions = item.get("promotions").and_then(Value::as_array);
+    promotions
+        .into_iter()
+        .flatten()
+        .map(|promotion| {
+            format!(
+                "{} (v{}) -{}",
+                promotion["name"].as_str().unwrap_or(""),
+                promotion["version"].as_i64().unwrap_or(1),
+                format_receipt_amount(
+                    promotion["discountAmount"].as_f64().unwrap_or(0.0),
+                    locale,
+                    None
+                )
+            )
+        })
+        .collect()
+}
+
+/// Points a loyalty tender spent: the money alone does not say how many.
+fn tender_points(tender: &Value) -> Option<i64> {
+    tender["points"].as_i64().filter(|points| *points != 0)
+}
+
+/// Label and amount of the cash handed over, when the block shows the change.
+fn cash_received_row<'a>(
+    block: &Value,
+    data: &Value,
+    labels: &'a ReceiptRenderLabels,
+    locale: Option<&ResolvedLocale>,
+) -> Option<(&'a str, String)> {
+    if block["showChange"].as_bool() != Some(true) {
+        return None;
+    }
+    let received = data["sale"]["cashReceived"].as_f64()?;
+    let table = &labels.tenders_table;
+    Some((
+        table.received.as_deref().unwrap_or(&table.amount),
+        format_receipt_amount(received, locale, None),
+    ))
+}
+
 fn preview_fiscal_resolution(country_code: &str, co_resolution: &str) -> String {
     match country_code {
         "CO" => co_resolution.to_string(),
@@ -1301,6 +1345,13 @@ fn render_block_html(
                     ));
                 }
                 rows.push_str(&format!("<tr class=\"item-row\">{cells}</tr>"));
+                for line in promotion_lines(item, locale) {
+                    rows.push_str(&format!(
+                        "<tr class=\"promotion-row\"><td class=\"promotion-note\" colspan=\"{}\">{}</td></tr>",
+                        cols.len(),
+                        escape_html(&line),
+                    ));
+                }
             }
             format!(
                 "<div class=\"block block-items\"><table>{header}<tbody>{rows}</tbody></table></div>"
@@ -1346,7 +1397,10 @@ fn render_block_html(
             let mut rows = String::new();
             for t in tenders {
                 let method = t.get("method").and_then(Value::as_str).unwrap_or("other");
-                let lbl = tender_method_label(method, labels);
+                let mut lbl = tender_method_label(method, labels).to_string();
+                if let Some(points) = tender_points(t) {
+                    lbl = format!("{lbl} ({points} {})", labels.tenders_table.points);
+                }
                 let ref_html = match t.get("reference").and_then(Value::as_str) {
                     Some(r) if !r.is_empty() => format!(
                         "<span class=\"tender-cell-label\">{}</span>{}",
@@ -1362,8 +1416,15 @@ fn render_block_html(
                 );
                 rows.push_str(&format!(
                     "<tr><td>{}</td><td class=\"tender-reference\">{ref_html}</td><td class=\"tender-amount\">{}</td></tr>",
-                    escape_html(lbl),
+                    escape_html(&lbl),
                     escape_html(&amt),
+                ));
+            }
+            if let Some((label, amount)) = cash_received_row(block, data, labels, locale) {
+                rows.push_str(&format!(
+                    "<tr class=\"received-row\"><td>{}</td><td></td><td class=\"tender-amount\">{}</td></tr>",
+                    escape_html(label),
+                    escape_html(&amount),
                 ));
             }
             if show_change
@@ -1703,6 +1764,9 @@ fn render_block_escpos(
                     };
                     out.extend(escpos_text_lines(&line, cols, character_set));
                 }
+                for line in promotion_lines(item, locale) {
+                    out.extend(escpos_text_lines(&line, cols, character_set));
+                }
             }
         }
         "totalsBlock" => {
@@ -1730,7 +1794,10 @@ fn render_block_escpos(
                 .unwrap_or(&[])
             {
                 let method = t.get("method").and_then(Value::as_str).unwrap_or("other");
-                let lbl = tender_method_label(method, labels);
+                let mut lbl = tender_method_label(method, labels).to_string();
+                if let Some(points) = tender_points(t) {
+                    lbl = format!("{lbl} {points}{}", labels.tenders_table.points);
+                }
                 let amt = format_receipt_amount(
                     t.get("amount").and_then(Value::as_f64).unwrap_or(0.0),
                     locale,
@@ -1750,6 +1817,10 @@ fn render_block_escpos(
                         character_set,
                     ));
                 }
+            }
+            if let Some((label, amount)) = cash_received_row(block, data, labels, locale) {
+                let line = format!("{label}: {amount}");
+                out.extend(escpos_text_lines(&line, cols, character_set));
             }
             if block
                 .get("showChange")
@@ -2267,20 +2338,7 @@ pub fn render_receipt_plain_text(
                             .collect::<Vec<_>>()
                             .join(" | ");
                         lines.push(row);
-                        if let Some(promos) = item.get("promotions").and_then(Value::as_array) {
-                            for promo in promos {
-                                let name = promo.get("name").and_then(Value::as_str).unwrap_or("");
-                                let ver = promo.get("version").and_then(Value::as_i64).unwrap_or(1);
-                                let disc = promo
-                                    .get("discountAmount")
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(0.0);
-                                lines.push(format!(
-                                    "  {name} (v{ver}) -{}",
-                                    format_receipt_amount(disc, Some(locale), None)
-                                ));
-                            }
-                        }
+                        lines.extend(promotion_lines(item, Some(locale)));
                     }
                 }
             }
@@ -2310,9 +2368,7 @@ pub fn render_receipt_plain_text(
                             .unwrap_or("other");
                         let amount = tender.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
                         let mut parts = vec![tender_method_label(method, labels).to_string()];
-                        if let Some(pts) = tender.get("points").and_then(Value::as_i64)
-                            && pts > 0
-                        {
+                        if let Some(pts) = tender_points(tender) {
                             parts.push(format!("{pts} {}", labels.tenders_table.points));
                         }
                         if let Some(r) = tender.get("reference").and_then(Value::as_str)
@@ -2324,27 +2380,19 @@ pub fn render_receipt_plain_text(
                         lines.push(parts.join(" | "));
                     }
                 }
-                if block.get("showChange").and_then(Value::as_bool) == Some(true) {
-                    if let Some(received) = data["sale"]["cashReceived"].as_f64() {
-                        let lbl = labels
-                            .tenders_table
-                            .received
-                            .as_deref()
-                            .unwrap_or(&labels.tenders_table.amount);
-                        lines.push(format!(
-                            "{lbl}: {}",
-                            format_receipt_amount(received, Some(locale), None)
-                        ));
-                    }
-                    if let Some(change) = data["sale"]["changeDue"].as_f64()
-                        && change > 0.0
-                    {
-                        lines.push(format!(
-                            "{}: {}",
-                            labels.tenders_table.change,
-                            format_receipt_amount(change, Some(locale), None)
-                        ));
-                    }
+                if let Some((label, amount)) = cash_received_row(block, data, labels, Some(locale))
+                {
+                    lines.push(format!("{label}: {amount}"));
+                }
+                if block.get("showChange").and_then(Value::as_bool) == Some(true)
+                    && let Some(change) = data["sale"]["changeDue"].as_f64()
+                    && change > 0.0
+                {
+                    lines.push(format!(
+                        "{}: {}",
+                        labels.tenders_table.change,
+                        format_receipt_amount(change, Some(locale), None)
+                    ));
                 }
             }
             "qr" | "barcode128" => {
@@ -2612,6 +2660,63 @@ mod tests {
             mod_80 <= 6,
             "expected fitted 80mm module size, got {mod_80}"
         );
+    }
+
+    #[test]
+    fn every_format_prints_promotions_points_and_cash_received() {
+        let layout = json!({
+            "paperWidth": "80mm",
+            "blocks": [
+                { "type": "itemsTable", "columns": ["name", "total"] },
+                { "type": "tendersTable", "showChange": true }
+            ]
+        });
+        let data = json!({
+            "sale": {
+                "items": [{
+                    "name": "Coffee", "total": 90,
+                    "promotions": [{ "name": "2x1 <b>", "version": 3, "discountAmount": 10 }]
+                }],
+                "tenders": [
+                    { "method": "loyalty", "amount": 40, "points": 250 },
+                    { "method": "cash", "amount": 50, "points": null }
+                ],
+                "cashReceived": 60,
+                "changeDue": 10
+            }
+        });
+        let locale = crate::locale::fallback_locale();
+        let labels = ReceiptRenderLabels::default();
+        let rendered = render_receipt(&layout, &data, &locale, &labels, false);
+
+        // Expected markup and lines come from html-blocks.ts and escpos.ts.
+        for expected in [
+            "</tr><tr class=\"promotion-row\"><td class=\"promotion-note\" colspan=\"2\">2x1 &lt;b&gt; (v3) -$10.00</td></tr>",
+            "<tr><td>Loyalty points (250 pts)</td>",
+            "<tr><td>Cash</td>",
+            "<tr class=\"received-row\"><td>Cash received</td><td></td><td class=\"tender-amount\">$60.00</td></tr><tr class=\"change-row\">",
+        ] {
+            assert!(
+                rendered.html.contains(expected),
+                "{expected}\n{}",
+                rendered.html
+            );
+        }
+        let escpos = String::from_utf8_lossy(&rendered.escpos);
+        for expected in [
+            "Total: $90.00\n2x1 <b> (v3) -$10.00\n",
+            "Loyalty points 250pts     $40.00\n",
+            "Cash               $50.00\n",
+            "Cash received: $60.00\nChange       $10.00\n",
+        ] {
+            assert!(escpos.contains(expected), "{expected}\n{escpos}");
+        }
+
+        let mut without = data.clone();
+        without["sale"]["cashReceived"] = Value::Null;
+        let rendered = render_receipt(&layout, &without, &locale, &labels, false);
+        assert!(!rendered.html.contains("class=\"received-row\""));
+        assert!(!String::from_utf8_lossy(&rendered.escpos).contains("Cash received"));
     }
 
     #[test]

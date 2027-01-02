@@ -997,35 +997,26 @@ fn localize_render_fiscal(doc: &Value, lang: &str) -> Value {
     })
 }
 
-/// `(tax_kind, tax_amount)` of every printed line to `(iva, inc)`; a kind without tax is `None`.
+/// `(tax_kind, tax_amount)` of every printed line to `(iva, inc)`. A kind no line carries is
+/// `None`; an exempt line keeps its zero.
 fn summarize_tax_breakdown<'a>(
     taxes: impl Iterator<Item = (&'a str, f64)>,
 ) -> (Option<f64>, Option<f64>) {
-    let (mut iva, mut has_iva, mut inc, mut has_inc) = (0.0, false, 0.0, false);
+    let (mut iva, mut inc) = (None, None);
     for (kind, amount) in taxes {
-        let (sum, taxed) = if kind == "inc" {
-            (&mut inc, &mut has_inc)
-        } else {
-            (&mut iva, &mut has_iva)
-        };
-        *sum = round_money(*sum + amount);
-        *taxed |= amount > 0.0;
+        let sum: &mut Option<f64> = if kind == "inc" { &mut inc } else { &mut iva };
+        *sum = Some(round_money(sum.unwrap_or(0.0) + amount));
     }
-    (has_iva.then_some(iva), has_inc.then_some(inc))
+    (iva, inc)
 }
 
 fn summarize_sale_tax_breakdown(sale: &SaleRecord) -> (Option<f64>, Option<f64>) {
-    summarize_tax_breakdown(sale.items.iter().flat_map(|item| {
-        let own = item
-            .tax_components
-            .is_empty()
-            .then_some((item.tax_kind.as_str(), item.tax_amount));
-        let components = item
-            .tax_components
+    summarize_tax_breakdown(
+        sale.items
             .iter()
-            .map(|c| (c.tax_kind.as_str(), c.tax_amount));
-        components.chain(own)
-    }))
+            .flat_map(|item| &item.tax_components)
+            .map(|c| (c.tax_kind.as_str(), c.tax_amount)),
+    )
 }
 
 struct PrimaryFiscalHeader {
@@ -2936,4 +2927,21 @@ fn consume_claim_in_tx(
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exempt_tax_line_keeps_its_zero_in_the_breakdown() {
+        let summarize =
+            |lines: &[(&'static str, f64)]| summarize_tax_breakdown(lines.iter().copied());
+        assert_eq!(summarize(&[("iva", 0.0)]), (Some(0.0), None));
+        assert_eq!(
+            summarize(&[("inc", 0.0), ("iva", 190.0), ("iva", 0.1)]),
+            (Some(190.1), Some(0.0))
+        );
+        assert_eq!(summarize(&[]), (None, None));
+    }
 }
