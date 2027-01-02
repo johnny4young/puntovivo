@@ -10,7 +10,7 @@ use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params,
     types::Value as SqlValue,
 };
-use serde::Serialize;
+use serde::{Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -1064,7 +1064,12 @@ struct RawAuditChainRow {
 }
 
 fn minify_valid_json(raw: &str) -> Result<String, ()> {
-    let parsed: Value = serde_json::from_str(raw).map_err(|_| ())?;
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+        // JavaScript can store half a surrogate pair, which a Rust string cannot hold. Its text
+        // is already minified, so it hashes as stored.
+        serde_json::from_str::<IgnoredAny>(raw).map_err(|_| ())?;
+        return Ok(raw.to_string());
+    };
     let mut out = String::with_capacity(raw.len());
     serialize_js_canonical_json(&parsed, &mut out);
     Ok(out)
@@ -2134,6 +2139,37 @@ mod tests {
             sha256_hex(&canonical_payload_preserving_order(&row).unwrap()),
             "bee281c8076a1ad897cd937faa23e5b69578c3c9a3961ed7c2b2e818814f34c6"
         );
+    }
+
+    #[test]
+    fn row_hash_matches_a_node_row_with_awkward_numbers_and_a_lone_surrogate() {
+        // Golden vector: text and hash written by Node's `JSON.stringify`.
+        let metadata = r#"{"notes":"caf\ud83d","delta":0.09090909090909091,"tiny":1e-7,"huge":1e+21,"neg":0,"whole":1,"big":1152921504606847000,"dec":1.5e-10,"long":0.30000000000000004}"#;
+        let row = RawAuditChainRow {
+            id: "a1".to_string(),
+            tenant_id: "t".to_string(),
+            actor_id: "m".to_string(),
+            action: "inventory.adjust_stock".to_string(),
+            resource_type: "product".to_string(),
+            resource_id: "p".to_string(),
+            before: None,
+            after: None,
+            metadata: Some(metadata.to_string()),
+            operation_id: None,
+            created_at: "2026-10-01T00:00:00.000Z".to_string(),
+            content_hash: String::new(),
+            prev_hash: String::new(),
+            chain_hash: String::new(),
+            redacted_at: None,
+        };
+        assert_eq!(
+            canonical_payload_preserving_order(&row).map(|json| sha256_hex(&json)),
+            Ok("56badfe65b4c8fbc165191e1f45a05b68ed9e4e1eb69a059a927cce93f4c59cc".to_string())
+        );
+
+        let readable = metadata.replace(r"\ud83d", "é");
+        assert_eq!(minify_valid_json(&readable), Ok(readable.clone()));
+        assert_eq!(minify_valid_json(r#"{"notes":"caf\ud83d""#), Err(()));
     }
 
     #[test]

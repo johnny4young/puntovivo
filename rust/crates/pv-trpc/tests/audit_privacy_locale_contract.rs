@@ -981,3 +981,98 @@ async fn customer_privacy_disposition_preserves_emitted_fiscal_documents_and_for
     assert_eq!(buyer_name, "Maria Fiscal");
     assert_eq!(buyer_tax_id, "900888777");
 }
+
+#[tokio::test]
+async fn repeating_decimal_in_one_audit_row_blocks_neither_verification_nor_redaction() {
+    let key = AuditAnchorKey::from_source(ANCHOR_SECRET);
+    let shop = Shop::with_setup(
+        "INSERT INTO customers (id, tenant_id, name, version, sync_version, privacy_status)
+         VALUES ('c-dispose', 't', 'Carlos Ruiz', 1, 1, 'active'),
+                ('c-delete', 't', 'Ana Gil', 1, 1, 'active');",
+        |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            for (action, resource_type, resource_id, metadata, created_at) in [
+                (
+                    "customer.credit_limit.update",
+                    "customer",
+                    "c-dispose",
+                    json!({ "customerName": "Carlos Ruiz" }),
+                    "2026-09-01T00:00:00.000Z",
+                ),
+                (
+                    "customer.credit_limit.update",
+                    "customer",
+                    "c-delete",
+                    json!({ "customerName": "Ana Gil" }),
+                    "2026-09-02T00:00:00.000Z",
+                ),
+                (
+                    "sale.void",
+                    "sale",
+                    "old-sale",
+                    json!({ "reason": "expired" }),
+                    "2020-01-01T00:00:00.000Z",
+                ),
+                (
+                    "ai.anomaly.detected",
+                    "user",
+                    "m",
+                    json!({ "kind": "void_rate", "observed": 1.0 / 11.0 }),
+                    "2026-10-01T00:00:00.000Z",
+                ),
+            ] {
+                write_audit_log_in_tx(
+                    &tx,
+                    Some(&key),
+                    &WriteAuditLogArgs {
+                        tenant_id: "t",
+                        actor_id: "m",
+                        action,
+                        resource_type,
+                        resource_id,
+                        before: None,
+                        after: None,
+                        metadata: Some(&metadata),
+                        operation_id: None,
+                        id: None,
+                        created_at: Some(created_at),
+                    },
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        },
+    );
+    let app = shop.router();
+    let token = login_admin(&app).await;
+    let verify = || signed(&token, get_query("auditLogs.verifyChain", None));
+
+    let verified = send(&app, verify()).await;
+    assert_eq!(verified["result"]["data"]["valid"], true, "{verified}");
+
+    for (procedure, input) in [
+        ("dataRetention.runNow", Value::Null),
+        (
+            "customers.disposePersonalData",
+            json!({ "id": "c-dispose", "version": 1, "confirmation": "Carlos Ruiz" }),
+        ),
+        ("customers.delete", json!({ "id": "c-delete" })),
+    ] {
+        let body = send(&app, signed(&token, post_mutation(procedure, &input))).await;
+        assert!(body["result"]["data"].is_object(), "{procedure}: {body}");
+    }
+
+    let redacted: i64 = shop
+        .open_db()
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs WHERE redacted_at IS NOT NULL AND metadata IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(redacted, 3);
+    let verified = send(&app, verify()).await;
+    assert_eq!(verified["result"]["data"]["valid"], true, "{verified}");
+}
