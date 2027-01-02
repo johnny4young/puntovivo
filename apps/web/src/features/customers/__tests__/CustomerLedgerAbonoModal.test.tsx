@@ -8,8 +8,9 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { act, fireEvent } from '@testing-library/react';
+import { act, fireEvent, waitFor } from '@testing-library/react';
 import i18next from '@/i18n';
+import { formatCurrency } from '@/lib/utils';
 import { render, screen } from '@/test/utils';
 import { CustomerLedgerAbonoModal } from '../CustomerLedgerAbonoModal';
 
@@ -185,5 +186,47 @@ describe('CustomerLedgerAbonoModal', () => {
     });
 
     expect(props.onSubmit).not.toHaveBeenCalled();
+  });
+
+  describe('modo caja (till)', () => {
+    it('muestra el cliente y su deuda y permite abonar todo en un toque', async () => {
+      const user = userEvent.setup();
+      const props = renderModal({
+        mode: 'till',
+        balance: 84_300,
+        customerName: 'Juan Pérez',
+      });
+
+      expect(screen.getByRole('dialog', { name: 'Payment from Juan Pérez' })).toHaveTextContent(
+        `Owes ${formatCurrency(84_300)}`
+      );
+
+      await user.click(screen.getByTestId('customer-ledger-pay-all'));
+      expect(screen.getByTestId('customer-ledger-amount-input')).toHaveValue(84_300);
+      await user.click(screen.getByRole('button', { name: 'Take payment' }));
+
+      await waitFor(() =>
+        expect(props.onSubmit).toHaveBeenCalledWith({ amount: 84_300, note: '' })
+      );
+    });
+
+    it('rechaza un abono superior al saldo adeudado por el cliente', async () => {
+      const user = userEvent.setup();
+      const props = renderModal({
+        mode: 'till',
+        balance: 84_300,
+        customerName: 'Juan Pérez',
+      });
+
+      const amount = screen.getByTestId('customer-ledger-amount-input');
+      await user.clear(amount);
+      await user.type(amount, '90000');
+      await user.click(screen.getByRole('button', { name: 'Take payment' }));
+
+      expect(await screen.findByTestId('customer-ledger-amount-error')).toHaveTextContent(
+        `cannot exceed what is owed (${formatCurrency(84_300)})`
+      );
+      expect(props.onSubmit).not.toHaveBeenCalled();
+    });
   });
 });
