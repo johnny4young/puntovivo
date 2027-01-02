@@ -1,34 +1,50 @@
 //! Inter-site inventory transfers (`transfers.*`):
 //! - Reads: `destinations`, `list`, `getById`
-//! - Writes (aggregate fast path): `create` (immediate + deferred `in_transit`),
-//!   `receive` (exact + discrepancy shortages), `void` (both `in_transit` and `completed`)
-//!
-//! Lot-tracked and serialized transfers delegate cleanly to Fastify before
-//! reserving idempotency so lot/serial custody stays single-sourced.
+//! - Writes (aggregate, lot-tracked, and serialized):
+//!   `create` (immediate + deferred `in_transit`),
+//!   `receive` (exact + discrepancy shortages),
+//!   `void` (both `in_transit` and `completed`)
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::Utc;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::dashboard::parse_supported_timezone;
+use crate::customer_ledger::try_round_money_to_safe_cents;
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
+use crate::inventory_lots::{
+    ExactLotAllocation, InventoryLotsError, ReceiveInventoryLotParams,
+    consume_exact_inventory_lots_in_tx, enqueue_inventory_lot_snapshots_in_tx, is_lot_expired_at,
+    receive_inventory_lot_in_tx, restore_exact_inventory_lot_in_tx,
+};
 use crate::inventory_write::{
     InventoryWriteError, ValueDeltaCents, apply_product_value_delta,
-    assert_aggregate_stock_mutation_allowed, plan_product_value_delta, read_product_valuation,
-    round_quantity, settle_debited_balance,
+    assert_aggregate_stock_mutation_allowed, from_cents_f64, legacy_inventory_value_cents,
+    plan_product_value_delta, read_product_valuation, round_quantity, settle_debited_balance,
+    to_cents_i128,
 };
-use crate::locale::resolve_tenant_locale;
+use crate::locale::{
+    BusinessClockError, assert_tenant_business_clock_current, resolve_tenant_business_clock,
+};
+use crate::pharmacy::PharmacyError;
+use crate::purchasing_write::{
+    ControlledFneMovement, SerialSyncRow, apply_recall_custody_overlays_in_tx,
+    assert_catalog_stock_mutation_allowed, is_whole_positive_count, pharmacy_lot_event_meta,
+    record_controlled_stock_movements_in_fne_ledger_in_tx, resolve_transfer_lot_custody_in_tx,
+    serial_row_to_sync_json,
+};
 use crate::sales_create::allocate_inventory_value_cents;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
-use crate::{DbError, nanoid_21, now_iso_utc};
+use crate::{DbError, nanoid_21};
 
 const QUANTITY_EPSILON: f64 = 1e-6;
+const STOCK_EPSILON: f64 = 1e-9;
 
 #[derive(Debug)]
 pub enum TransferError {
@@ -63,6 +79,128 @@ impl From<DbError> for TransferError {
 impl From<rusqlite::Error> for TransferError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Db(DbError::from(value))
+    }
+}
+
+impl From<BusinessClockError> for TransferError {
+    fn from(err: BusinessClockError) -> Self {
+        match err {
+            BusinessClockError::InvalidTimezone => Self::PreconditionFailed {
+                error_code: "TENANT_TIMEZONE_INVALID",
+                message: "Tenant business timezone is unsupported".to_string(),
+            },
+            BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => {
+                Self::Conflict {
+                    error_code: Some("STALE_VERSION"),
+                    message: "Tenant business clock changed before transaction acquired"
+                        .to_string(),
+                    details: None,
+                }
+            }
+            BusinessClockError::Db(e) => Self::Db(e),
+        }
+    }
+}
+
+impl From<InventoryLotsError> for TransferError {
+    fn from(err: InventoryLotsError) -> Self {
+        match err {
+            InventoryLotsError::NotFound {
+                error_code,
+                message,
+                details,
+            } => Self::NotFound {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            InventoryLotsError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            InventoryLotsError::Forbidden {
+                error_code,
+                message,
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details: None,
+            },
+            InventoryLotsError::Conflict {
+                error_code,
+                message,
+                details,
+            } => Self::Conflict {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            InventoryLotsError::PreconditionFailed {
+                error_code,
+                message,
+            } => Self::PreconditionFailed {
+                error_code,
+                message,
+            },
+            InventoryLotsError::Db(e) => Self::Db(e),
+        }
+    }
+}
+
+impl From<PharmacyError> for TransferError {
+    fn from(err: PharmacyError) -> Self {
+        match err {
+            PharmacyError::NotFound {
+                error_code,
+                message,
+                details,
+            } => Self::NotFound {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            PharmacyError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            PharmacyError::Forbidden {
+                error_code,
+                message,
+                ..
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details: None,
+            },
+            PharmacyError::Conflict {
+                error_code,
+                message,
+                details,
+            } => Self::Conflict {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            PharmacyError::PreconditionFailed {
+                error_code,
+                message,
+                ..
+            } => Self::PreconditionFailed {
+                error_code,
+                message,
+            },
+            PharmacyError::Db(e) => Self::Db(e),
+        }
     }
 }
 
@@ -109,15 +247,38 @@ impl From<InventoryWriteError> for TransferError {
     }
 }
 
-fn check_tenant_business_timezone(conn: &Connection, tenant_id: &str) -> Result<(), TransferError> {
-    let locale = resolve_tenant_locale(conn, tenant_id)?;
-    if parse_supported_timezone(&locale.timezone).is_none() {
-        return Err(TransferError::PreconditionFailed {
-            error_code: "TENANT_TIMEZONE_INVALID",
-            message: "Tenant business timezone is unsupported".to_string(),
-        });
+fn assert_service_stock_mutation_allowed(
+    tracks_stock: bool,
+    delta: f64,
+) -> Result<(), TransferError> {
+    if delta.abs() <= STOCK_EPSILON || tracks_stock {
+        return Ok(());
     }
-    Ok(())
+    Err(TransferError::BadRequest {
+        error_code: Some("PRODUCT_SERVICE_STOCK_NOT_TRACKED"),
+        message: "A service item does not manage inventory and cannot receive stock".to_string(),
+        details: None,
+    })
+}
+
+fn assert_lot_tracking_matches_provenance(
+    tracks_lots: bool,
+    has_lot_provenance: bool,
+    reference_id: &str,
+) -> Result<(), TransferError> {
+    if tracks_lots == has_lot_provenance {
+        return Ok(());
+    }
+    Err(TransferError::Conflict {
+        error_code: Some("LOT_STOCK_INCONSISTENT"),
+        message: "Frozen lot provenance does not match the current product tracking mode"
+            .to_string(),
+        details: Some(json!({
+            "referenceId": reference_id,
+            "tracksLots": tracks_lots,
+            "hasLotProvenance": has_lot_provenance,
+        })),
+    })
 }
 
 fn require_finite_qty(
@@ -237,58 +398,8 @@ fn signed_movement_cents(
 }
 
 // ============================================================================
-// Eligibility & paired-site endpoint checks
+// Paired-site endpoint check
 // ============================================================================
-
-/// Returns `true` when all lines of a transfer are aggregate-only (not lot-tracked,
-/// not serial-tracked, and without lot provenance rows).
-pub fn is_transfer_aggregate_only(
-    conn: &Connection,
-    tenant_id: &str,
-    transfer_id: &str,
-) -> Result<bool, DbError> {
-    let non_aggregate: Option<i64> = conn
-        .query_row(
-            "SELECT 1
-             FROM transfer_order_items toi
-             INNER JOIN products p ON p.id = toi.product_id AND p.tenant_id = ?1
-             WHERE toi.transfer_order_id = ?2
-               AND (p.tracks_lots = 1 OR p.tracks_serials = 1)
-             LIMIT 1",
-            params![tenant_id, transfer_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if non_aggregate.is_some() {
-        return Ok(false);
-    }
-    let has_lot_prov: Option<i64> = conn
-        .query_row(
-            "SELECT 1
-             FROM transfer_order_item_lots toil
-             INNER JOIN transfer_order_items toi ON toil.transfer_order_item_id = toi.id
-             WHERE toil.tenant_id = ?1 AND toi.transfer_order_id = ?2
-             LIMIT 1",
-            params![tenant_id, transfer_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if has_lot_prov.is_some() {
-        return Ok(false);
-    }
-    let has_serial_prov: Option<i64> = conn
-        .query_row(
-            "SELECT 1
-             FROM product_serial_transfers pst
-             INNER JOIN transfer_order_items toi ON pst.transfer_order_item_id = toi.id
-             WHERE pst.tenant_id = ?1 AND toi.transfer_order_id = ?2
-             LIMIT 1",
-            params![tenant_id, transfer_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(has_serial_prov.is_none())
-}
 
 pub fn get_transfer_endpoint_site_id(
     conn: &Connection,
@@ -831,23 +942,1688 @@ fn build_transfer_sync_aggregate(
         .collect::<Result<Vec<_>, _>>()?;
     drop(item_stmt);
 
+    let item_ids: Vec<String> = items
+        .iter()
+        .filter_map(|v| v.get("id").and_then(Value::as_str).map(ToString::to_string))
+        .collect();
+
+    let (lots, serial_transfers) = if item_ids.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        let ph = (0..item_ids.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(tenant_id.to_string())];
+        for id in &item_ids {
+            p.push(SqlValue::Text(id.clone()));
+        }
+
+        let mut lot_stmt = tx.prepare(&format!(
+            "SELECT id, tenant_id, transfer_order_item_id, source_lot_id, destination_lot_id,
+                    lot_number_snapshot, expires_at_snapshot, source_status_snapshot,
+                    quantity, received_quantity, unit_cost, shipped_value_cents, received_value_cents,
+                    destination_previous_value_cents, destination_previous_valuation_quantity,
+                    destination_resulting_value_cents, destination_resulting_valuation_version,
+                    destination_lot_was_created, destination_previous_on_hand,
+                    destination_previous_unit_cost, destination_previous_status,
+                    destination_resulting_on_hand, destination_resulting_unit_cost,
+                    destination_resulting_status, created_at, updated_at
+             FROM transfer_order_item_lots
+             WHERE tenant_id = ?1 AND transfer_order_item_id IN ({ph})
+             ORDER BY created_at ASC, id ASC"
+        ))?;
+        let lots: Vec<Value> = lot_stmt
+            .query_map(params_from_iter(p.iter()), |r| {
+                let was_created: Option<i64> = r.get(17)?;
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "tenantId": r.get::<_, String>(1)?,
+                    "transferOrderItemId": r.get::<_, String>(2)?,
+                    "sourceLotId": r.get::<_, String>(3)?,
+                    "destinationLotId": r.get::<_, Option<String>>(4)?,
+                    "lotNumberSnapshot": r.get::<_, String>(5)?,
+                    "expiresAtSnapshot": r.get::<_, Option<String>>(6)?,
+                    "sourceStatusSnapshot": r.get::<_, String>(7)?,
+                    "quantity": r.get::<_, f64>(8)?,
+                    "receivedQuantity": r.get::<_, Option<f64>>(9)?,
+                    "unitCost": r.get::<_, f64>(10)?,
+                    "shippedValueCents": r.get::<_, Option<i64>>(11)?,
+                    "receivedValueCents": r.get::<_, Option<i64>>(12)?,
+                    "destinationPreviousValueCents": r.get::<_, Option<i64>>(13)?,
+                    "destinationPreviousValuationQuantity": r.get::<_, Option<f64>>(14)?,
+                    "destinationResultingValueCents": r.get::<_, Option<i64>>(15)?,
+                    "destinationResultingValuationVersion": r.get::<_, Option<i64>>(16)?,
+                    "destinationLotWasCreated": was_created.map(|v| v != 0),
+                    "destinationPreviousOnHand": r.get::<_, Option<f64>>(18)?,
+                    "destinationPreviousUnitCost": r.get::<_, Option<f64>>(19)?,
+                    "destinationPreviousStatus": r.get::<_, Option<String>>(20)?,
+                    "destinationResultingOnHand": r.get::<_, Option<f64>>(21)?,
+                    "destinationResultingUnitCost": r.get::<_, Option<f64>>(22)?,
+                    "destinationResultingStatus": r.get::<_, Option<String>>(23)?,
+                    "createdAt": r.get::<_, String>(24)?,
+                    "updatedAt": r.get::<_, String>(25)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(lot_stmt);
+
+        let mut ser_stmt = tx.prepare(&format!(
+            "SELECT id, tenant_id, transfer_order_item_id, product_serial_id,
+                    serial_number, created_at
+             FROM product_serial_transfers
+             WHERE tenant_id = ?1 AND transfer_order_item_id IN ({ph})
+             ORDER BY created_at ASC, id ASC"
+        ))?;
+        let serial_transfers: Vec<Value> = ser_stmt
+            .query_map(params_from_iter(p.iter()), |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "tenantId": r.get::<_, String>(1)?,
+                    "transferOrderItemId": r.get::<_, String>(2)?,
+                    "productSerialId": r.get::<_, String>(3)?,
+                    "serialNumber": r.get::<_, String>(4)?,
+                    "createdAt": r.get::<_, String>(5)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(ser_stmt);
+
+        (lots, serial_transfers)
+    };
+
     let mut agg = header;
     if let Some(obj) = agg.as_object_mut() {
         obj.insert("items".to_string(), Value::Array(items));
-        obj.insert("lots".to_string(), Value::Array(Vec::new()));
-        obj.insert("serialTransfers".to_string(), Value::Array(Vec::new()));
+        obj.insert("lots".to_string(), Value::Array(lots));
+        obj.insert(
+            "serialTransfers".to_string(),
+            Value::Array(serial_transfers),
+        );
     }
     Ok(agg)
 }
 
 // ============================================================================
-// transfers.create (aggregate fast path: immediate + deferred in_transit)
+// Transfer lot & serial custody helpers
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct CreateTransferLotAllocationInput {
+    pub lot_id: String,
+    pub quantity: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReceiveTransferLotAllocationInput {
+    pub transfer_item_lot_id: String,
+    pub received_quantity: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ship_transfer_item_lots_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    from_site_id: &str,
+    to_site_id: &str,
+    transfer_order_item_id: &str,
+    product_id: &str,
+    quantity: f64,
+    allocations: &[CreateTransferLotAllocationInput],
+    deferred: bool,
+    now: &str,
+    business_date: &str,
+    actor_id: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(Vec<TransferDetailLot>, i128, Vec<String>), TransferError> {
+    let allocated = allocations
+        .iter()
+        .fold(0.0_f64, |sum, a| round_quantity(sum + a.quantity, 12));
+    if (allocated - quantity).abs() > QUANTITY_EPSILON {
+        return Err(TransferError::BadRequest {
+            error_code: Some("LOT_ALLOCATION_QUANTITY_MISMATCH"),
+            message: "Transfer lot quantities must equal the transfer line quantity".to_string(),
+            details: Some(json!({ "allocated": allocated, "required": quantity })),
+        });
+    }
+
+    let exact_allocs: Vec<ExactLotAllocation> = allocations
+        .iter()
+        .map(|a| ExactLotAllocation {
+            lot_id: a.lot_id.clone(),
+            quantity: a.quantity,
+        })
+        .collect();
+    let consumed = consume_exact_inventory_lots_in_tx(
+        tx,
+        tenant_id,
+        from_site_id,
+        product_id,
+        &exact_allocs,
+        now,
+        Some(business_date),
+    )?;
+
+    let meta = pharmacy_lot_event_meta(
+        tenant_id,
+        actor_id,
+        device_id,
+        operation_id,
+        idempotency_key,
+    );
+
+    let mut shipped_lots = Vec::with_capacity(consumed.len());
+    let mut mutated_lot_ids = Vec::new();
+    let mut total_shipped_cents: i128 = 0;
+
+    for source in consumed {
+        let id = nanoid_21();
+        let source_cents =
+            to_cents_i128(source.total_cost).ok_or_else(|| TransferError::Conflict {
+                error_code: Some("LOT_COST_INVALID"),
+                message: "Shipped lot value exceeds exact cent range".to_string(),
+                details: None,
+            })?;
+        let source_cents_i64 =
+            i64::try_from(source_cents).map_err(|_| TransferError::Conflict {
+                error_code: Some("LOT_COST_INVALID"),
+                message: "Shipped lot value overflow".to_string(),
+                details: None,
+            })?;
+        total_shipped_cents += source_cents;
+
+        let mut destination_lot_id: Option<String> = None;
+        let mut destination_snapshot = None;
+        if !deferred {
+            let custody = resolve_transfer_lot_custody_in_tx(tx, tenant_id, &source.lot_id)?;
+            let mut snap = receive_inventory_lot_in_tx(
+                tx,
+                &ReceiveInventoryLotParams {
+                    tenant_id,
+                    site_id: to_site_id,
+                    product_id,
+                    lot_number: &source.lot_number,
+                    expires_at: source.expires_at.as_deref(),
+                    quantity: source.quantity,
+                    unit_cost: source.unit_cost,
+                    total_cost: Some(source.total_cost),
+                    notes: Some(transfer_order_item_id),
+                    incoming_status: Some(&custody.incoming_status),
+                    require_exact_expiry: true,
+                    now,
+                    business_date: Some(business_date),
+                },
+            )?;
+            if !custody.recall_overlays.is_empty() {
+                snap.status = apply_recall_custody_overlays_in_tx(
+                    tx,
+                    &meta,
+                    &snap.lot_id,
+                    &custody.recall_overlays,
+                    actor_id,
+                    now,
+                )?;
+            }
+            destination_lot_id = Some(snap.lot_id.clone());
+            destination_snapshot = Some(snap);
+        }
+
+        let received_qty = if deferred {
+            None
+        } else {
+            Some(source.quantity)
+        };
+        let received_cents = if deferred {
+            None
+        } else {
+            Some(source_cents_i64)
+        };
+
+        tx.execute(
+            "INSERT INTO transfer_order_item_lots (
+                id, tenant_id, transfer_order_item_id, source_lot_id, destination_lot_id,
+                lot_number_snapshot, expires_at_snapshot, source_status_snapshot,
+                quantity, received_quantity, unit_cost, shipped_value_cents, received_value_cents,
+                destination_lot_was_created, destination_previous_on_hand,
+                destination_previous_unit_cost, destination_previous_status,
+                destination_previous_value_cents, destination_previous_valuation_quantity,
+                destination_resulting_value_cents, destination_resulting_valuation_version,
+                destination_resulting_on_hand, destination_resulting_unit_cost,
+                destination_resulting_status, created_at, updated_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8,
+                ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15,
+                ?16, ?17,
+                ?18, ?19,
+                ?20, ?21,
+                ?22, ?23,
+                ?24, ?25, ?25
+             )",
+            params![
+                id,
+                tenant_id,
+                transfer_order_item_id,
+                source.lot_id,
+                destination_lot_id,
+                source.lot_number,
+                source.expires_at,
+                source.source_status,
+                source.quantity,
+                received_qty,
+                source.unit_cost,
+                source_cents_i64,
+                received_cents,
+                destination_snapshot
+                    .as_ref()
+                    .map(|s| if s.created { 1_i64 } else { 0_i64 }),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_on_hand),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_unit_cost),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_status.as_deref()),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_value_cents),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_valuation_quantity),
+                destination_snapshot.as_ref().map(|s| s.value_cents),
+                destination_snapshot.as_ref().map(|s| s.valuation_version),
+                destination_snapshot.as_ref().map(|s| s.on_hand),
+                destination_snapshot.as_ref().map(|s| s.unit_cost),
+                destination_snapshot.as_ref().map(|s| s.status.as_str()),
+                now,
+            ],
+        )?;
+
+        mutated_lot_ids.push(source.lot_id.clone());
+        if let Some(ref dlid) = destination_lot_id {
+            mutated_lot_ids.push(dlid.clone());
+        }
+
+        shipped_lots.push(TransferDetailLot {
+            id,
+            source_lot_id: source.lot_id,
+            destination_lot_id,
+            lot_number: source.lot_number,
+            expires_at: source.expires_at,
+            status: source.source_status,
+            quantity: source.quantity,
+            received_quantity: received_qty,
+            unit_cost: source.unit_cost,
+        });
+    }
+
+    let out_movements: Vec<ControlledFneMovement> = shipped_lots
+        .iter()
+        .map(|l| ControlledFneMovement {
+            lot_id: Some(l.source_lot_id.clone()),
+            lot_number: Some(l.lot_number.clone()),
+            movement_type: "transfer_out",
+            quantity_delta: -l.quantity,
+            notes: Some(transfer_order_item_id.to_string()),
+        })
+        .collect();
+    record_controlled_stock_movements_in_fne_ledger_in_tx(
+        tx,
+        tenant_id,
+        from_site_id,
+        product_id,
+        business_date,
+        actor_id,
+        now,
+        &out_movements,
+    )?;
+
+    if !deferred {
+        let in_movements: Vec<ControlledFneMovement> = shipped_lots
+            .iter()
+            .map(|l| ControlledFneMovement {
+                lot_id: l.destination_lot_id.clone(),
+                lot_number: Some(l.lot_number.clone()),
+                movement_type: "transfer_in",
+                quantity_delta: l.quantity,
+                notes: Some(transfer_order_item_id.to_string()),
+            })
+            .collect();
+        record_controlled_stock_movements_in_fne_ledger_in_tx(
+            tx,
+            tenant_id,
+            to_site_id,
+            product_id,
+            business_date,
+            actor_id,
+            now,
+            &in_movements,
+        )?;
+    }
+
+    let _ = from_cents_f64(total_shipped_cents)?;
+    Ok((shipped_lots, total_shipped_cents, mutated_lot_ids))
+}
+
+struct StoredTransferLotRow {
+    id: String,
+    source_lot_id: String,
+    destination_lot_id: Option<String>,
+    lot_number_snapshot: String,
+    expires_at_snapshot: Option<String>,
+    source_status_snapshot: String,
+    quantity: f64,
+    received_quantity: Option<f64>,
+    unit_cost: f64,
+    shipped_value_cents: Option<i64>,
+    received_value_cents: Option<i64>,
+    destination_previous_value_cents: Option<i64>,
+    destination_previous_valuation_quantity: Option<f64>,
+    destination_resulting_value_cents: Option<i64>,
+    destination_resulting_valuation_version: Option<i64>,
+    destination_lot_was_created: Option<bool>,
+    destination_previous_on_hand: Option<f64>,
+    destination_previous_unit_cost: Option<f64>,
+    destination_previous_status: Option<String>,
+    destination_resulting_on_hand: Option<f64>,
+    destination_resulting_unit_cost: Option<f64>,
+    destination_resulting_status: Option<String>,
+}
+
+fn load_transfer_item_lot_rows(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    transfer_order_item_id: &str,
+) -> Result<Vec<StoredTransferLotRow>, DbError> {
+    let mut stmt = tx.prepare(
+        "SELECT id, source_lot_id, destination_lot_id, lot_number_snapshot,
+                expires_at_snapshot, source_status_snapshot, quantity, received_quantity,
+                unit_cost, shipped_value_cents, received_value_cents,
+                destination_previous_value_cents, destination_previous_valuation_quantity,
+                destination_resulting_value_cents, destination_resulting_valuation_version,
+                destination_lot_was_created, destination_previous_on_hand,
+                destination_previous_unit_cost, destination_previous_status,
+                destination_resulting_on_hand, destination_resulting_unit_cost,
+                destination_resulting_status
+         FROM transfer_order_item_lots
+         WHERE tenant_id = ?1 AND transfer_order_item_id = ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![tenant_id, transfer_order_item_id], |r| {
+            let was_created: Option<i64> = r.get(15)?;
+            Ok(StoredTransferLotRow {
+                id: r.get(0)?,
+                source_lot_id: r.get(1)?,
+                destination_lot_id: r.get(2)?,
+                lot_number_snapshot: r.get(3)?,
+                expires_at_snapshot: r.get(4)?,
+                source_status_snapshot: r.get(5)?,
+                quantity: r.get(6)?,
+                received_quantity: r.get(7)?,
+                unit_cost: r.get(8)?,
+                shipped_value_cents: r.get(9)?,
+                received_value_cents: r.get(10)?,
+                destination_previous_value_cents: r.get(11)?,
+                destination_previous_valuation_quantity: r.get(12)?,
+                destination_resulting_value_cents: r.get(13)?,
+                destination_resulting_valuation_version: r.get(14)?,
+                destination_lot_was_created: was_created.map(|v| v != 0),
+                destination_previous_on_hand: r.get(16)?,
+                destination_previous_unit_cost: r.get(17)?,
+                destination_previous_status: r.get(18)?,
+                destination_resulting_on_hand: r.get(19)?,
+                destination_resulting_unit_cost: r.get(20)?,
+                destination_resulting_status: r.get(21)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_transfer_item_lots_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    to_site_id: &str,
+    transfer_order_item_id: &str,
+    product_id: &str,
+    requested: Option<&[ReceiveTransferLotAllocationInput]>,
+    now: &str,
+    business_date: &str,
+    actor_id: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(f64, i128, Vec<String>), TransferError> {
+    let rows = load_transfer_item_lot_rows(tx, tenant_id, transfer_order_item_id)?;
+    if rows.is_empty() {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_STOCK_INCONSISTENT"),
+            message: "The transfer line has no frozen lot provenance".to_string(),
+            details: Some(json!({ "transferOrderItemId": transfer_order_item_id })),
+        });
+    }
+
+    let effective_requested: Vec<ReceiveTransferLotAllocationInput> = match requested {
+        Some(list) => list.to_vec(),
+        None => rows
+            .iter()
+            .map(|r| ReceiveTransferLotAllocationInput {
+                transfer_item_lot_id: r.id.clone(),
+                received_quantity: r.quantity,
+            })
+            .collect(),
+    };
+
+    let unique_req_ids: HashSet<&str> = effective_requested
+        .iter()
+        .map(|r| r.transfer_item_lot_id.as_str())
+        .collect();
+    if unique_req_ids.len() != effective_requested.len() || unique_req_ids.len() != rows.len() {
+        return Err(TransferError::BadRequest {
+            error_code: Some("TRANSFER_RECEIVE_LINE_MISMATCH"),
+            message: "Every shipped lot must appear exactly once in the receipt".to_string(),
+            details: None,
+        });
+    }
+    let req_by_id: HashMap<&str, f64> = effective_requested
+        .iter()
+        .map(|r| (r.transfer_item_lot_id.as_str(), r.received_quantity))
+        .collect();
+
+    let meta = pharmacy_lot_event_meta(
+        tenant_id,
+        actor_id,
+        device_id,
+        operation_id,
+        idempotency_key,
+    );
+
+    let mut received_quantity = 0.0_f64;
+    let mut total_cents: i128 = 0;
+    let mut dest_lot_ids: Vec<String> = Vec::new();
+    let mut seen_dest_lot_ids: HashSet<String> = HashSet::new();
+    let mut fne_movements: Vec<ControlledFneMovement> = Vec::new();
+
+    for row in &rows {
+        let Some(&req_qty) = req_by_id.get(row.id.as_str()) else {
+            return Err(TransferError::BadRequest {
+                error_code: Some("TRANSFER_RECEIVE_LINE_MISMATCH"),
+                message: "Receipt references do not match the shipped lot identities".to_string(),
+                details: None,
+            });
+        };
+        if !req_qty.is_finite() || req_qty < 0.0 || req_qty - row.quantity > QUANTITY_EPSILON {
+            return Err(TransferError::BadRequest {
+                error_code: Some("TRANSFER_RECEIVED_EXCEEDS_SHIPPED"),
+                message: "Received lot quantity cannot exceed its shipped quantity".to_string(),
+                details: Some(json!({
+                    "transferItemLotId": row.id,
+                    "shipped": row.quantity,
+                    "received": req_qty,
+                })),
+            });
+        }
+        let normalized_received = if req_qty <= QUANTITY_EPSILON {
+            0.0
+        } else if (req_qty - row.quantity).abs() <= QUANTITY_EPSILON {
+            row.quantity
+        } else {
+            round_quantity(req_qty, 12)
+        };
+
+        let received_value_cents: i128 =
+            match row.shipped_value_cents {
+                None => legacy_inventory_value_cents(normalized_received, row.unit_cost).map_err(
+                    |_| TransferError::Conflict {
+                        error_code: Some("LOT_COST_INVALID"),
+                        message: "Legacy transfer lot cost exceeds exact cent range".to_string(),
+                        details: None,
+                    },
+                )?,
+                Some(sc) => {
+                    if sc < 0 {
+                        return Err(TransferError::Conflict {
+                            error_code: Some("LOT_COST_INVALID"),
+                            message: "Negative shipped transfer lot value".to_string(),
+                            details: None,
+                        });
+                    }
+                    if normalized_received <= 0.0 {
+                        0
+                    } else {
+                        allocate_inventory_value_cents(
+                            i128::from(sc),
+                            row.quantity,
+                            normalized_received,
+                        )
+                        .ok_or_else(|| TransferError::Conflict {
+                            error_code: Some("LOT_COST_INVALID"),
+                            message: "Transfer lot receipt value allocation failed".to_string(),
+                            details: None,
+                        })?
+                    }
+                }
+            };
+        let received_value =
+            from_cents_f64(received_value_cents).map_err(|_| TransferError::Conflict {
+                error_code: Some("LOT_COST_INVALID"),
+                message: "Transfer lot receipt value exceeds exact cent range".to_string(),
+                details: None,
+            })?;
+        let received_value_cents_i64 =
+            i64::try_from(received_value_cents).map_err(|_| TransferError::Conflict {
+                error_code: Some("LOT_COST_INVALID"),
+                message: "Transfer lot receipt value overflow".to_string(),
+                details: None,
+            })?;
+
+        let mut destination_lot_id: Option<String> = None;
+        let mut destination_snapshot = None;
+        if normalized_received > QUANTITY_EPSILON {
+            let custody = resolve_transfer_lot_custody_in_tx(tx, tenant_id, &row.source_lot_id)?;
+            let mut snap = receive_inventory_lot_in_tx(
+                tx,
+                &ReceiveInventoryLotParams {
+                    tenant_id,
+                    site_id: to_site_id,
+                    product_id,
+                    lot_number: &row.lot_number_snapshot,
+                    expires_at: row.expires_at_snapshot.as_deref(),
+                    quantity: normalized_received,
+                    unit_cost: row.unit_cost,
+                    total_cost: Some(received_value),
+                    notes: Some(transfer_order_item_id),
+                    incoming_status: Some(&custody.incoming_status),
+                    require_exact_expiry: true,
+                    now,
+                    business_date: Some(business_date),
+                },
+            )?;
+            if !custody.recall_overlays.is_empty() {
+                snap.status = apply_recall_custody_overlays_in_tx(
+                    tx,
+                    &meta,
+                    &snap.lot_id,
+                    &custody.recall_overlays,
+                    actor_id,
+                    now,
+                )?;
+            }
+            if seen_dest_lot_ids.insert(snap.lot_id.clone()) {
+                dest_lot_ids.push(snap.lot_id.clone());
+            }
+            destination_lot_id = Some(snap.lot_id.clone());
+            destination_snapshot = Some(snap);
+            fne_movements.push(ControlledFneMovement {
+                lot_id: destination_lot_id.clone(),
+                lot_number: Some(row.lot_number_snapshot.clone()),
+                movement_type: "transfer_in",
+                quantity_delta: normalized_received,
+                notes: Some(transfer_order_item_id.to_string()),
+            });
+        }
+
+        tx.execute(
+            "UPDATE transfer_order_item_lots
+             SET destination_lot_id = ?1,
+                 received_quantity = ?2,
+                 received_value_cents = ?3,
+                 destination_lot_was_created = ?4,
+                 destination_previous_on_hand = ?5,
+                 destination_previous_unit_cost = ?6,
+                 destination_previous_status = ?7,
+                 destination_previous_value_cents = ?8,
+                 destination_previous_valuation_quantity = ?9,
+                 destination_resulting_value_cents = ?10,
+                 destination_resulting_valuation_version = ?11,
+                 destination_resulting_on_hand = ?12,
+                 destination_resulting_unit_cost = ?13,
+                 destination_resulting_status = ?14,
+                 updated_at = ?15
+             WHERE id = ?16 AND tenant_id = ?17",
+            params![
+                destination_lot_id,
+                normalized_received,
+                received_value_cents_i64,
+                destination_snapshot
+                    .as_ref()
+                    .map(|s| if s.created { 1_i64 } else { 0_i64 }),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_on_hand),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_unit_cost),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_status.as_deref()),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_value_cents),
+                destination_snapshot
+                    .as_ref()
+                    .and_then(|s| s.previous_valuation_quantity),
+                destination_snapshot.as_ref().map(|s| s.value_cents),
+                destination_snapshot.as_ref().map(|s| s.valuation_version),
+                destination_snapshot.as_ref().map(|s| s.on_hand),
+                destination_snapshot.as_ref().map(|s| s.unit_cost),
+                destination_snapshot.as_ref().map(|s| s.status.as_str()),
+                now,
+                row.id,
+                tenant_id,
+            ],
+        )?;
+
+        received_quantity = round_quantity(received_quantity + normalized_received, 12);
+        total_cents += received_value_cents;
+    }
+
+    record_controlled_stock_movements_in_fne_ledger_in_tx(
+        tx,
+        tenant_id,
+        to_site_id,
+        product_id,
+        business_date,
+        actor_id,
+        now,
+        &fne_movements,
+    )?;
+
+    let _ = from_cents_f64(total_cents)?;
+    Ok((received_quantity, total_cents, dest_lot_ids))
+}
+
+fn returning_lot_value_cents(
+    row: &StoredTransferLotRow,
+    was_in_transit: bool,
+) -> Result<Option<i128>, TransferError> {
+    let lot_cost_err = |msg: &str| TransferError::Conflict {
+        error_code: Some("LOT_COST_INVALID"),
+        message: msg.to_string(),
+        details: None,
+    };
+    let cents_opt = if was_in_transit {
+        row.shipped_value_cents
+    } else {
+        row.received_value_cents
+    };
+    let Some(cents_i64) = cents_opt else {
+        if !was_in_transit && row.shipped_value_cents.is_some() {
+            return Err(lot_cost_err("Missing transfer receipt value"));
+        }
+        return Ok(None);
+    };
+    if cents_i64 < 0 {
+        return Err(lot_cost_err("Negative transfer value"));
+    }
+    let cents = i128::from(cents_i64);
+    let _ = from_cents_f64(cents).map_err(|_| lot_cost_err("Invalid transfer value cents"))?;
+
+    if !was_in_transit {
+        let received_qty = row.received_quantity.unwrap_or(0.0);
+        if let Some(shipped_c) = row.shipped_value_cents {
+            if shipped_c < 0 {
+                return Err(lot_cost_err(
+                    "Transfer receipt value does not match the frozen shipment",
+                ));
+            }
+            let expected = if received_qty <= 0.0 {
+                0
+            } else {
+                allocate_inventory_value_cents(i128::from(shipped_c), row.quantity, received_qty)
+                    .ok_or_else(|| {
+                        lot_cost_err("Transfer receipt value does not match the frozen shipment")
+                    })?
+            };
+            if expected != cents {
+                return Err(lot_cost_err(
+                    "Transfer receipt value does not match the frozen shipment",
+                ));
+            }
+        }
+        if received_qty > 0.0 {
+            let (Some(res_val_c), Some(_res_val_ver)) = (
+                row.destination_resulting_value_cents,
+                row.destination_resulting_valuation_version,
+            ) else {
+                return Err(lot_cost_err("Incomplete transfer destination value basis"));
+            };
+            if row.destination_previous_value_cents.is_some()
+                != row.destination_previous_valuation_quantity.is_some()
+            {
+                return Err(lot_cost_err("Incomplete transfer destination value basis"));
+            }
+            if let Some(prev_val_qty) = row.destination_previous_valuation_quantity
+                && Some(prev_val_qty) != row.destination_previous_on_hand
+            {
+                return Err(lot_cost_err("Incomplete transfer destination value basis"));
+            }
+            let previous_cents: i128 = match row.destination_previous_value_cents {
+                Some(pc) => i128::from(pc),
+                None => legacy_inventory_value_cents(
+                    row.destination_previous_on_hand.unwrap_or(0.0),
+                    row.destination_previous_unit_cost.unwrap_or(row.unit_cost),
+                )
+                .map_err(|_| lot_cost_err("Invalid legacy transfer destination value"))?,
+            };
+            if previous_cents < 0 || previous_cents + cents != i128::from(res_val_c) {
+                return Err(lot_cost_err("Transfer destination values do not reconcile"));
+            }
+        }
+    }
+
+    Ok(Some(cents))
+}
+
+fn reverse_destination_lot_receipt_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    product_id: &str,
+    row: &StoredTransferLotRow,
+    now: &str,
+    business_date: &str,
+) -> Result<String, TransferError> {
+    let (
+        Some(dest_lot_id),
+        Some(res_on_hand),
+        Some(res_unit_cost),
+        Some(lot_was_created),
+        Some(res_status),
+    ) = (
+        row.destination_lot_id.as_deref(),
+        row.destination_resulting_on_hand,
+        row.destination_resulting_unit_cost,
+        row.destination_lot_was_created,
+        row.destination_resulting_status.as_deref(),
+    )
+    else {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_STOCK_INCONSISTENT"),
+            message: "Transfer destination lot provenance is incomplete".to_string(),
+            details: Some(json!({ "transferItemLotId": row.id })),
+        });
+    };
+
+    struct DestLotRow {
+        lot_number: String,
+        expires_at: Option<String>,
+        on_hand: f64,
+        unit_cost: f64,
+        carrying_value_cents: Option<i64>,
+        valuation_quantity: Option<f64>,
+        valuation_version: i64,
+        status: String,
+        sync_version: Option<i64>,
+    }
+    let lot = tx
+        .query_row(
+            "SELECT lot_number, expires_at, on_hand, unit_cost, carrying_value_cents,
+                    valuation_quantity, valuation_version, status, sync_version
+             FROM inventory_lots
+             WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3 AND product_id = ?4
+             LIMIT 1",
+            params![dest_lot_id, tenant_id, site_id, product_id],
+            |r| {
+                Ok(DestLotRow {
+                    lot_number: r.get(0)?,
+                    expires_at: r.get(1)?,
+                    on_hand: r.get(2)?,
+                    unit_cost: r.get(3)?,
+                    carrying_value_cents: r.get(4)?,
+                    valuation_quantity: r.get(5)?,
+                    valuation_version: r.get(6)?,
+                    status: r.get(7)?,
+                    sync_version: r.get(8)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| TransferError::Conflict {
+            error_code: Some("TRANSFER_VOID_INSUFFICIENT_STOCK"),
+            message: "Destination lot no longer exists and cannot be reversed exactly".to_string(),
+            details: Some(json!({ "lotId": dest_lot_id })),
+        })?;
+
+    let restored_on_hand = row.destination_previous_on_hand.unwrap_or(0.0);
+    if !res_on_hand.is_finite()
+        || res_on_hand < 0.0
+        || !restored_on_hand.is_finite()
+        || restored_on_hand < 0.0
+        || !lot.on_hand.is_finite()
+        || lot.on_hand < 0.0
+    {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_STOCK_INCONSISTENT"),
+            message: "Transfer destination lot quantities are outside the supported range"
+                .to_string(),
+            details: Some(json!({ "lotId": dest_lot_id })),
+        });
+    }
+
+    let current_unit_cost = try_round_money_to_safe_cents(lot.unit_cost);
+    let resulting_unit_cost = try_round_money_to_safe_cents(res_unit_cost);
+    let restored_unit_cost =
+        try_round_money_to_safe_cents(row.destination_previous_unit_cost.unwrap_or(row.unit_cost));
+    let (Some(cur_uc), Some(res_uc), Some(rest_uc)) =
+        (current_unit_cost, resulting_unit_cost, restored_unit_cost)
+    else {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_COST_INVALID"),
+            message: "Transfer destination lot costs are outside the exact supported cent range"
+                .to_string(),
+            details: Some(json!({ "lotId": dest_lot_id })),
+        });
+    };
+    if cur_uc < 0.0 || res_uc < 0.0 || rest_uc < 0.0 {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_COST_INVALID"),
+            message: "Transfer destination lot costs are outside the exact supported cent range"
+                .to_string(),
+            details: Some(json!({ "lotId": dest_lot_id })),
+        });
+    }
+
+    let value_mismatch = match row.destination_resulting_value_cents {
+        Some(expected_c) => {
+            lot.carrying_value_cents != Some(expected_c)
+                || lot.valuation_quantity != Some(lot.on_hand)
+                || Some(lot.valuation_version) != row.destination_resulting_valuation_version
+        }
+        None => lot.carrying_value_cents.is_some(),
+    };
+    if value_mismatch
+        || lot.lot_number != row.lot_number_snapshot
+        || lot.expires_at != row.expires_at_snapshot
+        || (lot.on_hand - res_on_hand).abs() > QUANTITY_EPSILON
+        || (cur_uc - res_uc).abs() > QUANTITY_EPSILON
+    {
+        return Err(TransferError::Conflict {
+            error_code: Some("TRANSFER_VOID_INSUFFICIENT_STOCK"),
+            message: "Destination lot changed after the transfer and cannot be reversed exactly"
+                .to_string(),
+            details: Some(json!({ "lotId": dest_lot_id })),
+        });
+    }
+
+    let is_expired = is_lot_expired_at(lot.expires_at.as_deref(), now, Some(business_date));
+    let transferred_status = match lot.status.as_str() {
+        "quarantined" | "expired" | "recalled" => lot.status.as_str(),
+        _ if is_expired => "expired",
+        _ => "active",
+    };
+    let status_changed = lot.status != res_status;
+    let restored_status = if status_changed {
+        if matches!(transferred_status, "quarantined" | "expired" | "recalled") {
+            transferred_status
+        } else if restored_on_hand <= QUANTITY_EPSILON {
+            "depleted"
+        } else {
+            "active"
+        }
+    } else if matches!(
+        row.destination_previous_status.as_deref(),
+        Some("quarantined" | "expired" | "recalled")
+    ) {
+        row.destination_previous_status.as_deref().unwrap()
+    } else if lot_was_created
+        && matches!(transferred_status, "quarantined" | "expired" | "recalled")
+    {
+        transferred_status
+    } else if is_expired {
+        "expired"
+    } else if restored_on_hand <= QUANTITY_EPSILON {
+        "depleted"
+    } else {
+        "active"
+    };
+
+    let next_carrying_cents = if lot_was_created && row.destination_resulting_value_cents.is_some()
+    {
+        Some(0_i64)
+    } else {
+        row.destination_previous_value_cents
+    };
+    let next_val_qty = if lot_was_created && row.destination_resulting_value_cents.is_some() {
+        Some(0.0_f64)
+    } else {
+        row.destination_previous_valuation_quantity
+    };
+    let next_sv = lot.sync_version.unwrap_or(0) + 1;
+
+    let mut p: Vec<SqlValue> = vec![
+        SqlValue::Real(restored_on_hand),
+        match next_carrying_cents {
+            Some(c) => SqlValue::Integer(c),
+            None => SqlValue::Null,
+        },
+        match next_val_qty {
+            Some(q) => SqlValue::Real(q),
+            None => SqlValue::Null,
+        },
+        SqlValue::Real(rest_uc),
+        SqlValue::Text(restored_status.to_string()),
+        SqlValue::Integer(next_sv),
+        SqlValue::Text(now.to_string()),
+        SqlValue::Text(dest_lot_id.to_string()),
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Real(lot.on_hand),
+        SqlValue::Real(lot.unit_cost),
+        SqlValue::Integer(lot.valuation_version),
+        SqlValue::Text(lot.status.clone()),
+    ];
+    let carrying_pred = match lot.carrying_value_cents {
+        Some(c) => {
+            p.push(SqlValue::Integer(c));
+            format!("carrying_value_cents = ?{}", p.len())
+        }
+        None => "carrying_value_cents IS NULL".to_string(),
+    };
+    let sv_pred = match lot.sync_version {
+        Some(v) => {
+            p.push(SqlValue::Integer(v));
+            format!("sync_version = ?{}", p.len())
+        }
+        None => "sync_version IS NULL".to_string(),
+    };
+    let exp_pred = match &lot.expires_at {
+        Some(e) => {
+            p.push(SqlValue::Text(e.clone()));
+            format!("expires_at = ?{}", p.len())
+        }
+        None => "expires_at IS NULL".to_string(),
+    };
+    let changed = tx.execute(
+        &format!(
+            "UPDATE inventory_lots
+             SET on_hand = ?1,
+                 carrying_value_cents = ?2,
+                 valuation_quantity = ?3,
+                 unit_cost = ?4,
+                 status = ?5,
+                 sync_status = 'pending',
+                 sync_version = ?6,
+                 updated_at = ?7
+             WHERE id = ?8
+               AND tenant_id = ?9
+               AND on_hand = ?10
+               AND unit_cost = ?11
+               AND valuation_version = ?12
+               AND status = ?13
+               AND {carrying_pred}
+               AND {sv_pred}
+               AND {exp_pred}"
+        ),
+        params_from_iter(p.iter()),
+    )?;
+    if changed != 1 {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_STALE_STOCK"),
+            message: "Destination lot changed while the transfer was being reversed".to_string(),
+            details: Some(json!({ "lotId": dest_lot_id })),
+        });
+    }
+    Ok(transferred_status.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn void_transfer_item_lots_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    from_site_id: &str,
+    to_site_id: &str,
+    transfer_order_item_id: &str,
+    product_id: &str,
+    was_in_transit: bool,
+    now: &str,
+    business_date: &str,
+    actor_id: &str,
+) -> Result<Vec<String>, TransferError> {
+    let rows = load_transfer_item_lot_rows(tx, tenant_id, transfer_order_item_id)?;
+    if rows.is_empty() {
+        return Err(TransferError::Conflict {
+            error_code: Some("LOT_STOCK_INCONSISTENT"),
+            message: "The transfer line has no lot provenance to reverse".to_string(),
+            details: None,
+        });
+    }
+
+    let mut returning_values: HashMap<&str, Option<i128>> = HashMap::with_capacity(rows.len());
+    for row in &rows {
+        returning_values.insert(
+            row.id.as_str(),
+            returning_lot_value_cents(row, was_in_transit)?,
+        );
+    }
+
+    let source_ph = (0..rows.len())
+        .map(|i| format!("?{}", i + 4))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut sp: Vec<SqlValue> = vec![
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Text(from_site_id.to_string()),
+        SqlValue::Text(product_id.to_string()),
+    ];
+    for row in &rows {
+        sp.push(SqlValue::Text(row.source_lot_id.clone()));
+    }
+    let source_lot_by_id: HashMap<String, (String, Option<String>)> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id, lot_number, expires_at
+             FROM inventory_lots
+             WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3 AND id IN ({source_ph})"
+        ))?;
+        stmt.query_map(params_from_iter(sp.iter()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?),
+            ))
+        })?
+        .collect::<Result<HashMap<_, _>, _>>()?
+    };
+
+    let mut changed_lot_ids: Vec<String> = Vec::new();
+    let mut seen_lot_ids: HashSet<String> = HashSet::new();
+    let mut returning_status_by_row: HashMap<&str, String> = HashMap::new();
+    let mut destination_reversals: Vec<ControlledFneMovement> = Vec::new();
+    let mut source_restorations: Vec<ControlledFneMovement> = Vec::new();
+
+    if !was_in_transit {
+        for row in &rows {
+            let rqty = row.received_quantity.unwrap_or(0.0);
+            if rqty <= 0.0 {
+                continue;
+            }
+            let transferred_status = reverse_destination_lot_receipt_in_tx(
+                tx,
+                tenant_id,
+                to_site_id,
+                product_id,
+                row,
+                now,
+                business_date,
+            )?;
+            returning_status_by_row.insert(row.id.as_str(), transferred_status);
+            if let Some(ref dlid) = row.destination_lot_id {
+                if seen_lot_ids.insert(dlid.clone()) {
+                    changed_lot_ids.push(dlid.clone());
+                }
+                destination_reversals.push(ControlledFneMovement {
+                    lot_id: Some(dlid.clone()),
+                    lot_number: Some(row.lot_number_snapshot.clone()),
+                    movement_type: "transfer_out",
+                    quantity_delta: -rqty,
+                    notes: Some(transfer_order_item_id.to_string()),
+                });
+            }
+        }
+    }
+
+    for row in &rows {
+        let returning_qty = if was_in_transit {
+            row.quantity
+        } else {
+            row.received_quantity.unwrap_or(row.quantity)
+        };
+        if returning_qty <= 0.0 {
+            continue;
+        }
+        let Some((src_lot_number, src_expires_at)) = source_lot_by_id.get(&row.source_lot_id)
+        else {
+            return Err(TransferError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message: "Transfer source lot identity changed and cannot be restored exactly"
+                    .to_string(),
+                details: Some(json!({
+                    "lotId": row.source_lot_id,
+                    "transferItemLotId": row.id,
+                })),
+            });
+        };
+        if src_lot_number != &row.lot_number_snapshot || src_expires_at != &row.expires_at_snapshot
+        {
+            return Err(TransferError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message: "Transfer source lot identity changed and cannot be restored exactly"
+                    .to_string(),
+                details: Some(json!({
+                    "lotId": row.source_lot_id,
+                    "transferItemLotId": row.id,
+                })),
+            });
+        }
+        let total_cost = match returning_values.get(row.id.as_str()).copied().flatten() {
+            Some(c) => Some(from_cents_f64(c)?),
+            None => None,
+        };
+        let incoming_status = if was_in_transit {
+            row.source_status_snapshot.as_str()
+        } else {
+            returning_status_by_row
+                .get(row.id.as_str())
+                .map(String::as_str)
+                .unwrap_or(row.source_status_snapshot.as_str())
+        };
+        restore_exact_inventory_lot_in_tx(
+            tx,
+            tenant_id,
+            from_site_id,
+            product_id,
+            &row.source_lot_id,
+            returning_qty,
+            Some(row.unit_cost),
+            total_cost,
+            Some(incoming_status),
+            now,
+            Some(business_date),
+        )?;
+        if seen_lot_ids.insert(row.source_lot_id.clone()) {
+            changed_lot_ids.push(row.source_lot_id.clone());
+        }
+        source_restorations.push(ControlledFneMovement {
+            lot_id: Some(row.source_lot_id.clone()),
+            lot_number: Some(row.lot_number_snapshot.clone()),
+            movement_type: "transfer_in",
+            quantity_delta: returning_qty,
+            notes: Some(transfer_order_item_id.to_string()),
+        });
+    }
+
+    record_controlled_stock_movements_in_fne_ledger_in_tx(
+        tx,
+        tenant_id,
+        to_site_id,
+        product_id,
+        business_date,
+        actor_id,
+        now,
+        &destination_reversals,
+    )?;
+    record_controlled_stock_movements_in_fne_ledger_in_tx(
+        tx,
+        tenant_id,
+        from_site_id,
+        product_id,
+        business_date,
+        actor_id,
+        now,
+        &source_restorations,
+    )?;
+
+    Ok(changed_lot_ids)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assign_product_serials_to_transfer_line_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    from_site_id: &str,
+    to_site_id: &str,
+    product_id: &str,
+    transfer_order_item_id: &str,
+    serial_ids: &[String],
+    quantity: f64,
+    deferred: bool,
+    now: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(), TransferError> {
+    let Some(required_count) = is_whole_positive_count(quantity) else {
+        return Err(TransferError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED"),
+            message: "Serialized products must be sold as whole base units".to_string(),
+            details: Some(json!({ "quantity": quantity })),
+        });
+    };
+    let unique: HashSet<&str> = serial_ids.iter().map(String::as_str).collect();
+    if unique.len() != required_count || unique.len() != serial_ids.len() {
+        return Err(TransferError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_SELECTION_REQUIRED"),
+            message: "Select exactly one unique serial number per transferred unit".to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "selectedCount": unique.len(),
+            })),
+        });
+    }
+
+    let ph = (0..serial_ids.len())
+        .map(|i| format!("?{}", i + 4))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut p: Vec<SqlValue> = vec![
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Text(from_site_id.to_string()),
+        SqlValue::Text(product_id.to_string()),
+    ];
+    for id in serial_ids {
+        p.push(SqlValue::Text(id.clone()));
+    }
+    let rows: Vec<SerialSyncRow> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id, tenant_id, current_site_id, product_id, source_purchase_item_id,
+                    serial_number, status, custody_version, stock_status_before_missing,
+                    sale_item_id, unit_cost, warranty_expires_at, received_at, sold_at,
+                    returned_at, notes, sync_version, created_at
+             FROM product_serials
+             WHERE tenant_id = ?1
+               AND current_site_id = ?2
+               AND product_id = ?3
+               AND id IN ({ph})
+               AND status IN ('in_stock', 'returned')"
+        ))?;
+        stmt.query_map(params_from_iter(p.iter()), |r| {
+            Ok(SerialSyncRow {
+                id: r.get(0)?,
+                tenant_id: r.get(1)?,
+                current_site_id: r.get(2)?,
+                product_id: r.get(3)?,
+                source_purchase_item_id: r.get(4)?,
+                serial_number: r.get(5)?,
+                status: r.get(6)?,
+                custody_version: r.get(7)?,
+                stock_status_before_missing: r.get(8)?,
+                sale_item_id: r.get(9)?,
+                unit_cost: r.get(10)?,
+                warranty_expires_at: r.get(11)?,
+                received_at: r.get(12)?,
+                sold_at: r.get(13)?,
+                returned_at: r.get(14)?,
+                notes: r.get(15)?,
+                sync_version: r.get(16)?,
+                created_at: r.get(17)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    if rows.len() != required_count {
+        return Err(TransferError::Conflict {
+            error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+            message: "A selected serial number is unavailable at the transfer origin".to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "availableCount": rows.len(),
+            })),
+        });
+    }
+
+    for serial in &rows {
+        let next_site = if deferred { from_site_id } else { to_site_id };
+        let next_status = if deferred {
+            "in_transit"
+        } else {
+            serial.status.as_str()
+        };
+        let next_sv = serial.sync_version.unwrap_or(0) + 1;
+        let changed = tx.execute(
+            "UPDATE product_serials
+             SET current_site_id = ?1,
+                 status = ?2,
+                 sync_status = 'pending',
+                 sync_version = ?3,
+                 updated_at = ?4
+             WHERE id = ?5
+               AND tenant_id = ?6
+               AND current_site_id = ?7
+               AND status IN ('in_stock', 'returned')",
+            params![
+                next_site,
+                next_status,
+                next_sv,
+                now,
+                serial.id,
+                tenant_id,
+                from_site_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(TransferError::Conflict {
+                error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+                message: "A serialized unit changed during transfer creation".to_string(),
+                details: None,
+            });
+        }
+        let bridge_id = nanoid_21();
+        tx.execute(
+            "INSERT INTO product_serial_transfers (
+                id, tenant_id, transfer_order_item_id, product_serial_id,
+                serial_number, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                bridge_id,
+                tenant_id,
+                transfer_order_item_id,
+                serial.id,
+                serial.serial_number,
+                now,
+            ],
+        )?;
+        let snap = serial_row_to_sync_json(serial, next_site, next_status, next_sv, now);
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serials",
+                entity_id: &serial.id,
+                operation: "update",
+                data: &snap,
+                device_id: Some(device_id),
+                idempotency_key: Some(idempotency_key),
+                operation_id: Some(operation_id),
+            },
+        )?;
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serial_transfers",
+                entity_id: &bridge_id,
+                operation: "create",
+                data: &json!({
+                    "id": bridge_id,
+                    "tenantId": tenant_id,
+                    "transferOrderItemId": transfer_order_item_id,
+                    "productSerialId": serial.id,
+                    "serialNumber": serial.serial_number,
+                    "createdAt": now,
+                }),
+                device_id: Some(device_id),
+                idempotency_key: Some(idempotency_key),
+                operation_id: Some(operation_id),
+            },
+        )?;
+    }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_transferred_product_serials_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    transfer_order_item_id: &str,
+    product_id: &str,
+    from_site_id: &str,
+    to_site_id: &str,
+    quantity: f64,
+    now: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(), TransferError> {
+    let Some(required_count) = is_whole_positive_count(quantity) else {
+        return Err(TransferError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED"),
+            message: "Serialized products must be sold as whole base units".to_string(),
+            details: Some(json!({ "quantity": quantity })),
+        });
+    };
+    let rows: Vec<SerialSyncRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT ps.id, ps.tenant_id, ps.current_site_id, ps.product_id,
+                    ps.source_purchase_item_id, ps.serial_number, ps.status,
+                    ps.custody_version, ps.stock_status_before_missing, ps.sale_item_id,
+                    ps.unit_cost, ps.warranty_expires_at, ps.received_at, ps.sold_at,
+                    ps.returned_at, ps.notes, ps.sync_version, ps.created_at
+             FROM product_serial_transfers pst
+             INNER JOIN product_serials ps ON pst.product_serial_id = ps.id AND ps.tenant_id = ?1
+             WHERE pst.tenant_id = ?1
+               AND pst.transfer_order_item_id = ?2
+               AND ps.product_id = ?3
+               AND ps.current_site_id = ?4
+               AND ps.status = 'in_transit'",
+        )?;
+        stmt.query_map(
+            params![tenant_id, transfer_order_item_id, product_id, from_site_id],
+            |r| {
+                Ok(SerialSyncRow {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    current_site_id: r.get(2)?,
+                    product_id: r.get(3)?,
+                    source_purchase_item_id: r.get(4)?,
+                    serial_number: r.get(5)?,
+                    status: r.get(6)?,
+                    custody_version: r.get(7)?,
+                    stock_status_before_missing: r.get(8)?,
+                    sale_item_id: r.get(9)?,
+                    unit_cost: r.get(10)?,
+                    warranty_expires_at: r.get(11)?,
+                    received_at: r.get(12)?,
+                    sold_at: r.get(13)?,
+                    returned_at: r.get(14)?,
+                    notes: r.get(15)?,
+                    sync_version: r.get(16)?,
+                    created_at: r.get(17)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if rows.len() != required_count {
+        return Err(TransferError::Conflict {
+            error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+            message: "Transferred serial identities no longer match the shipment".to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "availableCount": rows.len(),
+            })),
+        });
+    }
+    for serial in &rows {
+        let next_sv = serial.sync_version.unwrap_or(0) + 1;
+        let changed = tx.execute(
+            "UPDATE product_serials
+             SET current_site_id = ?1,
+                 status = 'in_stock',
+                 sync_status = 'pending',
+                 sync_version = ?2,
+                 updated_at = ?3
+             WHERE id = ?4
+               AND tenant_id = ?5
+               AND current_site_id = ?6
+               AND product_id = ?7
+               AND status = 'in_transit'",
+            params![
+                to_site_id,
+                next_sv,
+                now,
+                serial.id,
+                tenant_id,
+                from_site_id,
+                product_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(TransferError::Conflict {
+                error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+                message: "A serialized unit changed while receiving the transfer".to_string(),
+                details: None,
+            });
+        }
+        let snap = serial_row_to_sync_json(serial, to_site_id, "in_stock", next_sv, now);
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serials",
+                entity_id: &serial.id,
+                operation: "update",
+                data: &snap,
+                device_id: Some(device_id),
+                idempotency_key: Some(idempotency_key),
+                operation_id: Some(operation_id),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reverse_transferred_product_serials_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    transfer_order_item_id: &str,
+    product_id: &str,
+    from_site_id: &str,
+    to_site_id: &str,
+    quantity: f64,
+    was_in_transit: bool,
+    now: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(), TransferError> {
+    let Some(required_count) = is_whole_positive_count(quantity) else {
+        return Err(TransferError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED"),
+            message: "Serialized products must be sold as whole base units".to_string(),
+            details: Some(json!({ "quantity": quantity })),
+        });
+    };
+    let expected_site = if was_in_transit {
+        from_site_id
+    } else {
+        to_site_id
+    };
+    let status_pred = if was_in_transit {
+        "ps.status = 'in_transit'"
+    } else {
+        "ps.status IN ('in_stock', 'returned')"
+    };
+    let rows: Vec<SerialSyncRow> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT ps.id, ps.tenant_id, ps.current_site_id, ps.product_id,
+                    ps.source_purchase_item_id, ps.serial_number, ps.status,
+                    ps.custody_version, ps.stock_status_before_missing, ps.sale_item_id,
+                    ps.unit_cost, ps.warranty_expires_at, ps.received_at, ps.sold_at,
+                    ps.returned_at, ps.notes, ps.sync_version, ps.created_at
+             FROM product_serial_transfers pst
+             INNER JOIN product_serials ps ON pst.product_serial_id = ps.id AND ps.tenant_id = ?1
+             WHERE pst.tenant_id = ?1
+               AND pst.transfer_order_item_id = ?2
+               AND ps.product_id = ?3
+               AND ps.current_site_id = ?4
+               AND {status_pred}"
+        ))?;
+        stmt.query_map(
+            params![tenant_id, transfer_order_item_id, product_id, expected_site],
+            |r| {
+                Ok(SerialSyncRow {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    current_site_id: r.get(2)?,
+                    product_id: r.get(3)?,
+                    source_purchase_item_id: r.get(4)?,
+                    serial_number: r.get(5)?,
+                    status: r.get(6)?,
+                    custody_version: r.get(7)?,
+                    stock_status_before_missing: r.get(8)?,
+                    sale_item_id: r.get(9)?,
+                    unit_cost: r.get(10)?,
+                    warranty_expires_at: r.get(11)?,
+                    received_at: r.get(12)?,
+                    sold_at: r.get(13)?,
+                    returned_at: r.get(14)?,
+                    notes: r.get(15)?,
+                    sync_version: r.get(16)?,
+                    created_at: r.get(17)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if rows.len() != required_count {
+        return Err(TransferError::Conflict {
+            error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+            message: "Transferred serial identities are no longer available to reverse".to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "availableCount": rows.len(),
+            })),
+        });
+    }
+    let update_status_pred = if was_in_transit {
+        "status = 'in_transit'"
+    } else {
+        "status IN ('in_stock', 'returned')"
+    };
+    for serial in &rows {
+        let next_status = if was_in_transit {
+            "in_stock"
+        } else {
+            serial.status.as_str()
+        };
+        let next_sv = serial.sync_version.unwrap_or(0) + 1;
+        let changed = tx.execute(
+            &format!(
+                "UPDATE product_serials
+                 SET current_site_id = ?1,
+                     status = ?2,
+                     sync_status = 'pending',
+                     sync_version = ?3,
+                     updated_at = ?4
+                 WHERE id = ?5
+                   AND tenant_id = ?6
+                   AND product_id = ?7
+                   AND current_site_id = ?8
+                   AND {update_status_pred}"
+            ),
+            params![
+                from_site_id,
+                next_status,
+                next_sv,
+                now,
+                serial.id,
+                tenant_id,
+                product_id,
+                expected_site,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(TransferError::Conflict {
+                error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+                message: "A serialized unit changed while reversing the transfer".to_string(),
+                details: None,
+            });
+        }
+        let snap = serial_row_to_sync_json(serial, from_site_id, next_status, next_sv, now);
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serials",
+                entity_id: &serial.id,
+                operation: "update",
+                data: &snap,
+                device_id: Some(device_id),
+                idempotency_key: Some(idempotency_key),
+                operation_id: Some(operation_id),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+// ============================================================================
+// transfers.create (immediate + deferred in_transit)
 // ============================================================================
 
 #[derive(Debug, Clone)]
 pub struct CreateTransferItemInput {
     pub product_id: String,
     pub quantity: f64,
+    pub serial_ids: Vec<String>,
+    pub lot_allocations: Vec<CreateTransferLotAllocationInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -875,7 +2651,7 @@ pub struct CreatedTransferItem {
     pub product_name: String,
     pub product_sku: String,
     pub quantity: f64,
-    pub lots: Vec<Value>,
+    pub lots: Vec<TransferDetailLot>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -891,7 +2667,7 @@ pub struct CreatedTransfer {
     pub items: Vec<CreatedTransferItem>,
 }
 
-pub fn create_aggregate_transfer_tx(
+pub fn create_transfer_tx(
     conn: &mut Connection,
     args: &CreateTransferArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -919,11 +2695,12 @@ pub fn create_aggregate_transfer_tx(
             });
         }
     }
-    check_tenant_business_timezone(conn, args.tenant_id)?;
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
 
-    let now = now_iso_utc();
     let transfer_id = nanoid_21();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
 
     let mut site_names: HashMap<String, String> = HashMap::new();
     for sid in [args.from_site_id, args.to_site_id] {
@@ -953,26 +2730,46 @@ pub fn create_aggregate_transfer_tx(
     let from_site_name = site_names[args.from_site_id].clone();
     let to_site_name = site_names[args.to_site_id].clone();
 
-    // Collapse duplicate product lines while preserving insertion order.
+    struct CollapsedLine {
+        quantity: f64,
+        serial_ids: Vec<String>,
+        lot_order: Vec<String>,
+        lot_qty_by_id: HashMap<String, f64>,
+    }
     let mut collapsed_order: Vec<String> = Vec::new();
-    let mut collapsed_qty: HashMap<String, f64> = HashMap::new();
+    let mut collapsed_map: HashMap<String, CollapsedLine> = HashMap::new();
     for item in args.items {
-        if let Some(existing) = collapsed_qty.get_mut(&item.product_id) {
-            *existing = require_finite_qty(
-                round_quantity(*existing + item.quantity, 12),
-                Some(json!({ "productId": item.product_id })),
+        let entry = collapsed_map
+            .entry(item.product_id.clone())
+            .or_insert_with(|| {
+                collapsed_order.push(item.product_id.clone());
+                CollapsedLine {
+                    quantity: 0.0,
+                    serial_ids: Vec::new(),
+                    lot_order: Vec::new(),
+                    lot_qty_by_id: HashMap::new(),
+                }
+            });
+        entry.quantity = require_finite_qty(
+            round_quantity(entry.quantity + item.quantity, 12),
+            Some(json!({ "productId": item.product_id })),
+            true,
+        )?;
+        entry.serial_ids.extend(item.serial_ids.iter().cloned());
+        for alloc in &item.lot_allocations {
+            let prev = match entry.lot_qty_by_id.get(&alloc.lot_id) {
+                Some(&v) => v,
+                None => {
+                    entry.lot_order.push(alloc.lot_id.clone());
+                    0.0
+                }
+            };
+            let next_qty = require_finite_qty(
+                round_quantity(prev + alloc.quantity, 12),
+                Some(json!({ "productId": item.product_id, "lotId": alloc.lot_id })),
                 true,
             )?;
-        } else {
-            collapsed_order.push(item.product_id.clone());
-            collapsed_qty.insert(
-                item.product_id.clone(),
-                require_finite_qty(
-                    round_quantity(item.quantity, 12),
-                    Some(json!({ "productId": item.product_id })),
-                    true,
-                )?,
-            );
+            entry.lot_qty_by_id.insert(alloc.lot_id.clone(), next_qty);
         }
     }
 
@@ -1037,18 +2834,81 @@ pub fn create_aggregate_transfer_tx(
 
     let mut persisted_items = Vec::with_capacity(collapsed_order.len());
     let mut movement_ids = Vec::new();
+    let mut mutated_lot_ids = Vec::new();
     let mut total_quantity = 0.0_f64;
 
     for pid in &collapsed_order {
-        let quantity = collapsed_qty[pid];
+        let collapsed = &collapsed_map[pid];
+        let quantity = collapsed.quantity;
+        let lot_allocations: Vec<CreateTransferLotAllocationInput> = collapsed
+            .lot_order
+            .iter()
+            .map(|lid| CreateTransferLotAllocationInput {
+                lot_id: lid.clone(),
+                quantity: collapsed.lot_qty_by_id[lid],
+            })
+            .collect();
         let prod = &prod_map[pid];
-        assert_aggregate_stock_mutation_allowed(
-            &prod.catalog_type,
-            prod.tracks_stock,
-            prod.tracks_lots,
-            prod.tracks_serials,
-            -quantity,
-        )?;
+
+        assert_service_stock_mutation_allowed(prod.tracks_stock, -quantity)?;
+        if prod.tracks_serials {
+            if !lot_allocations.is_empty() {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("PRODUCT_LOT_TRACKING_REQUIRED"),
+                    message: "Serialized transfers cannot include lot allocations".to_string(),
+                    details: None,
+                });
+            }
+            assert_catalog_stock_mutation_allowed(&prod.catalog_type, -quantity)?;
+            if is_whole_positive_count(quantity).is_none() {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED"),
+                    message: "Serialized transfers require whole-unit quantities".to_string(),
+                    details: None,
+                });
+            }
+        } else if prod.tracks_lots {
+            if !collapsed.serial_ids.is_empty() {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("PRODUCT_SERIAL_TRACKING_REQUIRED"),
+                    message: "Lot-tracked transfers cannot include serial identities".to_string(),
+                    details: None,
+                });
+            }
+            assert_catalog_stock_mutation_allowed(&prod.catalog_type, -quantity)?;
+            if lot_allocations.is_empty() {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("LOT_ALLOCATION_REQUIRED"),
+                    message: "Lot-tracked transfers require exact source lot quantities"
+                        .to_string(),
+                    details: None,
+                });
+            }
+        } else {
+            if !collapsed.serial_ids.is_empty() {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("PRODUCT_SERIAL_TRACKING_REQUIRED"),
+                    message: "Serial identities can only be supplied for serialized products"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            if !lot_allocations.is_empty() {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("PRODUCT_LOT_TRACKING_REQUIRED"),
+                    message: "Lot allocations can only be supplied for lot-tracked products"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            assert_aggregate_stock_mutation_allowed(
+                &prod.catalog_type,
+                prod.tracks_stock,
+                prod.tracks_lots,
+                prod.tracks_serials,
+                -quantity,
+            )?;
+        }
 
         seed_missing_balance_row_in_tx(&tx, args.tenant_id, args.from_site_id, pid, &now)?;
         seed_missing_balance_row_in_tx(&tx, args.tenant_id, args.to_site_id, pid, &now)?;
@@ -1087,7 +2947,7 @@ pub fn create_aggregate_transfer_tx(
             Some(v) => Some(plan_product_value_delta(v, -quantity)?),
             None => None,
         };
-        let shipped_value = debit.map(|d| ValueDeltaCents {
+        let mut shipped_value = debit.map(|d| ValueDeltaCents {
             inventory_cents: -d.inventory_cents,
             cogs_cents: -d.cogs_cents,
         });
@@ -1141,6 +3001,67 @@ pub fn create_aggregate_transfer_tx(
             )?;
         }
 
+        let item_id = nanoid_21();
+        tx.execute(
+            "INSERT INTO transfer_order_items (
+                id, transfer_order_id, product_id, quantity,
+                destination_resulting_balance_version, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                item_id,
+                transfer_id,
+                pid,
+                quantity,
+                dest_resulting_version,
+                now,
+            ],
+        )?;
+
+        let mut lots: Vec<TransferDetailLot> = Vec::new();
+        if prod.tracks_lots {
+            let (shipped_lots, lot_total_cents, lot_ids) = ship_transfer_item_lots_in_tx(
+                &tx,
+                args.tenant_id,
+                args.from_site_id,
+                args.to_site_id,
+                &item_id,
+                pid,
+                quantity,
+                &lot_allocations,
+                args.defer,
+                &now,
+                &clock.business_date,
+                args.user_id,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+            lots = shipped_lots;
+            shipped_value = Some(ValueDeltaCents {
+                inventory_cents: lot_total_cents,
+                cogs_cents: lot_total_cents,
+            });
+            mutated_lot_ids.extend(lot_ids);
+        }
+
+        if prod.tracks_serials {
+            assign_product_serials_to_transfer_line_in_tx(
+                &tx,
+                args.tenant_id,
+                args.from_site_id,
+                args.to_site_id,
+                pid,
+                &item_id,
+                &collapsed.serial_ids,
+                quantity,
+                args.defer,
+                &now,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+        }
+
         let resulting_val_version: Option<i64> = if let Some(ref val_before) = valuation_before {
             let (q_delta, v_delta) = if args.defer {
                 (
@@ -1173,27 +3094,22 @@ pub fn create_aggregate_transfer_tx(
             (None, None)
         };
 
-        let item_id = nanoid_21();
         tx.execute(
-            "INSERT INTO transfer_order_items (
-                id, transfer_order_id, product_id, quantity,
-                destination_resulting_balance_version,
-                shipped_inventory_value_cents, shipped_cogs_value_cents,
-                received_inventory_value_cents, received_cogs_value_cents,
-                resulting_valuation_version, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "UPDATE transfer_order_items
+             SET shipped_inventory_value_cents = ?1,
+                 shipped_cogs_value_cents = ?2,
+                 received_inventory_value_cents = ?3,
+                 received_cogs_value_cents = ?4,
+                 resulting_valuation_version = ?5
+             WHERE id = ?6 AND transfer_order_id = ?7",
             params![
-                item_id,
-                transfer_id,
-                pid,
-                quantity,
-                dest_resulting_version,
                 ship_inv_c,
                 ship_cogs_c,
                 recv_inv_c,
                 recv_cogs_c,
                 resulting_val_version,
-                now,
+                item_id,
+                transfer_id,
             ],
         )?;
 
@@ -1253,14 +3169,14 @@ pub fn create_aggregate_transfer_tx(
         }
 
         total_quantity =
-            require_finite_qty(round_quantity(total_quantity + quantity, 6), None, true)?;
+            require_finite_qty(round_quantity(total_quantity + quantity, 3), None, true)?;
         persisted_items.push(CreatedTransferItem {
             id: item_id,
             product_id: pid.clone(),
             product_name: prod.name.clone(),
             product_sku: prod.sku.clone(),
             quantity,
-            lots: Vec::new(),
+            lots,
         });
     }
 
@@ -1325,6 +3241,22 @@ pub fn create_aggregate_transfer_tx(
         )?;
     }
 
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("transferId".into(), json!(transfer_id));
+    lot_evidence.insert(
+        "phase".into(),
+        json!(if args.defer { "ship" } else { "immediate" }),
+    );
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
+    )?;
+
     let result = CreatedTransfer {
         id: transfer_id,
         status: created_status,
@@ -1356,13 +3288,14 @@ pub fn create_aggregate_transfer_tx(
 }
 
 // ============================================================================
-// transfers.receive (aggregate fast path: exact & discrepancy shortage receipt)
+// transfers.receive (exact & discrepancy shortage receipt)
 // ============================================================================
 
 #[derive(Debug, Clone)]
 pub struct ReceiveTransferLineInput {
     pub item_id: String,
     pub received_quantity: f64,
+    pub lot_allocations: Option<Vec<ReceiveTransferLotAllocationInput>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1401,13 +3334,13 @@ pub struct ReceivedTransfer {
     pub discrepancy_notes: Option<String>,
 }
 
-pub fn receive_aggregate_transfer_tx(
+pub fn receive_transfer_tx(
     conn: &mut Connection,
     args: &ReceiveTransferArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
 ) -> Result<ReceivedTransfer, TransferError> {
-    check_tenant_business_timezone(conn, args.tenant_id)?;
-    let now = now_iso_utc();
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
     let normalized_discrepancy_notes: Option<String> = args
         .discrepancy_notes
         .map(str::trim)
@@ -1415,13 +3348,8 @@ pub fn receive_aggregate_transfer_tx(
         .map(ToString::to_string);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !is_transfer_aggregate_only(&tx, args.tenant_id, args.transfer_id)? {
-        return Err(TransferError::Conflict {
-            error_code: Some("TRANSFER_PROVENANCE_CHANGED"),
-            message: "Transfer lot/serial provenance changed concurrently; retry".to_string(),
-            details: None,
-        });
-    }
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
+
     let transfer: Option<(String, String, String, Option<i64>)> = tx
         .query_row(
             "SELECT status, from_site_id, to_site_id, sync_version
@@ -1480,6 +3408,26 @@ pub fn receive_aggregate_transfer_tx(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
+
+    let lot_provenance_item_ids: HashSet<String> = if items.is_empty() {
+        HashSet::new()
+    } else {
+        let ph = (0..items.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(args.tenant_id.to_string())];
+        for item in &items {
+            p.push(SqlValue::Text(item.id.clone()));
+        }
+        let mut lstmt = tx.prepare(&format!(
+            "SELECT DISTINCT transfer_order_item_id FROM transfer_order_item_lots
+             WHERE tenant_id = ?1 AND transfer_order_item_id IN ({ph})"
+        ))?;
+        lstmt
+            .query_map(params_from_iter(p.iter()), |r| r.get(0))?
+            .collect::<Result<HashSet<_>, _>>()?
+    };
 
     let shipped_by_id: HashMap<&str, f64> =
         items.iter().map(|i| (i.id.as_str(), i.quantity)).collect();
@@ -1556,12 +3504,13 @@ pub fn receive_aggregate_transfer_tx(
 
     let mut received_items = Vec::with_capacity(items.len());
     let mut movement_ids = Vec::new();
+    let mut mutated_lot_ids = Vec::new();
     let mut has_discrepancy = false;
     let mut total_shipped = 0.0_f64;
     let mut total_received = 0.0_f64;
 
     for item in &items {
-        let received_qty = received_by_id
+        let mut received_qty = received_by_id
             .get(&item.id)
             .copied()
             .unwrap_or(item.quantity);
@@ -1574,13 +3523,94 @@ pub fn receive_aggregate_transfer_tx(
             Some(json!({ "transferId": args.transfer_id, "itemId": item.id })),
             false,
         )?;
-        assert_aggregate_stock_mutation_allowed(
-            &item.catalog_type,
-            item.tracks_stock,
+        assert_service_stock_mutation_allowed(item.tracks_stock, received_qty)?;
+        assert_lot_tracking_matches_provenance(
             item.tracks_lots,
-            item.tracks_serials,
-            received_qty,
+            lot_provenance_item_ids.contains(&item.id),
+            &item.id,
         )?;
+
+        if item.tracks_serials {
+            if received_qty != item.quantity {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("PRODUCT_SERIAL_SELECTION_REQUIRED"),
+                    message:
+                        "Serialized transfers must be received by exact identity without quantity variance"
+                            .to_string(),
+                    details: None,
+                });
+            }
+            receive_transferred_product_serials_in_tx(
+                &tx,
+                args.tenant_id,
+                &item.id,
+                &item.product_id,
+                &from_site_id,
+                &to_site_id,
+                item.quantity,
+                &now,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+        } else if item.tracks_lots {
+            let requested_line = args
+                .lines
+                .and_then(|list| list.iter().find(|l| l.item_id == item.id));
+            if let Some(rl) = requested_line
+                && rl.lot_allocations.is_none()
+            {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("LOT_ALLOCATION_REQUIRED"),
+                    message: "A lot-tracked receipt must confirm every shipped lot quantity"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            let (lot_received_qty, lot_total_cents, dest_lot_ids) =
+                receive_transfer_item_lots_in_tx(
+                    &tx,
+                    args.tenant_id,
+                    &to_site_id,
+                    &item.id,
+                    &item.product_id,
+                    requested_line.and_then(|rl| rl.lot_allocations.as_deref()),
+                    &now,
+                    &clock.business_date,
+                    args.user_id,
+                    args.device_id,
+                    args.operation_id,
+                    args.idempotency_key,
+                )?;
+            if (lot_received_qty - received_qty).abs() > QUANTITY_EPSILON {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("LOT_ALLOCATION_QUANTITY_MISMATCH"),
+                    message:
+                        "Received lot quantities must equal the transfer line receipt quantity"
+                            .to_string(),
+                    details: Some(json!({
+                        "itemId": item.id,
+                        "allocated": lot_received_qty,
+                        "required": received_qty,
+                    })),
+                });
+            }
+            received_qty = lot_received_qty;
+            received_val = Some(ValueDeltaCents {
+                inventory_cents: lot_total_cents,
+                cogs_cents: lot_total_cents,
+            });
+            mutated_lot_ids.extend(dest_lot_ids);
+        } else {
+            assert_aggregate_stock_mutation_allowed(
+                &item.catalog_type,
+                item.tracks_stock,
+                item.tracks_lots,
+                item.tracks_serials,
+                received_qty,
+            )?;
+        }
+
         total_received = require_finite_qty(
             round_quantity(total_received + received_qty, 12),
             Some(json!({ "transferId": args.transfer_id, "itemId": item.id })),
@@ -1731,9 +3761,9 @@ pub fn receive_aggregate_transfer_tx(
         .get(&to_site_id)
         .cloned()
         .unwrap_or_else(|| to_site_id.clone());
-    let audited_shipped = round_quantity(total_shipped, 6);
-    let audited_received = round_quantity(total_received, 6);
-    let shortage_qty = round_quantity(audited_shipped - audited_received, 6);
+    let audited_shipped = round_quantity(total_shipped, 3);
+    let audited_received = round_quantity(total_received, 3);
+    let shortage_qty = round_quantity(audited_shipped - audited_received, 3);
 
     let before_val = json!({
         "status": "in_transit",
@@ -1800,6 +3830,19 @@ pub fn receive_aggregate_transfer_tx(
         )?;
     }
 
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("transferId".into(), json!(args.transfer_id));
+    lot_evidence.insert("phase".into(), json!("receive"));
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
+    )?;
+
     let result = ReceivedTransfer {
         id: args.transfer_id.to_string(),
         status: "completed",
@@ -1832,7 +3875,7 @@ pub fn receive_aggregate_transfer_tx(
 }
 
 // ============================================================================
-// transfers.void (aggregate fast path: reverses in_transit or completed)
+// transfers.void (reverses in_transit or completed)
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -1873,21 +3916,15 @@ pub fn merge_voided_transfer_notes(
     }
 }
 
-pub fn void_aggregate_transfer_tx(
+pub fn void_transfer_tx(
     conn: &mut Connection,
     args: &VoidTransferArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
 ) -> Result<VoidedTransfer, TransferError> {
-    check_tenant_business_timezone(conn, args.tenant_id)?;
-    let now = now_iso_utc();
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !is_transfer_aggregate_only(&tx, args.tenant_id, args.transfer_id)? {
-        return Err(TransferError::Conflict {
-            error_code: Some("TRANSFER_PROVENANCE_CHANGED"),
-            message: "Transfer lot/serial provenance changed concurrently; retry".to_string(),
-            details: None,
-        });
-    }
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
 
     struct Head {
         status: String,
@@ -1936,6 +3973,7 @@ pub fn void_aggregate_transfer_tx(
         received_inv_cents: Option<i64>,
         received_cogs_cents: Option<i64>,
         resulting_val_version: Option<i64>,
+        dest_resulting_balance_version: Option<i64>,
         tracks_stock: bool,
         tracks_lots: bool,
         tracks_serials: bool,
@@ -1945,7 +3983,7 @@ pub fn void_aggregate_transfer_tx(
         "SELECT toi.id, toi.product_id, toi.quantity, toi.received_quantity,
                 toi.shipped_inventory_value_cents, toi.shipped_cogs_value_cents,
                 toi.received_inventory_value_cents, toi.received_cogs_value_cents,
-                toi.resulting_valuation_version,
+                toi.resulting_valuation_version, toi.destination_resulting_balance_version,
                 p.tracks_stock, p.tracks_lots, p.tracks_serials, p.catalog_type
          FROM transfer_order_items toi
          INNER JOIN products p ON toi.product_id = p.id AND p.tenant_id = ?1
@@ -1965,14 +4003,35 @@ pub fn void_aggregate_transfer_tx(
                 received_inv_cents: r.get(6)?,
                 received_cogs_cents: r.get(7)?,
                 resulting_val_version: r.get(8)?,
-                tracks_stock: r.get::<_, i64>(9)? != 0,
-                tracks_lots: r.get::<_, i64>(10)? != 0,
-                tracks_serials: r.get::<_, i64>(11)? != 0,
-                catalog_type: r.get(12)?,
+                dest_resulting_balance_version: r.get(9)?,
+                tracks_stock: r.get::<_, i64>(10)? != 0,
+                tracks_lots: r.get::<_, i64>(11)? != 0,
+                tracks_serials: r.get::<_, i64>(12)? != 0,
+                catalog_type: r.get(13)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
+
+    let lot_provenance_item_ids: HashSet<String> = if raw_lines.is_empty() {
+        HashSet::new()
+    } else {
+        let ph = (0..raw_lines.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(args.tenant_id.to_string())];
+        for item in &raw_lines {
+            p.push(SqlValue::Text(item.id.clone()));
+        }
+        let mut lstmt = tx.prepare(&format!(
+            "SELECT DISTINCT transfer_order_item_id FROM transfer_order_item_lots
+             WHERE tenant_id = ?1 AND transfer_order_item_id IN ({ph})"
+        ))?;
+        lstmt
+            .query_map(params_from_iter(p.iter()), |r| r.get(0))?
+            .collect::<Result<HashSet<_>, _>>()?
+    };
 
     for item in &raw_lines {
         require_finite_qty(
@@ -1995,20 +4054,34 @@ pub fn void_aggregate_transfer_tx(
                 validated_dest_on_hand.insert(item.product_id.clone(), 0.0);
                 continue;
             }
-            let dest_oh_opt: Option<f64> = tx
+            let dest_row: Option<(f64, i64)> = tx
                 .query_row(
-                    "SELECT on_hand FROM inventory_balances
+                    "SELECT on_hand, version FROM inventory_balances
                      WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3 LIMIT 1",
                     params![args.tenant_id, transfer.to_site_id, item.product_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
             let available = require_finite_qty(
-                dest_oh_opt.unwrap_or(0.0),
+                dest_row.map(|(oh, _)| oh).unwrap_or(0.0),
                 Some(json!({ "productId": item.product_id, "siteId": transfer.to_site_id })),
                 false,
             )?;
-            if dest_oh_opt.is_none() || available + QUANTITY_EPSILON < item.destination_debit {
+            let Some((_, dest_ver)) = dest_row else {
+                return Err(TransferError::BadRequest {
+                    error_code: Some("TRANSFER_VOID_INSUFFICIENT_STOCK"),
+                    message: "Destination site does not have enough stock to reverse the transfer"
+                        .to_string(),
+                    details: Some(json!({
+                        "transferId": args.transfer_id,
+                        "productId": item.product_id,
+                        "destinationSiteId": transfer.to_site_id,
+                        "available": available,
+                        "required": item.destination_debit,
+                    })),
+                });
+            };
+            if available + QUANTITY_EPSILON < item.destination_debit {
                 return Err(TransferError::BadRequest {
                     error_code: Some("TRANSFER_VOID_INSUFFICIENT_STOCK"),
                     message: "Destination site does not have enough stock to reverse the transfer"
@@ -2022,12 +4095,27 @@ pub fn void_aggregate_transfer_tx(
                     })),
                 });
             }
+            if lot_provenance_item_ids.contains(&item.id)
+                && item.dest_resulting_balance_version != Some(dest_ver)
+            {
+                return Err(TransferError::Conflict {
+                    error_code: Some("TRANSFER_VOID_INSUFFICIENT_STOCK"),
+                    message: "Destination stock changed after the exact-lot transfer".to_string(),
+                    details: Some(json!({
+                        "transferId": args.transfer_id,
+                        "productId": item.product_id,
+                        "expectedBalanceVersion": item.dest_resulting_balance_version,
+                        "currentBalanceVersion": dest_ver,
+                    })),
+                });
+            }
             validated_dest_on_hand.insert(item.product_id.clone(), available);
         }
     }
 
     let mut reversed_items = Vec::with_capacity(raw_lines.len());
     let mut movement_ids = Vec::new();
+    let mut mutated_lot_ids = Vec::new();
     let mov_notes = transfer.notes.as_deref().unwrap_or(args.transfer_id);
 
     for item in &raw_lines {
@@ -2089,7 +4177,54 @@ pub fn void_aggregate_transfer_tx(
             returning_val = Some(plan_product_value_delta(vb, origin_credit)?);
         }
 
-        if origin_credit > 0.0 {
+        assert_service_stock_mutation_allowed(
+            item.tracks_stock,
+            origin_credit.max(item.destination_debit),
+        )?;
+        assert_lot_tracking_matches_provenance(
+            item.tracks_lots,
+            lot_provenance_item_ids.contains(&item.id),
+            &item.id,
+        )?;
+
+        if item.tracks_serials {
+            if !was_in_transit && item.destination_debit != item.quantity {
+                return Err(TransferError::Conflict {
+                    error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+                    message: "Serialized transfer history cannot contain a quantity discrepancy"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            reverse_transferred_product_serials_in_tx(
+                &tx,
+                args.tenant_id,
+                &item.id,
+                &item.product_id,
+                &transfer.from_site_id,
+                &transfer.to_site_id,
+                item.quantity,
+                was_in_transit,
+                &now,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+        } else if item.tracks_lots {
+            let lot_ids = void_transfer_item_lots_in_tx(
+                &tx,
+                args.tenant_id,
+                &transfer.from_site_id,
+                &transfer.to_site_id,
+                &item.id,
+                &item.product_id,
+                was_in_transit,
+                &now,
+                &clock.business_date,
+                args.user_id,
+            )?;
+            mutated_lot_ids.extend(lot_ids);
+        } else if origin_credit > 0.0 {
             assert_aggregate_stock_mutation_allowed(
                 &item.catalog_type,
                 item.tracks_stock,
@@ -2297,6 +4432,19 @@ pub fn void_aggregate_transfer_tx(
             },
         )?;
     }
+
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("transferId".into(), json!(args.transfer_id));
+    lot_evidence.insert("phase".into(), json!("void"));
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
+    )?;
 
     let result = VoidedTransfer {
         id: args.transfer_id.to_string(),

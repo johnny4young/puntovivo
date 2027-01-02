@@ -5,13 +5,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::modules::is_module_active_for_tenant;
+use crate::peripherals::{ReceiptDocument, ReceiptLine, build_escpos_bytes};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 pub const KDS_MAX_LINES: usize = 200;
@@ -2589,35 +2591,334 @@ pub fn reconcile_kitchen_sale_void_in_tx(
                 created_at: None,
             },
         )?;
+
+        let voided_lines: Vec<KdsOrderLineRow> = next_lines
+            .iter()
+            .filter(|line| voided_ids.iter().any(|vid| vid == &line.id))
+            .cloned()
+            .collect();
+        let all_order_voided =
+            !next_lines.is_empty() && next_lines.iter().all(|l| l.status == "voided");
+        settle_comanda_and_enqueue_void_ticket_in_tx(
+            tx,
+            tenant_id,
+            site_id,
+            actor_id,
+            sale_id,
+            &sale.sale_number,
+            sale.table_label.as_deref(),
+            &order,
+            void_reason,
+            &voided_lines,
+            all_order_voided,
+            &now,
+        )?;
     }
 
     Ok(changed_line_ids)
 }
 
-/// Returns true if any active KDS station at `site_id` has a physical thermal
-/// printer configured (`mode != 'none'`), so callers can delegate hardware
-/// comanda outbox + worker wakeups cleanly to Fastify.
-pub fn site_has_active_station_printer(
-    conn: &Connection,
+fn comanda_may_have_printed(status: &str, payload_raw: &str, last_error_raw: Option<&str>) -> bool {
+    if matches!(status, "submitting" | "printed") {
+        return true;
+    }
+    if let Ok(payload) = serde_json::from_str::<Value>(payload_raw)
+        && payload.get("mayHavePrinted").and_then(Value::as_bool) == Some(true)
+    {
+        return true;
+    }
+    let Some(err_str) = last_error_raw else {
+        return false;
+    };
+    let Ok(err_val) = serde_json::from_str::<Value>(err_str) else {
+        return true;
+    };
+    if err_val.is_null() {
+        return false;
+    }
+    !matches!(
+        err_val.get("errorCode").and_then(Value::as_str),
+        Some("DEVICE_OFFLINE" | "DEVICE_TIMEOUT" | "INVALID_CONFIG" | "DRIVER_NOT_IMPLEMENTED")
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_kitchen_void_document(
+    station_name: &str,
+    table_label: Option<&str>,
+    sale_number: &str,
+    actor_name: Option<&str>,
+    reason: &str,
+    timestamp_iso: &str,
+    timezone: Option<&str>,
+    voided_lines: &[KdsOrderLineRow],
+) -> ReceiptDocument {
+    let table = table_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Para llevar");
+    let time = format_kitchen_time(timestamp_iso, timezone);
+    let reason_label = if reason == "discard" {
+        "Cuenta descartada"
+    } else {
+        "Venta anulada"
+    };
+    let mut lines = vec![
+        comanda_line("*** ANULACION ***", Some("center"), true, true),
+        comanda_line("NO PREPARAR", Some("center"), true, false),
+        comanda_line(station_name.to_uppercase(), Some("center"), true, false),
+        comanda_line("--------------------------------", None, false, false),
+        comanda_line(format!("Mesa: {table}"), None, true, false),
+        comanda_line(
+            format!("Cuenta: {sale_number}   Hora: {time}"),
+            None,
+            false,
+            false,
+        ),
+        comanda_line(format!("Motivo: {reason_label}"), None, false, false),
+    ];
+    if let Some(actor) = actor_name.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(comanda_line(
+            format!("Responsable: {actor}"),
+            None,
+            false,
+            false,
+        ));
+    }
+    lines.push(comanda_line(
+        "--------------------------------",
+        None,
+        false,
+        false,
+    ));
+    for item in voided_lines {
+        let diner_suffix = item
+            .diner_label
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        lines.push(comanda_line(
+            format!(
+                "ANULAR {} x {}{diner_suffix}",
+                item.quantity, item.product_name
+            ),
+            None,
+            true,
+            false,
+        ));
+    }
+    lines.push(comanda_line("", None, false, false));
+    ReceiptDocument {
+        lines,
+        cut: Some(true),
+        kick_drawer: Some(false),
+    }
+}
+
+/// Looks only at the lines just voided. Before a sale void or discard uses it, it needs
+/// `readDishDemand`: a split dish may still be wanted by another check.
+#[allow(clippy::too_many_arguments)]
+fn settle_comanda_and_enqueue_void_ticket_in_tx(
+    tx: &Transaction<'_>,
     tenant_id: &str,
     site_id: &str,
-) -> Result<bool, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT printer_config_json
-         FROM kds_stations
-         WHERE tenant_id = ?1 AND site_id = ?2 AND is_active = 1
-           AND printer_config_json IS NOT NULL",
-    )?;
-    let rows = stmt.query_map(params![tenant_id, site_id], |r| r.get::<_, String>(0))?;
-    for row in rows {
-        let raw = row?;
-        if let Ok(cfg) = serde_json::from_str::<KdsStationPrinterConfig>(&raw)
-            && cfg.mode != "none"
-        {
-            return Ok(true);
-        }
+    actor_id: &str,
+    sale_id: &str,
+    sale_number: &str,
+    table_label: Option<&str>,
+    order: &KdsOrderRow,
+    reason: &str,
+    voided_lines: &[KdsOrderLineRow],
+    all_order_voided: bool,
+    now: &str,
+) -> Result<(), DbError> {
+    if voided_lines.is_empty() {
+        return Ok(());
     }
-    Ok(false)
+    let comanda_keys: Vec<String> = (1..=MAX_TICKET_COPIES)
+        .map(|c| format!("kds-comanda:{}:c{c}", order.id))
+        .collect();
+    let keys_json = serde_json::to_string(&comanda_keys).unwrap_or_else(|_| "[]".into());
+    struct ComandaJobRow {
+        status: String,
+        payload: String,
+        payload_version: i64,
+        last_error: Option<String>,
+    }
+    let jobs: Vec<ComandaJobRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT status, payload, payload_version, last_error
+             FROM hardware_outbox
+             WHERE tenant_id = ?1
+               AND kind = 'print-kitchen-ticket'
+               AND idempotency_key IN (SELECT value FROM json_each(?2))",
+        )?;
+        stmt.query_map(params![tenant_id, keys_json], |r| {
+            Ok(ComandaJobRow {
+                status: r.get(0)?,
+                payload: r.get(1)?,
+                payload_version: r.get(2)?,
+                last_error: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    if all_order_voided {
+        tx.execute(
+            "UPDATE hardware_outbox
+             SET status = 'cancelled', next_retry_at = NULL, updated_at = ?1
+             WHERE tenant_id = ?2
+               AND kind = 'print-kitchen-ticket'
+               AND idempotency_key IN (SELECT value FROM json_each(?3))
+               AND status IN ('queued', 'retrying', 'failed', 'dead_letter')",
+            params![now, tenant_id, keys_json],
+        )?;
+    }
+
+    let may_be_on_paper = jobs.is_empty()
+        || jobs.iter().any(|job| {
+            job.payload_version < PAPER_MARK_VERSION
+                || comanda_may_have_printed(&job.status, &job.payload, job.last_error.as_deref())
+        });
+    if !may_be_on_paper {
+        return Ok(());
+    }
+
+    let station_cfg_raw: Option<String> = tx
+        .query_row(
+            "SELECT printer_config_json
+             FROM kds_stations
+             WHERE tenant_id = ?1 AND site_id = ?2 AND code = ?3
+             LIMIT 1",
+            params![tenant_id, site_id, order.station],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(printer_cfg) = station_cfg_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<KdsStationPrinterConfig>(raw).ok())
+        .filter(|cfg| matches!(cfg.mode.as_str(), "site_printer" | "tcp"))
+    else {
+        return Ok(());
+    };
+
+    let actor_name: Option<String> = tx
+        .query_row(
+            "SELECT name FROM users WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![actor_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let tz = resolve_tenant_timezone_in_tx(tx, tenant_id)?;
+    let station_name = order.station_name.as_deref().unwrap_or(&order.station);
+    let document = build_kitchen_void_document(
+        station_name,
+        table_label,
+        sale_number,
+        actor_name.as_deref(),
+        reason,
+        now,
+        tz.as_deref(),
+        voided_lines,
+    );
+
+    let site_peripheral: Option<(String, Option<String>, Option<String>)> =
+        if printer_cfg.mode == "site_printer" {
+            tx.query_row(
+                "SELECT id, config_json FROM site_peripherals
+                 WHERE tenant_id = ?1 AND site_id = ?2 AND kind = 'printer' AND is_active = 1
+                 LIMIT 1",
+                params![tenant_id, site_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .map(|(id, cfg_raw)| {
+                let cfg = cfg_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .unwrap_or(Value::Null);
+                let pw = match cfg.get("paperWidth").and_then(Value::as_str) {
+                    Some("58mm") => Some("58mm".to_string()),
+                    Some("80mm") => Some("80mm".to_string()),
+                    _ => None,
+                };
+                let cs = cfg
+                    .get("characterSet")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                (id, pw, cs)
+            })
+        } else {
+            None
+        };
+
+    let paper_width = site_peripheral
+        .as_ref()
+        .and_then(|(_, pw, _)| pw.as_deref())
+        .or(printer_cfg.paper_width.as_deref())
+        .unwrap_or("80mm");
+    let character_set = site_peripheral
+        .as_ref()
+        .and_then(|(_, _, cs)| cs.as_deref())
+        .or(printer_cfg.character_set.as_deref())
+        .unwrap_or("cp858");
+    let copies = printer_cfg.copies.unwrap_or(1).clamp(1, MAX_TICKET_COPIES);
+    let bytes = build_escpos_bytes(&document, paper_width, character_set);
+    let peripheral_id = site_peripheral.as_ref().map(|(id, _, _)| id.as_str());
+
+    let payload = json!({
+        "kind": "print-kitchen-ticket",
+        "document": document,
+        "escposBytes": bytes,
+        "saleId": sale_id,
+        "siteId": site_id,
+        "stationCode": order.station,
+        "stationName": station_name,
+        "orderId": order.id,
+        "ticketKind": "void",
+        "stationPrinterConfig": printer_cfg,
+        "ticketFormat": {
+            "paperWidth": paper_width,
+            "characterSet": character_set,
+        },
+    });
+    let payload_str = serde_json::to_string(&payload).expect("void comanda payload serializes");
+
+    for copy in 1..=copies {
+        let idempotency_key = format!("kds-void:{}:sale-{sale_id}:c{copy}", order.id);
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM hardware_outbox
+                 WHERE tenant_id = ?1 AND kind = 'print-kitchen-ticket' AND idempotency_key = ?2
+                 LIMIT 1",
+                params![tenant_id, idempotency_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO hardware_outbox (
+                id, tenant_id, status, kind, peripheral_id, payload, payload_version,
+                attempts, priority, idempotency_key, created_at, updated_at
+             ) VALUES (?1, ?2, 'queued', 'print-kitchen-ticket', ?3, ?4, ?5, 0, 10, ?6, ?7, ?7)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                peripheral_id,
+                payload_str,
+                PAPER_MARK_VERSION,
+                idempotency_key,
+                now,
+            ],
+        )?;
+    }
+
+    Ok(())
 }
 
 fn ensure_main_kitchen_station_in_tx(
@@ -2648,6 +2949,357 @@ fn ensure_main_kitchen_station_in_tx(
         });
     }
     Ok(station)
+}
+
+const MAX_TICKET_COPIES: i64 = 3;
+const PAPER_MARK_VERSION: i64 = 2;
+
+fn format_kitchen_time(iso: &str, timezone: Option<&str>) -> String {
+    let Ok(parsed) = DateTime::parse_from_rfc3339(iso) else {
+        return iso.get(11..16).unwrap_or(iso).to_string();
+    };
+    let utc = parsed.with_timezone(&Utc);
+    if let Some(tz_str) = timezone
+        && let Ok(tz) = tz_str.parse::<Tz>()
+    {
+        return utc.with_timezone(&tz).format("%H:%M").to_string();
+    }
+    utc.format("%H:%M").to_string()
+}
+
+fn resolve_tenant_timezone_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+) -> Result<Option<String>, DbError> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT settings FROM tenants WHERE id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let tz = raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| {
+            v.get("timezone")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(ToString::to_string)
+        })
+        .filter(|s| !s.is_empty());
+    Ok(tz)
+}
+
+fn format_comanda_modifier(modifier: &KdsModifierSnapshot) -> String {
+    let qty = if modifier.quantity > 1.0 {
+        format!("{}x ", modifier.quantity)
+    } else {
+        String::new()
+    };
+    match modifier.kind.as_deref() {
+        Some("without") => format!("  - SIN {}", modifier.name.to_uppercase()),
+        Some("extra") => format!("  + {qty}{}", modifier.name),
+        _ => format!("  * {qty}{}", modifier.name),
+    }
+}
+
+fn comanda_line(
+    text: impl Into<String>,
+    align: Option<&str>,
+    bold: bool,
+    dbl: bool,
+) -> ReceiptLine {
+    ReceiptLine {
+        text: text.into(),
+        align: align.map(ToString::to_string),
+        bold: bold.then_some(true),
+        double_height: dbl.then_some(true),
+        qr_data: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_kitchen_comanda_document(
+    station_name: &str,
+    table_label: Option<&str>,
+    sale_number: &str,
+    round_label: Option<&str>,
+    waiter_name: Option<&str>,
+    timestamp_iso: &str,
+    timezone: Option<&str>,
+    snapshots: &[KitchenItemSnapshot],
+    order_notes: Option<&str>,
+) -> ReceiptDocument {
+    const COURSE_ORDER: [(&str, &str); 5] = [
+        ("starter", "ENTRADAS"),
+        ("main", "FUERTES"),
+        ("dessert", "POSTRES"),
+        ("drink", "BEBIDAS"),
+        ("other", "OTROS"),
+    ];
+
+    let mut lines: Vec<ReceiptLine> = vec![
+        comanda_line(station_name.to_uppercase(), Some("center"), true, true),
+        comanda_line("COMANDA DE COCINA", Some("center"), true, false),
+        comanda_line("--------------------------------", None, false, false),
+        comanda_line(
+            format!(
+                "Mesa: {}",
+                table_label
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Para llevar")
+            ),
+            None,
+            true,
+            true,
+        ),
+        comanda_line(
+            format!(
+                "Cuenta: {sale_number}   Hora: {}",
+                format_kitchen_time(timestamp_iso, timezone)
+            ),
+            None,
+            false,
+            false,
+        ),
+    ];
+    if let Some(rl) = round_label.filter(|s| !s.is_empty()) {
+        lines.push(comanda_line(format!("Ronda: {rl}"), None, true, false));
+    }
+    if let Some(wn) = waiter_name.filter(|s| !s.is_empty()) {
+        lines.push(comanda_line(format!("Mesero: {wn}"), None, false, false));
+    }
+    lines.push(comanda_line(
+        "--------------------------------",
+        None,
+        false,
+        false,
+    ));
+
+    let mut grouped: HashMap<&str, Vec<&KitchenItemSnapshot>> = HashMap::new();
+    for item in snapshots {
+        let key = match item.course_key.as_deref() {
+            Some("starter") => "starter",
+            Some("main") => "main",
+            Some("dessert") => "dessert",
+            Some("drink") => "drink",
+            _ => "other",
+        };
+        grouped.entry(key).or_default().push(item);
+    }
+
+    let active_course_count = COURSE_ORDER
+        .iter()
+        .filter(|(k, _)| grouped.contains_key(k))
+        .count();
+    for (course_key, label) in COURSE_ORDER {
+        let Some(course_lines) = grouped.get(course_key) else {
+            continue;
+        };
+        if active_course_count > 1 || course_key != "other" {
+            lines.push(comanda_line(format!("[ {label} ]"), None, true, false));
+        }
+        for item in course_lines {
+            let unit_suffix = item
+                .unit_label
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|u| format!(" {u}"))
+                .unwrap_or_default();
+            let diner_suffix = item
+                .diner_label
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            lines.push(comanda_line(
+                format!(
+                    "{}{unit_suffix} x {}{diner_suffix}",
+                    item.quantity, item.product_name
+                ),
+                None,
+                true,
+                false,
+            ));
+            for m in &item.modifiers {
+                lines.push(comanda_line(format_comanda_modifier(m), None, false, false));
+            }
+            if let Some(note) = item
+                .notes
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                lines.push(comanda_line(format!("  Nota: {note}"), None, false, false));
+            }
+        }
+        lines.push(comanda_line("", None, false, false));
+    }
+
+    if let Some(note) = order_notes.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(comanda_line(
+            "--------------------------------",
+            None,
+            false,
+            false,
+        ));
+        lines.push(comanda_line(
+            format!("Nota general: {note}"),
+            None,
+            true,
+            false,
+        ));
+    }
+    lines.push(comanda_line("", None, false, false));
+
+    ReceiptDocument {
+        lines,
+        cut: Some(true),
+        kick_drawer: Some(false),
+    }
+}
+
+/// Mirrors `enqueueStationComandaInTransaction` in `services/kds/comanda-printer.ts`.
+#[allow(clippy::too_many_arguments)]
+fn enqueue_station_comanda_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    actor_id: &str,
+    sale_id: &str,
+    sale_number: &str,
+    table_label: Option<&str>,
+    order_id: &str,
+    station: &KdsStationRow,
+    round_label: Option<&str>,
+    order_notes: Option<&str>,
+    snapshots: &[KitchenItemSnapshot],
+    now: &str,
+) -> Result<(), DbError> {
+    let Some(ref printer_cfg) = station.printer_config else {
+        return Ok(());
+    };
+    if !matches!(printer_cfg.mode.as_str(), "site_printer" | "tcp") || snapshots.is_empty() {
+        return Ok(());
+    }
+
+    let waiter_name: Option<String> = tx
+        .query_row(
+            "SELECT name FROM users WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![actor_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let tz = resolve_tenant_timezone_in_tx(tx, tenant_id)?;
+    let document = build_kitchen_comanda_document(
+        &station.name,
+        table_label,
+        sale_number,
+        round_label,
+        waiter_name.as_deref(),
+        now,
+        tz.as_deref(),
+        snapshots,
+        order_notes,
+    );
+
+    let site_peripheral: Option<(String, Option<String>, Option<String>)> =
+        if printer_cfg.mode == "site_printer" {
+            tx.query_row(
+                "SELECT id, config_json FROM site_peripherals
+                 WHERE tenant_id = ?1 AND site_id = ?2 AND kind = 'printer' AND is_active = 1
+                 LIMIT 1",
+                params![tenant_id, site_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?
+            .map(|(id, cfg_raw)| {
+                let cfg = cfg_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .unwrap_or(Value::Null);
+                let pw = match cfg.get("paperWidth").and_then(Value::as_str) {
+                    Some("58mm") => Some("58mm".to_string()),
+                    Some("80mm") => Some("80mm".to_string()),
+                    _ => None,
+                };
+                let cs = cfg
+                    .get("characterSet")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                (id, pw, cs)
+            })
+        } else {
+            None
+        };
+
+    let paper_width = site_peripheral
+        .as_ref()
+        .and_then(|(_, pw, _)| pw.as_deref())
+        .or(printer_cfg.paper_width.as_deref())
+        .unwrap_or("80mm");
+    let character_set = site_peripheral
+        .as_ref()
+        .and_then(|(_, _, cs)| cs.as_deref())
+        .or(printer_cfg.character_set.as_deref())
+        .unwrap_or("cp858");
+    let copies = printer_cfg.copies.unwrap_or(1).clamp(1, MAX_TICKET_COPIES);
+    let bytes = build_escpos_bytes(&document, paper_width, character_set);
+    let peripheral_id = site_peripheral.as_ref().map(|(id, _, _)| id.as_str());
+
+    let payload = json!({
+        "kind": "print-kitchen-ticket",
+        "document": document,
+        "escposBytes": bytes,
+        "saleId": sale_id,
+        "siteId": site_id,
+        "stationCode": station.code,
+        "stationName": station.name,
+        "orderId": order_id,
+        "ticketKind": "order",
+        "stationPrinterConfig": printer_cfg,
+        "ticketFormat": {
+            "paperWidth": paper_width,
+            "characterSet": character_set,
+        },
+    });
+    let payload_str = serde_json::to_string(&payload).expect("comanda payload serializes");
+
+    for copy in 1..=copies {
+        let idempotency_key = format!("kds-comanda:{order_id}:c{copy}");
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM hardware_outbox
+                 WHERE tenant_id = ?1 AND kind = 'print-kitchen-ticket' AND idempotency_key = ?2
+                 LIMIT 1",
+                params![tenant_id, idempotency_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO hardware_outbox (
+                id, tenant_id, status, kind, peripheral_id, payload, payload_version,
+                attempts, priority, idempotency_key, created_at, updated_at
+             ) VALUES (?1, ?2, 'queued', 'print-kitchen-ticket', ?3, ?4, ?5, 0, 5, ?6, ?7, ?7)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                peripheral_id,
+                payload_str,
+                PAPER_MARK_VERSION,
+                idempotency_key,
+                now,
+            ],
+        )?;
+    }
+
+    Ok(())
 }
 
 /// Submits any not-yet-dispatched lines of `sale_id` to KDS stations inside the
@@ -3119,6 +3771,22 @@ pub fn submit_kitchen_sale_in_tx(
         };
         let facts = json!({ "lineCount": snapshots.len(), "sourceSaleId": sale_id });
         insert_kitchen_event(tx, &order_row, "submitted", Some(actor_id), &facts, true)?;
+        let round_label = snapshots.first().and_then(|s| s.round_label.as_deref());
+        enqueue_station_comanda_in_tx(
+            tx,
+            tenant_id,
+            site_id,
+            actor_id,
+            sale_id,
+            &sale.sale_number,
+            sale.table_label.as_deref(),
+            &order_id,
+            station,
+            round_label,
+            sale.notes.as_deref(),
+            &snapshots,
+            &order_row.created_at,
+        )?;
         created_order_ids.push(order_id);
     }
 

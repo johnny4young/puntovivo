@@ -1,14 +1,14 @@
 //! Inter-site inventory transfer procedures (`transfers.*`):
 //! - `destinations`, `list`, `getById`
-//! - `create`, `receive`, `void` (aggregate fast path + pre-reservation fallback for lot/serial)
+//! - `create`, `receive`, `void` (aggregate, lot-tracked, and serialized)
 
 use pv_db::idempotency::mark_operation_completed;
-use pv_db::purchasing_write::are_products_aggregate_only;
 use pv_db::transfers::{
-    CreateTransferArgs, CreateTransferItemInput, ReceiveTransferArgs, ReceiveTransferLineInput,
-    TransferError, VoidTransferArgs, create_aggregate_transfer_tx, get_inventory_transfer_by_id,
-    get_transfer_endpoint_site_id, is_transfer_aggregate_only, list_recent_transfers,
-    list_transfer_destinations, receive_aggregate_transfer_tx, void_aggregate_transfer_tx,
+    CreateTransferArgs, CreateTransferItemInput, CreateTransferLotAllocationInput,
+    ReceiveTransferArgs, ReceiveTransferLineInput, ReceiveTransferLotAllocationInput,
+    TransferError, VoidTransferArgs, create_transfer_tx, get_inventory_transfer_by_id,
+    get_transfer_endpoint_site_id, list_recent_transfers, list_transfer_destinations,
+    receive_transfer_tx, void_transfer_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{CriticalCommandGate, begin_critical_command, finish_critical_command_err};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn require_manager_or_admin(
     state: &AppState,
@@ -260,16 +260,25 @@ pub async fn get_by_id(
 }
 
 // ============================================================================
-// transfers.create (critical command, aggregate fast path + fallback)
+// transfers.create (critical command)
 // ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTransferLotAllocationInput {
+    lot_id: String,
+    quantity: f64,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawTransferItemInput {
     product_id: String,
     quantity: f64,
-    serial_ids: Option<Vec<Value>>,
-    lot_allocations: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    serial_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    lot_allocations: Option<Vec<RawTransferLotAllocationInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -306,16 +315,6 @@ pub async fn create(
             )));
         }
     };
-
-    // Delegate lot-tracked or serialized transfers to Fastify before reserving idempotency.
-    if parsed.items.iter().any(|item| {
-        item.serial_ids
-            .as_ref()
-            .is_some_and(|list| !list.is_empty())
-            || item.lot_allocations.is_some()
-    }) {
-        return ProcedureOutcome::FallbackToFastify;
-    }
 
     if parsed.from_site_id.is_empty() {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -357,7 +356,6 @@ pub async fn create(
     }
 
     let mut items = Vec::with_capacity(parsed.items.len());
-    let mut product_ids = Vec::with_capacity(parsed.items.len());
     for item in parsed.items {
         if item.product_id.is_empty() {
             return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -373,10 +371,74 @@ pub async fn create(
             )
             .with_zod_field_error("quantity", "Quantity must be greater than zero")));
         }
-        product_ids.push(item.product_id.clone());
+        let serial_ids = match item.serial_ids {
+            None => Vec::new(),
+            Some(list) => {
+                if list.len() > 500 {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "At most 500 serial IDs can be supplied per line",
+                    )
+                    .with_zod_field_error(
+                        "serialIds",
+                        "At most 500 serial IDs can be supplied per line",
+                    )));
+                }
+                if list.iter().any(String::is_empty) {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Serial ID cannot be empty",
+                    )
+                    .with_zod_field_error("serialIds", "Serial ID cannot be empty")));
+                }
+                list
+            }
+        };
+        let lot_allocations = match item.lot_allocations {
+            None => Vec::new(),
+            Some(list) => {
+                if list.is_empty() || list.len() > 100 {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "lotAllocations must contain between 1 and 100 entries",
+                    )
+                    .with_zod_field_error(
+                        "lotAllocations",
+                        "lotAllocations must contain between 1 and 100 entries",
+                    )));
+                }
+                let mut allocs = Vec::with_capacity(list.len());
+                for a in list {
+                    if a.lot_id.is_empty() {
+                        return ProcedureOutcome::Handled(Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Lot ID is required",
+                        )
+                        .with_zod_field_error("lotId", "Lot ID is required")));
+                    }
+                    if !a.quantity.is_finite() || a.quantity <= 0.0 {
+                        return ProcedureOutcome::Handled(Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Lot quantity must be greater than zero",
+                        )
+                        .with_zod_field_error(
+                            "quantity",
+                            "Lot quantity must be greater than zero",
+                        )));
+                    }
+                    allocs.push(CreateTransferLotAllocationInput {
+                        lot_id: a.lot_id,
+                        quantity: a.quantity,
+                    });
+                }
+                allocs
+            }
+        };
         items.push(CreateTransferItemInput {
             product_id: item.product_id,
             quantity: item.quantity,
+            serial_ids,
+            lot_allocations,
         });
     }
 
@@ -393,16 +455,6 @@ pub async fn create(
     let defer = parsed.defer;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only = match db
-            .with_conn(|conn| are_products_aggregate_only(conn, &tenant_id, &product_ids))
-        {
-            Ok(flag) => flag,
-            Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-        };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,
@@ -420,7 +472,7 @@ pub async fn create(
 
         let tx_res = db
             .with_conn(|conn| {
-                create_aggregate_transfer_tx(
+                create_transfer_tx(
                     conn,
                     &CreateTransferArgs {
                         tenant_id: &tenant_id,
@@ -473,15 +525,23 @@ pub async fn create(
 }
 
 // ============================================================================
-// transfers.receive (critical command, aggregate fast path + fallback)
+// transfers.receive (critical command)
 // ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReceiveTransferLotAllocationInput {
+    transfer_item_lot_id: String,
+    received_quantity: f64,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawReceiveTransferLineInput {
     item_id: String,
     received_quantity: f64,
-    lot_allocations: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    lot_allocations: Option<Vec<RawReceiveTransferLotAllocationInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -515,14 +575,6 @@ pub async fn receive(
             )));
         }
     };
-
-    if parsed
-        .lines
-        .as_ref()
-        .is_some_and(|list| list.iter().any(|l| l.lot_allocations.is_some()))
-    {
-        return ProcedureOutcome::FallbackToFastify;
-    }
 
     if parsed.transfer_id.is_empty() {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -566,9 +618,53 @@ pub async fn receive(
                         "Received quantity cannot be negative",
                     )));
                 }
+                let lot_allocations = match l.lot_allocations {
+                    None => None,
+                    Some(list) => {
+                        if list.is_empty() || list.len() > 100 {
+                            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                                TrpcCode::BadRequest,
+                                "lotAllocations must contain between 1 and 100 entries",
+                            )
+                            .with_zod_field_error(
+                                "lotAllocations",
+                                "lotAllocations must contain between 1 and 100 entries",
+                            )));
+                        }
+                        let mut allocs = Vec::with_capacity(list.len());
+                        for a in list {
+                            if a.transfer_item_lot_id.is_empty() {
+                                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                                    TrpcCode::BadRequest,
+                                    "Transfer item lot ID is required",
+                                )
+                                .with_zod_field_error(
+                                    "transferItemLotId",
+                                    "Transfer item lot ID is required",
+                                )));
+                            }
+                            if !a.received_quantity.is_finite() || a.received_quantity < 0.0 {
+                                return ProcedureOutcome::Handled(Err(TrpcError::new(
+                                    TrpcCode::BadRequest,
+                                    "Received lot quantity cannot be negative",
+                                )
+                                .with_zod_field_error(
+                                    "receivedQuantity",
+                                    "Received lot quantity cannot be negative",
+                                )));
+                            }
+                            allocs.push(ReceiveTransferLotAllocationInput {
+                                transfer_item_lot_id: a.transfer_item_lot_id,
+                                received_quantity: a.received_quantity,
+                            });
+                        }
+                        Some(allocs)
+                    }
+                };
                 out.push(ReceiveTransferLineInput {
                     item_id: l.item_id,
                     received_quantity: l.received_quantity,
+                    lot_allocations,
                 });
             }
             Some(out)
@@ -586,15 +682,6 @@ pub async fn receive(
     let transfer_id = parsed.transfer_id;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only =
-            match db.with_conn(|conn| is_transfer_aggregate_only(conn, &tenant_id, &transfer_id)) {
-                Ok(flag) => flag,
-                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-            };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         if let Some(ref psid) = ctx_clone.paired_site_id {
             match db.with_conn(|conn| {
                 get_transfer_endpoint_site_id(conn, &tenant_id, &transfer_id, true)
@@ -624,7 +711,7 @@ pub async fn receive(
 
         let tx_res = db
             .with_conn(|conn| {
-                receive_aggregate_transfer_tx(
+                receive_transfer_tx(
                     conn,
                     &ReceiveTransferArgs {
                         tenant_id: &tenant_id,
@@ -675,7 +762,7 @@ pub async fn receive(
 }
 
 // ============================================================================
-// transfers.void (critical command, aggregate fast path + fallback)
+// transfers.void (critical command)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -737,15 +824,6 @@ pub async fn void_transfer(
     let transfer_id = parsed.transfer_id;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only =
-            match db.with_conn(|conn| is_transfer_aggregate_only(conn, &tenant_id, &transfer_id)) {
-                Ok(flag) => flag,
-                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-            };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         if let Some(ref psid) = ctx_clone.paired_site_id {
             match db.with_conn(|conn| {
                 get_transfer_endpoint_site_id(conn, &tenant_id, &transfer_id, false)
@@ -775,7 +853,7 @@ pub async fn void_transfer(
 
         let tx_res = db
             .with_conn(|conn| {
-                void_aggregate_transfer_tx(
+                void_transfer_tx(
                     conn,
                     &VoidTransferArgs {
                         tenant_id: &tenant_id,

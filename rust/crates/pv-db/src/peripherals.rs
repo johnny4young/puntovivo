@@ -2390,6 +2390,112 @@ pub fn leaves_paper_in_doubt(last_error: Option<&Value>) -> bool {
     !matches!(code, Some(c) if PRE_WRITE_HARDWARE_ERRORS.contains(&c))
 }
 
+/// A queued ticket this process owns until `settle_print_job`.
+pub struct ClaimedPrintJob {
+    pub id: String,
+    pub claim_token: String,
+    pub bytes: Vec<u8>,
+    /// Where it prints, or why it cannot.
+    pub printer: Result<EscPosTransportConfig, String>,
+}
+
+/// Claims one restaurant ticket that can print exactly as stored. A late, voided or already
+/// tried one needs the outbox worker, which rebuilds it.
+pub fn claim_restaurant_print_job(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<Option<ClaimedPrintJob>, PeripheralsError> {
+    const LATE_COMANDA_MS: i64 = 10 * 60_000;
+    let claim_token = format!("pv-trpc:{}", nanoid_21());
+    let claimed: Option<(String, String)> = conn
+        .query_row(
+            "UPDATE hardware_outbox
+             SET status = 'submitting', claim_token = ?2, locked_at = ?3, updated_at = ?3
+             WHERE id = (
+               SELECT o.id FROM hardware_outbox o
+               WHERE o.tenant_id = ?1 AND o.status = 'queued' AND o.claim_token IS NULL
+                 AND o.attempts = 0 AND o.created_at > ?4
+                 AND ((o.kind = 'print-receipt' AND json_extract(o.payload, '$.isPrecheck') = 1)
+                   OR (o.kind = 'print-kitchen-ticket'
+                     AND json_extract(o.payload, '$.ticketKind') = 'order'
+                     AND NOT EXISTS (
+                       SELECT 1 FROM kds_order_lines l
+                       WHERE l.tenant_id = ?1 AND l.status = 'voided'
+                         AND l.order_id = json_extract(o.payload, '$.orderId'))))
+               ORDER BY o.priority DESC, o.created_at, o.rowid
+               LIMIT 1)
+             RETURNING id, payload",
+            params![
+                tenant_id,
+                claim_token,
+                now_iso_utc(),
+                epoch_ms_to_iso_utc(now_epoch_ms() - LATE_COMANDA_MS),
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, payload_raw)) = claimed else {
+        return Ok(None);
+    };
+    let payload: Value = serde_json::from_str(&payload_raw).unwrap_or(Value::Null);
+    let bytes = serde_json::from_value(payload["escposBytes"].clone()).unwrap_or_default();
+    let station = &payload["stationPrinterConfig"];
+    let printer = if station["mode"] == "tcp" {
+        parse_escpos_printer_config(&json!({
+            "channel": "tcp",
+            "host": station["host"],
+            "port": station["port"].as_i64().unwrap_or(9100),
+        }))
+    } else {
+        let site_id = payload["siteId"].as_str().unwrap_or_default();
+        match find_active_peripheral(conn, tenant_id, site_id, "printer")? {
+            Some(row) if row.driver == "escpos" => parse_escpos_printer_config(&row.config),
+            _ => Err("No active ESC/POS printer is registered for the site".to_string()),
+        }
+    };
+    Ok(Some(ClaimedPrintJob {
+        id,
+        claim_token,
+        bytes,
+        printer,
+    }))
+}
+
+/// Records the outcome of a claimed job. A failure without `retry_at` is final.
+pub fn settle_print_job(
+    conn: &Connection,
+    tenant_id: &str,
+    job: &ClaimedPrintJob,
+    error: Option<&Value>,
+    retry_at: Option<&str>,
+) -> Result<(), PeripheralsError> {
+    let status = match (error, retry_at) {
+        (None, _) => "printed",
+        (Some(_), Some(_)) => "retrying",
+        (Some(_), None) => "dead_letter",
+    };
+    conn.execute(
+        "UPDATE hardware_outbox
+         SET status = ?1, attempts = attempts + ?2, last_error = ?3, next_retry_at = ?4,
+             payload = CASE WHEN ?5 AND kind = 'print-kitchen-ticket'
+               THEN json_set(payload, '$.mayHavePrinted', json('true')) ELSE payload END,
+             claim_token = NULL, locked_at = NULL, updated_at = ?6
+         WHERE id = ?7 AND tenant_id = ?8 AND claim_token = ?9",
+        params![
+            status,
+            i64::from(error.is_some()),
+            error.map(Value::to_string),
+            retry_at,
+            error.is_some() && leaves_paper_in_doubt(error),
+            now_iso_utc(),
+            job.id,
+            tenant_id,
+            job.claim_token,
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn retry_hardware_outbox(
     conn: &mut Connection,
     tenant_id: &str,

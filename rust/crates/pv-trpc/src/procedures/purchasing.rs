@@ -3,6 +3,7 @@
 //! - `orders.{list,getById,create,submitDraft,void}`
 
 use pv_db::idempotency::mark_operation_completed;
+use pv_db::inventory_lots::is_valid_iso_date_field;
 use pv_db::js_string_len;
 use pv_db::purchase_documents::{
     PURCHASE_DOCUMENT_MAX_BYTES, PurchaseDocumentError, attach_purchase_document_tx,
@@ -14,11 +15,11 @@ use pv_db::purchasing::{
 };
 use pv_db::purchasing_write::{
     CreateOrderArgs, CreateOrderItemInput, CreatePurchaseArgs, CreatePurchaseFromOrderArgs,
-    CreatePurchaseItemInput, OrderTransitionArgs, PurchasingWriteError, ReceiveOrderLineInput,
-    ReturnPurchaseArgs, ReturnPurchaseLineInput, VoidPurchaseArgs, are_products_aggregate_only,
-    create_aggregate_purchase_from_order_tx, create_aggregate_purchase_tx, create_order_tx,
-    is_order_aggregate_only, is_purchase_aggregate_only, return_aggregate_purchase_tx,
-    submit_order_draft_tx, void_aggregate_purchase_tx, void_order_tx,
+    CreatePurchaseItemInput, OrderTransitionArgs, PurchaseLotReceiptInput, PurchasingWriteError,
+    ReceiveOrderLineInput, ReturnPurchaseArgs, ReturnPurchaseLineInput,
+    ReturnPurchaseLotAllocationInput, VoidPurchaseArgs, create_order_tx,
+    create_purchase_from_order_tx, create_purchase_tx, return_purchase_tx, submit_order_draft_tx,
+    void_order_tx, void_purchase_tx,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -27,11 +28,22 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{CriticalCommandGate, begin_critical_command, finish_critical_command_err};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn map_purchasing_write_err(err: PurchasingWriteError) -> TrpcError {
     match err {
         PurchasingWriteError::NotFound(msg) => TrpcError::new(TrpcCode::NotFound, msg),
+        PurchasingWriteError::NotFoundWithCode {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::NotFound, message).with_error_code(error_code);
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
         PurchasingWriteError::BadRequest {
             error_code,
             message,
@@ -933,7 +945,129 @@ pub async fn orders_void(
 }
 
 // ============================================================================
-// purchases.create (critical command, aggregate fast path + Strangler fallback)
+// Shared lot/serial input parsing for purchases
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPurchaseLotReceiptInput {
+    lot_number: String,
+    expires_at: Option<String>,
+    base_quantity: f64,
+    notes: Option<String>,
+}
+
+fn validate_lot_receipts_input(
+    raw: Option<Vec<RawPurchaseLotReceiptInput>>,
+) -> Result<Vec<PurchaseLotReceiptInput>, TrpcError> {
+    let Some(list) = raw else {
+        return Ok(Vec::new());
+    };
+    if list.is_empty() || list.len() > 50 {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "lotReceipts must contain between 1 and 50 entries",
+        )
+        .with_zod_field_error(
+            "lotReceipts",
+            "lotReceipts must contain between 1 and 50 entries",
+        ));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for entry in list {
+        let lot_number = entry.lot_number.trim().to_string();
+        if lot_number.is_empty() {
+            return Err(
+                TrpcError::new(TrpcCode::BadRequest, "Lot number is required")
+                    .with_zod_field_error("lotNumber", "Lot number is required"),
+            );
+        }
+        if js_string_len(&lot_number) > 120 {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Lot number must be at most 120 characters",
+            )
+            .with_zod_field_error("lotNumber", "Lot number must be at most 120 characters"));
+        }
+        let expires_at = match entry.expires_at {
+            None => None,
+            Some(raw_exp) => {
+                let trimmed = raw_exp.trim().to_string();
+                if trimmed.is_empty() || !is_valid_iso_date_field(&trimmed) {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Expiry must be a valid date",
+                    )
+                    .with_zod_field_error("expiresAt", "Expiry must be a valid date"));
+                }
+                Some(trimmed)
+            }
+        };
+        if !entry.base_quantity.is_finite() || entry.base_quantity <= 0.0 {
+            return Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                "Lot quantity must be greater than zero",
+            )
+            .with_zod_field_error("baseQuantity", "Lot quantity must be greater than zero"));
+        }
+        let notes = match entry.notes {
+            None => None,
+            Some(raw_n) => {
+                let trimmed = raw_n.trim().to_string();
+                if js_string_len(&trimmed) > 500 {
+                    return Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Notes must be at most 500 characters",
+                    )
+                    .with_zod_field_error("notes", "Notes must be at most 500 characters"));
+                }
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                }
+            }
+        };
+        out.push(PurchaseLotReceiptInput {
+            lot_number,
+            expires_at,
+            base_quantity: entry.base_quantity,
+            notes,
+        });
+    }
+    Ok(out)
+}
+
+fn validate_serial_numbers_input(raw: Option<Vec<String>>) -> Result<Vec<String>, TrpcError> {
+    let Some(list) = raw else {
+        return Ok(Vec::new());
+    };
+    if list.len() > 500 {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "At most 500 serial numbers can be supplied per line",
+        )
+        .with_zod_field_error(
+            "serialNumbers",
+            "At most 500 serial numbers can be supplied per line",
+        ));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for s in list {
+        let trimmed = s.trim().to_string();
+        if trimmed.is_empty() {
+            return Err(
+                TrpcError::new(TrpcCode::BadRequest, "Serial number cannot be empty")
+                    .with_zod_field_error("serialNumbers", "Serial number cannot be empty"),
+            );
+        }
+        out.push(trimmed);
+    }
+    Ok(out)
+}
+
+// ============================================================================
+// purchases.create (critical command)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -943,8 +1077,10 @@ struct RawCreatePurchaseItemInput {
     unit_id: String,
     quantity: f64,
     cost_per_unit: f64,
-    serial_numbers: Option<Vec<Value>>,
-    lot_receipts: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    serial_numbers: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    lot_receipts: Option<Vec<RawPurchaseLotReceiptInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -981,16 +1117,6 @@ pub async fn purchases_create(
         }
     };
 
-    // Delegate lot-tracked or serialized receipts cleanly to Fastify before reserving idempotency.
-    if parsed.items.iter().any(|item| {
-        item.serial_numbers
-            .as_ref()
-            .is_some_and(|list| !list.is_empty())
-            || item.lot_receipts.is_some()
-    }) {
-        return ProcedureOutcome::FallbackToFastify;
-    }
-
     if parsed.provider_id.is_empty() {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
@@ -1023,7 +1149,6 @@ pub async fn purchases_create(
     };
 
     let mut items = Vec::with_capacity(parsed.items.len());
-    let mut product_ids = Vec::with_capacity(parsed.items.len());
     for item in parsed.items {
         if item.product_id.is_empty() {
             return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -1053,12 +1178,21 @@ pub async fn purchases_create(
             )
             .with_zod_field_error("costPerUnit", "Cost per unit must be non-negative")));
         }
-        product_ids.push(item.product_id.clone());
+        let serial_numbers = match validate_serial_numbers_input(item.serial_numbers) {
+            Ok(v) => v,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
+        let lot_receipts = match validate_lot_receipts_input(item.lot_receipts) {
+            Ok(v) => v,
+            Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        };
         items.push(CreatePurchaseItemInput {
             product_id: item.product_id,
             unit_id: item.unit_id,
             quantity: item.quantity,
             cost_per_unit: item.cost_per_unit,
+            serial_numbers,
+            lot_receipts,
         });
     }
 
@@ -1074,16 +1208,6 @@ pub async fn purchases_create(
     let notes = parsed.notes;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only = match db
-            .with_conn(|conn| are_products_aggregate_only(conn, &tenant_id, &product_ids))
-        {
-            Ok(flag) => flag,
-            Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-        };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,
@@ -1101,7 +1225,7 @@ pub async fn purchases_create(
 
         let tx_res = db
             .with_conn(|conn| {
-                create_aggregate_purchase_tx(
+                create_purchase_tx(
                     conn,
                     &CreatePurchaseArgs {
                         tenant_id: &tenant_id,
@@ -1156,7 +1280,7 @@ pub async fn purchases_create(
 }
 
 // ============================================================================
-// purchases.createFromOrder (critical command, aggregate fast path + fallback)
+// purchases.createFromOrder (critical command)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -1164,8 +1288,10 @@ pub async fn purchases_create(
 struct RawReceiveOrderItemInput {
     order_item_id: String,
     quantity: f64,
-    serial_numbers: Option<Vec<Value>>,
-    lot_receipts: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    serial_numbers: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    lot_receipts: Option<Vec<RawPurchaseLotReceiptInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1201,18 +1327,6 @@ pub async fn purchases_create_from_order(
             )));
         }
     };
-
-    // Delegate lot/serial order receipts cleanly to Fastify before reserving idempotency.
-    if parsed.items.as_ref().is_some_and(|list| {
-        list.iter().any(|item| {
-            item.serial_numbers
-                .as_ref()
-                .is_some_and(|serials| !serials.is_empty())
-                || item.lot_receipts.is_some()
-        })
-    }) {
-        return ProcedureOutcome::FallbackToFastify;
-    }
 
     if parsed.order_id.is_empty() {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -1264,9 +1378,19 @@ pub async fn purchases_create_from_order(
                     )
                     .with_zod_field_error("quantity", "Quantity must be greater than zero")));
                 }
+                let serial_numbers = match validate_serial_numbers_input(item.serial_numbers) {
+                    Ok(v) => v,
+                    Err(err) => return ProcedureOutcome::Handled(Err(err)),
+                };
+                let lot_receipts = match validate_lot_receipts_input(item.lot_receipts) {
+                    Ok(v) => v,
+                    Err(err) => return ProcedureOutcome::Handled(Err(err)),
+                };
                 mapped.push(ReceiveOrderLineInput {
                     order_item_id: item.order_item_id,
                     quantity: item.quantity,
+                    serial_numbers,
+                    lot_receipts,
                 });
             }
             Some(mapped)
@@ -1286,15 +1410,6 @@ pub async fn purchases_create_from_order(
     let notes = parsed.notes;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only =
-            match db.with_conn(|conn| is_order_aggregate_only(conn, &tenant_id, &order_id)) {
-                Ok(flag) => flag,
-                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-            };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,
@@ -1312,7 +1427,7 @@ pub async fn purchases_create_from_order(
 
         let tx_res = db
             .with_conn(|conn| {
-                create_aggregate_purchase_from_order_tx(
+                create_purchase_from_order_tx(
                     conn,
                     &CreatePurchaseFromOrderArgs {
                         tenant_id: &tenant_id,
@@ -1372,16 +1487,25 @@ pub async fn purchases_create_from_order(
 }
 
 // ============================================================================
-// purchases.returnPurchase (critical command, aggregate fast path + fallback)
+// purchases.returnPurchase (critical command)
 // ============================================================================
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawReturnPurchaseLotAllocationInput {
+    purchase_item_lot_id: String,
+    base_quantity: f64,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawReturnPurchaseItemInput {
     purchase_item_id: String,
     quantity: f64,
-    serial_ids: Option<Vec<Value>>,
-    lot_allocations: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    serial_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    lot_allocations: Option<Vec<RawReturnPurchaseLotAllocationInput>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1414,16 +1538,6 @@ pub async fn purchases_return_purchase(
             )));
         }
     };
-
-    // Delegate lot/serial return payloads to Fastify before idempotency reservation.
-    if parsed.items.iter().any(|item| {
-        item.serial_ids
-            .as_ref()
-            .is_some_and(|list| !list.is_empty())
-            || item.lot_allocations.is_some()
-    }) {
-        return ProcedureOutcome::FallbackToFastify;
-    }
 
     if parsed.id.is_empty() {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
@@ -1464,9 +1578,77 @@ pub async fn purchases_return_purchase(
             )
             .with_zod_field_error("quantity", "Return quantity must be greater than zero")));
         }
+        let serial_ids = match item.serial_ids {
+            None => Vec::new(),
+            Some(list) => {
+                if list.len() > 500 {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "At most 500 serial IDs can be supplied per line",
+                    )
+                    .with_zod_field_error(
+                        "serialIds",
+                        "At most 500 serial IDs can be supplied per line",
+                    )));
+                }
+                if list.iter().any(String::is_empty) {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "Serial ID cannot be empty",
+                    )
+                    .with_zod_field_error("serialIds", "Serial ID cannot be empty")));
+                }
+                list
+            }
+        };
+        let lot_allocations = match item.lot_allocations {
+            None => Vec::new(),
+            Some(list) => {
+                if list.is_empty() || list.len() > 50 {
+                    return ProcedureOutcome::Handled(Err(TrpcError::new(
+                        TrpcCode::BadRequest,
+                        "lotAllocations must contain between 1 and 50 entries",
+                    )
+                    .with_zod_field_error(
+                        "lotAllocations",
+                        "lotAllocations must contain between 1 and 50 entries",
+                    )));
+                }
+                let mut allocs = Vec::with_capacity(list.len());
+                for a in list {
+                    if a.purchase_item_lot_id.is_empty() {
+                        return ProcedureOutcome::Handled(Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Purchase item lot ID is required",
+                        )
+                        .with_zod_field_error(
+                            "purchaseItemLotId",
+                            "Purchase item lot ID is required",
+                        )));
+                    }
+                    if !a.base_quantity.is_finite() || a.base_quantity <= 0.0 {
+                        return ProcedureOutcome::Handled(Err(TrpcError::new(
+                            TrpcCode::BadRequest,
+                            "Base quantity must be greater than zero",
+                        )
+                        .with_zod_field_error(
+                            "baseQuantity",
+                            "Base quantity must be greater than zero",
+                        )));
+                    }
+                    allocs.push(ReturnPurchaseLotAllocationInput {
+                        purchase_item_lot_id: a.purchase_item_lot_id,
+                        base_quantity: a.base_quantity,
+                    });
+                }
+                allocs
+            }
+        };
         items.push(ReturnPurchaseLineInput {
             purchase_item_id: item.purchase_item_id,
             quantity: item.quantity,
+            serial_ids,
+            lot_allocations,
         });
     }
 
@@ -1482,15 +1664,6 @@ pub async fn purchases_return_purchase(
     let reason = parsed.reason;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only =
-            match db.with_conn(|conn| is_purchase_aggregate_only(conn, &tenant_id, &purchase_id)) {
-                Ok(flag) => flag,
-                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-            };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,
@@ -1508,7 +1681,7 @@ pub async fn purchases_return_purchase(
 
         let tx_res = db
             .with_conn(|conn| {
-                return_aggregate_purchase_tx(
+                return_purchase_tx(
                     conn,
                     &ReturnPurchaseArgs {
                         tenant_id: &tenant_id,
@@ -1565,7 +1738,7 @@ pub async fn purchases_return_purchase(
 }
 
 // ============================================================================
-// purchases.void (admin critical command, aggregate fast path + fallback)
+// purchases.void (admin critical command)
 // ============================================================================
 
 #[derive(Debug, Deserialize)]
@@ -1627,15 +1800,6 @@ pub async fn purchases_void(
     let reason = parsed.reason;
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let aggregate_only =
-            match db.with_conn(|conn| is_purchase_aggregate_only(conn, &tenant_id, &purchase_id)) {
-                Ok(flag) => flag,
-                Err(e) => return ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-            };
-        if !aggregate_only {
-            return ProcedureOutcome::FallbackToFastify;
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,
@@ -1653,7 +1817,7 @@ pub async fn purchases_void(
 
         let tx_res = db
             .with_conn(|conn| {
-                void_aggregate_purchase_tx(
+                void_purchase_tx(
                     conn,
                     &VoidPurchaseArgs {
                         tenant_id: &tenant_id,

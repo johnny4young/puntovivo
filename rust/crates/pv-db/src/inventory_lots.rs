@@ -192,7 +192,7 @@ impl From<InventoryWriteError> for InventoryLotsError {
                 message,
                 details: None,
             },
-            InventoryWriteError::ValueInvalid(msg) => Self::BadRequest {
+            InventoryWriteError::ValueInvalid(msg) => Self::Conflict {
                 error_code: "LOT_COST_INVALID",
                 message: msg,
                 details: None,
@@ -609,13 +609,13 @@ pub(crate) fn receive_inventory_lot_in_tx(
     let incoming_value_cents: i128 = match input.total_cost {
         Some(tc) => {
             if !tc.is_finite() || tc < 0.0 {
-                return Err(InventoryLotsError::BadRequest {
+                return Err(InventoryLotsError::Conflict {
                     error_code: "LOT_COST_INVALID",
                     message: "Lot carrying value cannot be negative".to_string(),
                     details: None,
                 });
             }
-            to_cents_i128(tc).ok_or_else(|| InventoryLotsError::BadRequest {
+            to_cents_i128(tc).ok_or_else(|| InventoryLotsError::Conflict {
                 error_code: "LOT_COST_INVALID",
                 message: "Lot carrying value must fit exact cents".to_string(),
                 details: None,
@@ -624,7 +624,7 @@ pub(crate) fn receive_inventory_lot_in_tx(
         None => legacy_inventory_value_cents(received_qty, incoming_unit_cost)?,
     };
     let incoming_value_cents_i64 =
-        i64::try_from(incoming_value_cents).map_err(|_| InventoryLotsError::BadRequest {
+        i64::try_from(incoming_value_cents).map_err(|_| InventoryLotsError::Conflict {
             error_code: "LOT_COST_INVALID",
             message: "Lot carrying value overflow".to_string(),
             details: None,
@@ -703,7 +703,7 @@ pub(crate) fn receive_inventory_lot_in_tx(
         let resulting_cents = previous_cents + incoming_value_cents;
         let resulting_value = from_cents_f64(resulting_cents)?;
         let resulting_cents_i64 =
-            i64::try_from(resulting_cents).map_err(|_| InventoryLotsError::BadRequest {
+            i64::try_from(resulting_cents).map_err(|_| InventoryLotsError::Conflict {
                 error_code: "LOT_COST_INVALID",
                 message: "Lot value overflow".to_string(),
                 details: None,
@@ -1005,7 +1005,7 @@ pub(crate) fn consume_exact_inventory_lots_in_tx(
             alloc.quantity.min(lot.on_hand)
         };
         let consumed_cents = allocate_inventory_value_cents(total_cents, lot.on_hand, consumed_qty)
-            .ok_or_else(|| InventoryLotsError::BadRequest {
+            .ok_or_else(|| InventoryLotsError::Conflict {
                 error_code: "LOT_COST_INVALID",
                 message: "Lot value allocation failed".to_string(),
                 details: None,
@@ -1014,7 +1014,7 @@ pub(crate) fn consume_exact_inventory_lots_in_tx(
         let consumed_value = from_cents_f64(consumed_cents)?;
         let _ = from_cents_f64(remaining_cents)?;
         let remaining_cents_i64 =
-            i64::try_from(remaining_cents).map_err(|_| InventoryLotsError::BadRequest {
+            i64::try_from(remaining_cents).map_err(|_| InventoryLotsError::Conflict {
                 error_code: "LOT_COST_INVALID",
                 message: "Lot remaining value overflow".to_string(),
                 details: None,
@@ -1198,13 +1198,13 @@ pub(crate) fn restore_exact_inventory_lot_in_tx(
     let received_cents = match total_cost {
         Some(tc) => {
             if !tc.is_finite() || tc < 0.0 {
-                return Err(InventoryLotsError::BadRequest {
+                return Err(InventoryLotsError::Conflict {
                     error_code: "LOT_COST_INVALID",
                     message: "Lot carrying value cannot be negative".to_string(),
                     details: None,
                 });
             }
-            to_cents_i128(tc).ok_or_else(|| InventoryLotsError::BadRequest {
+            to_cents_i128(tc).ok_or_else(|| InventoryLotsError::Conflict {
                 error_code: "LOT_COST_INVALID",
                 message: "Lot value cannot be represented safely".to_string(),
                 details: None,
