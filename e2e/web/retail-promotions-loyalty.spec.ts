@@ -82,21 +82,31 @@ async function configureCustomerValue(page: Page) {
   }
 
   const redemptionEnabled = page.getByTestId('loyalty-redemption-toggle');
-  await expect(redemptionEnabled).toBeEnabled();
-  if (!(await redemptionEnabled.isChecked()))
-    await save(() => redemptionEnabled.click(), { redemptionEnabled: true });
-  await expect(redemptionEnabled).toBeChecked();
-  await expect(redemptionEnabled).toBeEnabled();
-
   const redemptionValue = page.getByTestId('loyalty-redemption-value-input');
   await expect(redemptionValue).toBeEnabled();
-  if ((await redemptionValue.inputValue()) !== '1250') {
-    await redemptionValue.fill('1250');
-    const saveValue = page.getByTestId('loyalty-save-redemption-value');
-    await expect(saveValue).toBeEnabled();
-    await save(() => saveValue.click(), { valuePerPoint: 1250 });
-    await expect(saveValue).toBeDisabled();
-  }
+  await expect(redemptionValue).toHaveValue('');
+  await expect(redemptionEnabled).toBeDisabled();
+
+  // Save both rates while redemption is still off so high-return confirmation
+  // triggers once when redemption is activated.
+  await redemptionValue.fill('1250');
+  const saveValue = page.getByTestId('loyalty-save-redemption-value');
+  await expect(saveValue).toBeEnabled();
+  await save(() => saveValue.click(), { valuePerPoint: 1250 });
+  await expect(saveValue).toBeDisabled();
+
+  await expect(redemptionEnabled).toBeEnabled();
+  await save(
+    async () => {
+      await redemptionEnabled.click();
+      const dialog = page.getByRole('dialog', { name: 'Confirm return above 10%' });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Save anyway' }).click();
+    },
+    { redemptionEnabled: true }
+  );
+  await expect(redemptionEnabled).toBeChecked();
+  await expect(redemptionEnabled).toBeEnabled();
 
   // Establish durable configuration before promotion/checkout assertions.
   await page.reload();

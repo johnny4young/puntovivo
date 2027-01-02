@@ -1,0 +1,41 @@
+{
+  "title": "Loyalty program",
+  "enabledLabel": "Award points on sales",
+  "rateLabel": "Purchase needed to earn one point",
+  "ratePreview_one": "A {{total}} sale earns {{count}} point.",
+  "ratePreview_many": "A {{total}} sale earns {{count}} points.",
+  "ratePreview_other": "A {{total}} sale earns {{count}} points.",
+  "rateInvalid": "Enter an amount between {{min}} and {{max}}.",
+  "save": "Save earning rate",
+  "redemptionEnabledLabel": "Accept points at checkout",
+  "redemptionRequiresValue": "Save a checkout point value first to enable redemption.",
+  "redemptionValueLabel": "Checkout value of one point",
+  "redemptionPreview": "{{count}} points cover {{amount}}.",
+  "redemptionValueInvalid": "Enter an amount between {{min}} and {{max}}.",
+  "saveRedemptionValue": "Save redemption value",
+  "returnPreview": "Returns {{percent}}% of each purchase.",
+  "returnPreviewPending": "Set a redemption value to see the return percentage.",
+  "returnPreviewInvalidRate": "Enter a valid purchase amount to calculate the return percentage.",
+  "legacyDefaultWarning": "Your program currently returns 100% of each purchase under the initial defaults. Lower the checkout point value if you do not intend this return; points already earned are kept.",
+  "highReturnConfirm": {
+    "title": "Confirm return above {{threshold}}%",
+    "message": "This setting returns {{percent}}% of each purchase ({{amount}} per point at checkout). Existing point balances are not reduced retroactively. Do you want to continue?",
+    "counterpartNoteRate": "Calculated using the currently saved redemption value ({{amount}} per point).",
+    "counterpartNoteValue": "Calculated using the currently saved purchase per point ({{amount}} per point).",
+    "confirm": "Save anyway"
+  },
+  "legacyValueConfirm": {
+    "title": "Confirm redemption value",
+    "message": "Each point will pay {{amount}} at checkout ({{percent}}% return). Activate redemption with this value?",
+    "confirm": "Enable redemption"
+  },
+  "toast": {
+    "saved": "Loyalty program updated",
+    "saveError": "The loyalty program could not be updated"
+  },
+  "server": {
+    "LOYALTY_REDEMPTION_VALUE_REQUIRED": "Set a valid point redemption value before enabling redemption.",
+    "LOYALTY_HIGH_RETURN_CONFIRMATION_REQUIRED": "This rate returns more than 10% of each sale. Confirm the change before saving.",
+    "LOYALTY_LEGACY_VALUE_CONFIRMATION_REQUIRED": "Confirm the per-point redemption value before enabling point redemption."
+  }
+}

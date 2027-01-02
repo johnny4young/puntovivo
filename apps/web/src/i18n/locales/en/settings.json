@@ -792,27 +792,7 @@
       }
     },
     "loyalty": {
-      "title": "Loyalty program",
-      "description": "Customers earn points on every completed sale. Off by default: turn it on only when you intend to honour the points.",
-      "enabledLabel": "Award points on sales",
-      "enabledHelp": "While off, no sale accrues anything and the checkout stays unchanged. Points already earned are kept, not erased.",
-      "rateLabel": "Value of one point",
-      "rateHelp": "How much a customer has to spend to earn one point.",
-      "ratePreview": "A {{total}} sale earns {{count}} point.",
-      "ratePreview_other": "A {{total}} sale earns {{count}} points.",
-      "rateInvalid": "Enter an amount of {{min}} or more.",
-      "save": "Save earning rate",
-      "redemptionEnabledLabel": "Accept points at checkout",
-      "redemptionEnabledHelp": "Customers can redeem whole points as an itemized payment. The server checks the balance again when the sale is committed.",
-      "redemptionValueLabel": "Checkout value of one point",
-      "redemptionValueHelp": "The monetary amount covered by each whole point when it is redeemed.",
-      "redemptionPreview": "{{count}} points cover {{amount}}.",
-      "redemptionValueInvalid": "Enter an amount greater than zero.",
-      "saveRedemptionValue": "Save redemption value",
-      "toast": {
-        "saved": "Loyalty program updated",
-        "saveError": "The loyalty program could not be updated"
-      }
+      "title": "Loyalty program"
     }
   },
   "units": {
