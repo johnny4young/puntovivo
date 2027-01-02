@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { Printer, Receipt } from 'lucide-react';
 import { Modal } from '@/components/form-controls/Modal';
 import { useToast } from '@/components/feedback/ToastProvider';
+import { escapeHtml } from '@/lib/escapeHtml';
 import { invalidateCommittedGroups, RESTAURANT_TABLE_INVALIDATIONS } from '@/lib/invalidateGroups';
 import { onErrorToast } from '@/lib/mutationHelpers';
 import { printHtmlDocument } from '@/lib/receiptDocumentPrint';
@@ -15,15 +16,6 @@ import { useCriticalMutation } from '@/lib/useCriticalMutation';
 import { formatCurrency } from '@/lib/utils';
 
 const TIP_PRESETS = [0, 10, 15] as const;
-
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
 
 interface PrecheckPrintDoc {
   tenantName: string;

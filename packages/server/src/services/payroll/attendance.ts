@@ -391,14 +391,3 @@ export function loadPayrollAttendanceForUsers(
   }
   return result;
 }
-
-/** Single-employee compatibility wrapper backed by the same bounded bulk implementation. */
-export function loadPayrollAttendance(
-  db: DatabaseInstance,
-  tenantId: string,
-  userId: string,
-  from: string,
-  until: string
-): PayrollPreparedAttendance {
-  return loadPayrollAttendanceForUsers(db, tenantId, [{ userId, from, until }]).get(userId)!;
-}

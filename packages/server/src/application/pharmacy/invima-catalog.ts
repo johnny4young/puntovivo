@@ -181,13 +181,6 @@ function splitDelimitedLine(line: string, delimiter: string): string[] {
   return fields;
 }
 
-/**
- * Parse official Colombia Datos Abiertos / INVIMA CUM CSV or semicolon-delimited text.
- */
-export function parseInvimaCsv(csvText: string): ParsedInvimaEntry[] {
-  return parseInvimaCsvWithSkipped(csvText).entries;
-}
-
 function parseInvimaCsvWithSkipped(csvText: string): {
   entries: ParsedInvimaEntry[];
   skipped: number;

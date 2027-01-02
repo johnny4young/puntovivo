@@ -276,13 +276,6 @@ export const listPayrollRunsInput = z
   })
   .strict();
 export const getPayrollRunInput = z.object({ runId: identifier }).strict();
-export const listPayrollRunEmployeesInput = z
-  .object({
-    runId: identifier,
-    cursor: z.object({ userId: identifier, id: identifier }).strict().optional(),
-    limit: z.number().int().min(1).max(100).default(50),
-  })
-  .strict();
 export const getPayrollRunRevisionInput = z
   .object({
     runId: identifier,
