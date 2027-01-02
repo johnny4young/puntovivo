@@ -84,6 +84,7 @@ valor conserva el predeterminado.
 | `OPENAI_API_KEY`                                | Sin definir              | Activa el proveedor OpenAI.                                                                                                                  |
 | `OLLAMA_BASE_URL`                               | `http://localhost:11434` | URL base del servidor Ollama.                                                                                                                |
 | `AWS_REGION`                                    | `us-east-1`              | Región con la que se calcula el precio del OCR de facturas con Textract. Si no está definida, se lee `AWS_DEFAULT_REGION`.                   |
+| `AWS_PROFILE`                                   | `default`                | Perfil de AWS para Textract, con prioridad sobre las claves. Sin ambos se prueban identidad web y roles de contenedor e instancia.           |
 | `PUNTOVIVO_TEXTRACT_ANALYZE_EXPENSE_PRICES_USD` | Sin definir              | Mapa JSON de región de AWS a USD por página. El OCR de facturas con Textract se rechaza hasta que la región actual tenga un precio positivo. |
 
 Puntovivo envía las solicitudes de Ollama al servidor de `OLLAMA_BASE_URL`, que puede ser otro equipo

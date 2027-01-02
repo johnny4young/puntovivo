@@ -1,12 +1,12 @@
 //! Native Rust HTTP clients for Anthropic, OpenAI, Ollama, and AWS Textract
-//! (SigV4), plus Ollama local-only enforcement and PDF single-page preflight.
+//! (SigV4), plus Ollama local-only enforcement.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::Duration;
 
-use base64::Engine as _;
+use aws_credential_types::Credentials;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use pv_db::ai::{
@@ -20,6 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::aws_credentials::forget_credentials;
 
 pub const AI_CALL_DEADLINE_SECS: u64 = 60;
 /// A 100-line invoice needs about 5,000 tokens. At the 128,000 tokens per hour that Anthropic's SDK
@@ -47,6 +48,12 @@ const DEFAULT_OLLAMA_BASE_URL: &str = "http://localhost:11434";
 
 const NOT_BILLED_HTTP_STATUSES: &[u16] = &[400, 401, 403, 404, 422, 429];
 
+const TEXTRACT_REJECTED_CREDENTIALS: &[&str] = &[
+    "ExpiredTokenException",
+    "UnrecognizedClientException",
+    "InvalidSignatureException",
+    "InvalidClientTokenId",
+];
 const TEXTRACT_NOT_BILLED_ERRORS: &[&str] = &[
     "ThrottlingException",
     "ProvisionedThroughputExceededException",
@@ -121,17 +128,23 @@ impl ProviderCallError {
 // `x-api-key` or `x-amz-security-token` on cross-host redirects, and 307/308
 // POST redirects risk double-billing.
 fn build_http_client(timeout: Duration) -> Result<reqwest::Client, ProviderCallError> {
-    reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
+    provider_client_builder(timeout)
         .build()
-        .map_err(|e| ProviderCallError::DefinitiveRejection {
-            status: None,
-            message: format!("HTTP client build failed: {e}"),
-        })
+        .map_err(client_build_failed)
 }
 
-async fn read_response_bytes_capped(
+fn client_build_failed(err: impl std::fmt::Display) -> ProviderCallError {
+    ProviderCallError::DefinitiveRejection {
+        status: None,
+        message: format!("HTTP client build failed: {err}"),
+    }
+}
+
+pub(super) fn provider_client_builder(timeout: Duration) -> reqwest::ClientBuilder {
+    crate::http_client::builder_with_timeout(timeout).redirect(reqwest::redirect::Policy::none())
+}
+
+pub(super) async fn read_response_bytes_capped(
     mut resp: reqwest::Response,
     max_bytes: usize,
     label: &str,
@@ -258,6 +271,10 @@ static PROVIDER_OVERRIDES: OnceLock<RwLock<Option<AiProviderEnvOverrides>>> = On
 fn overrides_lock() -> &'static RwLock<Option<AiProviderEnvOverrides>> {
     PROVIDER_OVERRIDES.get_or_init(|| RwLock::new(None))
 }
+
+/// Held by unit tests while they set the overrides, which are global.
+#[cfg(test)]
+pub(super) static TEST_OVERRIDES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Replaces the process-local provider config overrides (used by contract tests
 /// to point at local mock HTTP servers without calling unsafe `set_var`).
@@ -1200,8 +1217,22 @@ const DESCRIBED_LIMITS: [(&str, &str); 3] = [
     ("maxItems", "max items"),
 ];
 
-/// Closes every object and, like the AI SDK, moves limits into the description. Callers must
-/// check those limits on the parsed answer.
+/// Strict OpenAI and Claude outputs reject open objects; the AI SDK closes them for every provider.
+fn close_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            fields.values_mut().for_each(close_objects);
+            if fields.get("type").and_then(Value::as_str) == Some("object") {
+                fields.insert("additionalProperties".to_string(), json!(false));
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(close_objects),
+        _ => {}
+    }
+}
+
+/// Like the AI SDK, moves limits into the description. Callers must check those limits on the
+/// parsed answer.
 fn anthropic_output_schema(schema: &Value) -> Value {
     match schema {
         Value::Object(fields) => {
@@ -1215,13 +1246,12 @@ fn anthropic_output_schema(schema: &Value) -> Value {
                 .filter_map(|(key, label)| Some(format!("{label}: {}", fields.get(*key)?)))
                 .collect();
             if !limits.is_empty() {
+                let about = fields.get("description").and_then(Value::as_str);
+                let about = about.map(|text| format!("{text} ")).unwrap_or_default();
                 out.insert(
                     "description".to_string(),
-                    json!(format!("{}.", limits.join("; "))),
+                    json!(format!("{about}{}.", limits.join("; "))),
                 );
-            }
-            if fields.get("type").and_then(Value::as_str) == Some("object") {
-                out.insert("additionalProperties".to_string(), json!(false));
             }
             Value::Object(out)
         }
@@ -1230,19 +1260,48 @@ fn anthropic_output_schema(schema: &Value) -> Value {
     }
 }
 
+/// What one answer may take. Without a token cap, the provider's own limit applies.
+#[derive(Debug, Clone, Copy)]
+pub struct StructuredLimits {
+    pub deadline: Duration,
+    pub max_output_tokens: Option<u64>,
+}
+
+impl StructuredLimits {
+    /// A long invoice needs minutes; see [`STRUCTURED_MAX_OUTPUT_TOKENS`].
+    pub const DOCUMENT: Self = Self {
+        deadline: Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS),
+        max_output_tokens: None,
+    };
+}
+
+pub struct StructuredRequest<'a> {
+    pub system: &'a str,
+    pub user_text: &'a str,
+    pub attachment: Option<FileAttachment<'a>>,
+    pub schema_name: &'a str,
+    pub json_schema: Value,
+    pub limits: StructuredLimits,
+}
+
 pub async fn call_structured_json(
     provider: AiProviderId,
     model_id: &str,
-    system: &str,
-    user_text: &str,
-    attachment: Option<FileAttachment<'_>>,
-    schema_name: &str,
-    json_schema: Value,
+    request: StructuredRequest<'_>,
 ) -> Result<StructuredJsonOutput, ProviderCallError> {
+    let StructuredRequest {
+        system,
+        user_text,
+        attachment,
+        schema_name,
+        mut json_schema,
+        limits,
+    } = request;
+    close_objects(&mut json_schema);
     match provider {
         AiProviderId::Anthropic => {
             let api_key = anthropic_api_key()?;
-            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(limits.deadline)?;
             let mut content = vec![json!({ "type": "text", "text": user_text })];
             if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
@@ -1267,7 +1326,7 @@ pub async fn call_structured_json(
             }
             let mut body = json!({
                 "model": model_id,
-                "max_tokens": STRUCTURED_MAX_OUTPUT_TOKENS,
+                "max_tokens": limits.max_output_tokens.unwrap_or(STRUCTURED_MAX_OUTPUT_TOKENS),
                 "system": [{
                     "type": "text",
                     "text": system,
@@ -1326,7 +1385,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(limits.deadline)?;
             let user_content = if let Some(att) = attachment {
                 if att.mime_type == "application/pdf" {
                     json!([
@@ -1363,10 +1422,14 @@ pub async fn call_structured_json(
                     "type": "json_schema",
                     "json_schema": {
                         "name": schema_name,
+                        "strict": true,
                         "schema": json_schema,
                     }
                 }
             });
+            if let Some(cap) = limits.max_output_tokens {
+                body["max_completion_tokens"] = json!(cap);
+            }
             if model_id == "gpt-6-luna" {
                 body["reasoning_effort"] = json!("none");
             }
@@ -1408,7 +1471,7 @@ pub async fn call_structured_json(
         }
         AiProviderId::Ollama => {
             let base_url = verify_ollama_model_locality(model_id, false).await?;
-            let client = build_http_client(Duration::from_secs(STRUCTURED_CALL_DEADLINE_SECS))?;
+            let client = build_http_client(limits.deadline)?;
             let mut user_msg = json!({
                 "role": "user",
                 "content": user_text,
@@ -1416,7 +1479,7 @@ pub async fn call_structured_json(
             if let Some(att) = attachment {
                 user_msg["images"] = json!([att.base64]);
             }
-            let body = json!({
+            let mut body = json!({
                 "model": model_id.trim(),
                 "messages": [
                     { "role": "system", "content": system },
@@ -1425,6 +1488,9 @@ pub async fn call_structured_json(
                 "format": json_schema,
                 "stream": false,
             });
+            if let Some(cap) = limits.max_output_tokens {
+                body["options"] = json!({ "num_predict": cap });
+            }
             let resp = client
                 .post(format!("{base_url}/api/chat"))
                 .header(CONTENT_TYPE, "application/json")
@@ -1469,17 +1535,49 @@ pub struct EmbeddingsBatchOutput {
     pub tokens: Option<i64>,
 }
 
-pub async fn call_embedding_one(
-    provider: AiProviderId,
-    model_id: &str,
-    value: &str,
-) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
-    call_embeddings_impl(
-        provider,
-        model_id,
-        &[value.to_string()],
-        Duration::from_secs(AI_EMBEDDING_DEADLINE_SECS),
-        false,
+/// How long an embedding call may take and whether it retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingPace {
+    /// Someone is typing: one short attempt, then text search answers instead.
+    Interactive,
+    /// One failed chunk discards the whole batch, so transient errors are retried.
+    Batch,
+}
+
+impl EmbeddingPace {
+    fn deadline(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Interactive => AI_EMBEDDING_DEADLINE_SECS,
+            Self::Batch => AI_EMBEDDING_BATCH_DEADLINE_SECS,
+        })
+    }
+
+    fn retry_delays(self) -> &'static [Duration] {
+        match self {
+            Self::Interactive => &[],
+            Self::Batch => EMBEDDING_RETRY_DELAYS,
+        }
+    }
+}
+
+async fn post_embeddings(
+    label: &str,
+    pace: EmbeddingPace,
+    request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<(u16, Vec<u8>), ProviderCallError> {
+    retry_transient(
+        pace.deadline(),
+        pace.retry_delays(),
+        |status| matches!(status, 408 | 409 | 429) || status >= 500,
+        || async {
+            let resp = request().send().await.map_err(classify_reqwest_error)?;
+            let status = resp.status().as_u16();
+            if !(200..300).contains(&status) {
+                return Err(classify_http_status(status, label));
+            }
+            let raw = read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, label).await?;
+            Ok((status, raw))
+        },
     )
     .await
 }
@@ -1488,59 +1586,23 @@ pub async fn call_embeddings_batch(
     provider: AiProviderId,
     model_id: &str,
     values: &[String],
+    pace: EmbeddingPace,
 ) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
-    call_embeddings_impl(
-        provider,
-        model_id,
-        values,
-        Duration::from_secs(AI_EMBEDDING_BATCH_DEADLINE_SECS),
-        true,
-    )
-    .await
-}
-
-async fn call_embeddings_impl(
-    provider: AiProviderId,
-    model_id: &str,
-    values: &[String],
-    timeout: Duration,
-    retry: bool,
-) -> Result<EmbeddingsBatchOutput, ProviderCallError> {
-    let delays: &[Duration] = if retry { EMBEDDING_RETRY_DELAYS } else { &[] };
     match provider {
         AiProviderId::Openai => {
             let api_key = openai_api_key()?;
-            let client = build_http_client(timeout)?;
+            let client = build_http_client(pace.deadline())?;
             let body = json!({
                 "model": model_id,
                 "input": values,
             });
-            let (status, raw) = retry_transient(
-                timeout,
-                delays,
-                |status| matches!(status, 408 | 409 | 429) || status >= 500,
-                || async {
-                    let resp = client
-                        .post(format!("{}/embeddings", openai_base_url()))
-                        .header(AUTHORIZATION, format!("Bearer {api_key}"))
-                        .header(CONTENT_TYPE, "application/json")
-                        .body(body.to_string())
-                        .send()
-                        .await
-                        .map_err(classify_reqwest_error)?;
-                    let status = resp.status().as_u16();
-                    if !(200..300).contains(&status) {
-                        return Err(classify_http_status(status, "OpenAI embeddings"));
-                    }
-                    let raw = read_response_bytes_capped(
-                        resp,
-                        AI_MAX_RESPONSE_BYTES,
-                        "OpenAI embeddings",
-                    )
-                    .await?;
-                    Ok((status, raw))
-                },
-            )
+            let (status, raw) = post_embeddings("OpenAI embeddings", pace, || {
+                client
+                    .post(format!("{}/embeddings", openai_base_url()))
+                    .header(AUTHORIZATION, format!("Bearer {api_key}"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.to_string())
+            })
             .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
@@ -1569,16 +1631,8 @@ async fn call_embeddings_impl(
                         message: "OpenAI embedding entry invalid".to_string(),
                     })?
                     .iter()
-                    .map(|val| {
-                        val.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
-                            ProviderCallError::UncertainFailure {
-                                status: Some(status),
-                                message: "OpenAI embedding entry contains non-numeric value"
-                                    .to_string(),
-                            }
-                        })
-                    })
-                    .collect::<Result<Vec<f64>, _>>()?;
+                    .filter_map(Value::as_f64)
+                    .collect();
                 indexed.push((idx, vec));
             }
             indexed.sort_by_key(|(idx, _)| *idx);
@@ -1591,34 +1645,18 @@ async fn call_embeddings_impl(
             Ok(EmbeddingsBatchOutput { embeddings, tokens })
         }
         AiProviderId::Ollama => {
-            let base_url = verify_ollama_model_locality(model_id, retry).await?;
-            let client = build_http_client(timeout)?;
+            let base_url = verify_ollama_model_locality(model_id, true).await?;
+            let client = build_http_client(pace.deadline())?;
             let body = json!({
                 "model": model_id.trim(),
                 "input": values,
             });
-            let (status, raw) = retry_transient(
-                timeout,
-                delays,
-                |status| matches!(status, 408 | 409 | 429) || status >= 500,
-                || async {
-                    let resp = client
-                        .post(format!("{base_url}/api/embed"))
-                        .header(CONTENT_TYPE, "application/json")
-                        .body(body.to_string())
-                        .send()
-                        .await
-                        .map_err(classify_reqwest_error)?;
-                    let status = resp.status().as_u16();
-                    if !(200..300).contains(&status) {
-                        return Err(classify_http_status(status, "Ollama embed"));
-                    }
-                    let raw =
-                        read_response_bytes_capped(resp, AI_MAX_RESPONSE_BYTES, "Ollama embed")
-                            .await?;
-                    Ok((status, raw))
-                },
-            )
+            let (status, raw) = post_embeddings("Ollama embed", pace, || {
+                client
+                    .post(format!("{base_url}/api/embed"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(body.to_string())
+            })
             .await?;
             let parsed: Value =
                 serde_json::from_slice(&raw).map_err(|_| ProviderCallError::UncertainFailure {
@@ -1641,16 +1679,8 @@ async fn call_embeddings_impl(
                         message: "Ollama embedding row invalid".to_string(),
                     })?
                     .iter()
-                    .map(|val| {
-                        val.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
-                            ProviderCallError::UncertainFailure {
-                                status: Some(status),
-                                message: "Ollama embedding row contains non-numeric value"
-                                    .to_string(),
-                            }
-                        })
-                    })
-                    .collect::<Result<Vec<f64>, _>>()?;
+                    .filter_map(Value::as_f64)
+                    .collect();
                 embeddings.push(vec);
             }
             let tokens = parsed
@@ -1793,206 +1823,8 @@ pub async fn call_openai_transcription(
 }
 
 // ============================================================================
-// 6. PDF Single-Page Preflight & AWS Textract (Native AWS SigV4)
+// 6. AWS Textract (Native AWS SigV4)
 // ============================================================================
-
-/// Validates a PDF payload before paid Textract extraction:
-/// - rejects non-PDF or structurally invalid payloads (`AI_VISION_PDF_INVALID`)
-/// - rejects PDFs whose page count is not exactly 1 (`AI_VISION_PDF_PAGE_LIMIT`)
-pub fn assert_single_page_pdf(document_base64: &str) -> Result<(), TrpcError> {
-    let invalid = || {
-        TrpcError::new(
-            TrpcCode::BadRequest,
-            "Invoice PDF could not be validated before extraction",
-        )
-        .with_error_code("AI_VISION_PDF_INVALID")
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(document_base64.trim())
-        .map_err(|_| invalid())?;
-    if bytes.len() < 8 || !bytes.starts_with(b"%PDF-") {
-        return Err(invalid());
-    }
-    if !bytes.windows(5).any(|w| w == b"%%EOF") {
-        return Err(invalid());
-    }
-
-    // Parse indirect objects (`N G obj ... endobj`) and deduplicate by `(N, G)`
-    // so incremental updates (e.g. digitally signed 1-page LATAM invoices) overwrite
-    // earlier revisions instead of double-counting `/Type /Page` entries.
-    let objects = parse_pdf_indirect_objects(&bytes);
-    if objects.is_empty() {
-        return Err(invalid());
-    }
-
-    let mut page_obj_count = 0usize;
-    let mut pages_tree_max_count: Option<usize> = None;
-    for body in objects.values() {
-        let stripped = strip_pdf_stream_body(body);
-        if has_pdf_type_token(stripped, b"/Page") {
-            page_obj_count += 1;
-        }
-        if has_pdf_type_token(stripped, b"/Pages")
-            && let Some(count) = extract_pdf_count_in_dict(stripped)
-        {
-            pages_tree_max_count = Some(pages_tree_max_count.map_or(count, |prev| prev.max(count)));
-        }
-    }
-
-    let page_count = match (page_obj_count, pages_tree_max_count) {
-        (0, None) => return Err(invalid()),
-        (0, Some(tree_count)) => tree_count,
-        (objs, None) => objs,
-        (objs, Some(tree_count)) => {
-            if objs != 1 || tree_count != 1 {
-                objs.max(tree_count)
-            } else {
-                1
-            }
-        }
-    };
-
-    if page_count != 1 {
-        return Err(TrpcError::new(
-            TrpcCode::BadRequest,
-            "Synchronous invoice extraction accepts exactly one PDF page",
-        )
-        .with_error_code("AI_VISION_PDF_PAGE_LIMIT"));
-    }
-    Ok(())
-}
-
-fn is_pdf_delimiter(b: u8) -> bool {
-    b.is_ascii_whitespace()
-        || matches!(
-            b,
-            b'/' | b'<' | b'>' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b'%'
-        )
-}
-
-fn parse_pdf_indirect_objects(bytes: &[u8]) -> HashMap<(u32, u32), &[u8]> {
-    let mut map = HashMap::new();
-    let mut i = 0usize;
-    let len = bytes.len();
-    while i < len {
-        if bytes[i] == b'%' {
-            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
-                i += 1;
-            }
-            continue;
-        }
-        if bytes[i].is_ascii_digit() && (i == 0 || is_pdf_delimiter(bytes[i - 1])) {
-            let num_start = i;
-            while i < len && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            let num_end = i;
-            if i < len && bytes[i].is_ascii_whitespace() {
-                while i < len && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                let gen_start = i;
-                while i < len && bytes[i].is_ascii_digit() {
-                    i += 1;
-                }
-                let gen_end = i;
-                if gen_end > gen_start && i < len && bytes[i].is_ascii_whitespace() {
-                    while i < len && bytes[i].is_ascii_whitespace() {
-                        i += 1;
-                    }
-                    if bytes[i..].starts_with(b"obj")
-                        && bytes.get(i + 3).is_none_or(|&b| is_pdf_delimiter(b))
-                    {
-                        let body_start = i + 3;
-                        // With no `endobj` left, later headers would only rescan the same tail.
-                        let Some(rel_end) =
-                            bytes[body_start..].windows(6).position(|w| w == b"endobj")
-                        else {
-                            return map;
-                        };
-                        let body_end = body_start + rel_end;
-                        if let (Ok(num), Ok(gen_num)) = (
-                            std::str::from_utf8(&bytes[num_start..num_end])
-                                .unwrap_or("")
-                                .parse::<u32>(),
-                            std::str::from_utf8(&bytes[gen_start..gen_end])
-                                .unwrap_or("")
-                                .parse::<u32>(),
-                        ) {
-                            map.insert((num, gen_num), &bytes[body_start..body_end]);
-                        }
-                        i = body_end + 6;
-                        continue;
-                    }
-                }
-            }
-        }
-        i += 1;
-    }
-    map
-}
-
-fn strip_pdf_stream_body(body: &[u8]) -> &[u8] {
-    if let Some(pos) = body.windows(6).position(|w| w == b"stream") {
-        &body[..pos]
-    } else {
-        body
-    }
-}
-
-fn has_pdf_type_token(dict_bytes: &[u8], expected_type: &[u8]) -> bool {
-    let mut i = 0usize;
-    while i + 5 <= dict_bytes.len() {
-        if dict_bytes[i..].starts_with(b"/Type")
-            && dict_bytes.get(i + 5).is_none_or(|&b| is_pdf_delimiter(b))
-        {
-            let mut j = i + 5;
-            while j < dict_bytes.len() && dict_bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if dict_bytes[j..].starts_with(expected_type)
-                && dict_bytes
-                    .get(j + expected_type.len())
-                    .is_none_or(|&b| is_pdf_delimiter(b))
-            {
-                return true;
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    false
-}
-
-fn extract_pdf_count_in_dict(dict_bytes: &[u8]) -> Option<usize> {
-    let mut i = 0usize;
-    while i + 6 <= dict_bytes.len() {
-        if dict_bytes[i..].starts_with(b"/Count")
-            && dict_bytes.get(i + 6).is_none_or(|&b| is_pdf_delimiter(b))
-        {
-            let mut j = i + 6;
-            while j < dict_bytes.len() && dict_bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            let d_start = j;
-            while j < dict_bytes.len() && dict_bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j > d_start
-                && let Ok(n) = std::str::from_utf8(&dict_bytes[d_start..j])
-                    .unwrap_or("")
-                    .parse::<usize>()
-            {
-                return Some(n);
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
 
 pub struct TextractPriceConfig {
     pub region: String,
@@ -2353,40 +2185,33 @@ fn parse_textract_expense_document(doc: &Value) -> InvoiceOcrDto {
     }
 }
 
-fn textract_credentials() -> Option<(String, String)> {
-    let access_key = env_or_override("AWS_ACCESS_KEY_ID", |o| o.aws_access_key_id.as_ref())?;
-    let secret_key = env_or_override("AWS_SECRET_ACCESS_KEY", |o| {
-        o.aws_secret_access_key.as_ref()
-    })?;
-    Some((access_key, secret_key))
-}
-
-pub fn require_textract_credentials() -> Result<(), TrpcError> {
-    if textract_credentials().is_some() {
-        return Ok(());
+/// Access keys from the environment; `None` means the rest of the chain decides.
+/// `AWS_PROFILE` wins over them, as in the AWS SDK for JavaScript.
+pub(super) fn textract_env_credentials() -> Option<Option<Credentials>> {
+    let has_overrides = overrides_lock().read().is_ok_and(|guard| guard.is_some());
+    let profile = std::env::var("AWS_PROFILE").unwrap_or_default();
+    if !has_overrides && !profile.is_empty() {
+        return None;
     }
-    Err(TrpcError::new(
-        TrpcCode::BadRequest,
-        "Textract is not configured (set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY)",
-    )
-    .with_error_code("AI_PROVIDER_ERROR"))
+    let keys = env_or_override("AWS_ACCESS_KEY_ID", |o| o.aws_access_key_id.as_ref()).zip(
+        env_or_override("AWS_SECRET_ACCESS_KEY", |o| {
+            o.aws_secret_access_key.as_ref()
+        }),
+    );
+    let session_token = env_or_override("AWS_SESSION_TOKEN", |o| o.aws_session_token.as_ref());
+    let keys = keys.map(|(access_key, secret_key)| {
+        Credentials::new(access_key, secret_key, session_token, None, "Environment")
+    });
+    // Test overrides never fall through to the credentials of the machine.
+    (keys.is_some() || has_overrides).then_some(keys)
 }
 
 pub async fn call_textract_analyze_expense(
     document_base64: &str,
     region: &str,
     usd_per_page: f64,
+    credentials: &Credentials,
 ) -> Result<TextractExtractionOutput, ProviderCallError> {
-    let session_token = env_or_override("AWS_SESSION_TOKEN", |o| o.aws_session_token.as_ref());
-
-    let Some((ak, sk)) = textract_credentials() else {
-        // CredentialsProviderError happens before any request is sent -> not billed.
-        return Err(ProviderCallError::DefinitiveRejection {
-            status: None,
-            message: "AWS credentials are not configured for Textract".to_string(),
-        });
-    };
-
     let endpoint = env_or_override("TEXTRACT_BASE_URL", |o| o.textract_base_url.as_ref())
         .map(|s| s.trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
@@ -2425,9 +2250,9 @@ pub async fn call_textract_analyze_expense(
         "textract",
         "Textract.AnalyzeExpense",
         payload.as_bytes(),
-        &ak,
-        &sk,
-        session_token.as_deref(),
+        credentials.access_key_id(),
+        credentials.secret_access_key(),
+        credentials.session_token(),
     )?;
 
     let client = build_http_client(Duration::from_secs(AI_CALL_DEADLINE_SECS))?;
@@ -2463,6 +2288,9 @@ pub async fn call_textract_analyze_expense(
             .next()
             .unwrap_or("")
             .to_string();
+        if TEXTRACT_REJECTED_CREDENTIALS.contains(&err_name.as_str()) {
+            forget_credentials(credentials);
+        }
         if TEXTRACT_NOT_BILLED_ERRORS.contains(&err_name.as_str())
             || NOT_BILLED_HTTP_STATUSES.contains(&status)
         {
@@ -2513,26 +2341,58 @@ pub async fn call_textract_analyze_expense(
 mod tests {
     use super::*;
 
-    #[test]
-    fn pdf_preflight_deduplicates_incremental_updates_and_rejects_fakes() {
-        // Fake payload with no indirect objects must be rejected as invalid.
-        let fake =
-            base64::engine::general_purpose::STANDARD.encode(b"%PDF-1.4\n/Type /Page\n%%EOF");
-        let err = assert_single_page_pdf(&fake).unwrap_err();
-        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_INVALID"));
-
-        // Digitally signed 1-page invoice with incremental update revising obj 2 0.
-        let signed_one_page = base64::engine::general_purpose::STANDARD.encode(
-            b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n%%EOF\n2 0 obj << /Type /Page /Annots [3 0 R] >> endobj\n%%EOF",
+    #[tokio::test]
+    async fn a_short_call_gives_up_at_its_own_deadline() {
+        let _guard = TEST_OVERRIDES.lock().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        set_ai_provider_env_overrides(Some(AiProviderEnvOverrides {
+            openai_base_url: Some(base),
+            openai_api_key: Some("k".to_string()),
+            ..Default::default()
+        }));
+        let request = StructuredRequest {
+            system: "s",
+            user_text: "u",
+            attachment: None,
+            schema_name: "n",
+            json_schema: json!({ "type": "object", "properties": {}, "required": [] }),
+            limits: StructuredLimits {
+                deadline: Duration::from_millis(200),
+                max_output_tokens: Some(10),
+            },
+        };
+        let started = std::time::Instant::now();
+        let answer = call_structured_json(AiProviderId::Openai, "gpt-6-luna", request).await;
+        set_ai_provider_env_overrides(None);
+        assert!(matches!(
+            answer,
+            Err(ProviderCallError::UncertainFailure { .. })
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
         );
-        assert!(assert_single_page_pdf(&signed_one_page).is_ok());
+    }
 
-        // 2-page PDF with an earlier `/Outlines << /Count 1 >>` must still fail page limit.
-        let outlines_plus_two_pages = base64::engine::general_purpose::STANDARD.encode(
-            b"%PDF-1.4\n1 0 obj << /Type /Outlines /Count 1 >> endobj\n2 0 obj << /Type /Pages /Count 2 >> endobj\n%%EOF",
-        );
-        let err = assert_single_page_pdf(&outlines_plus_two_pages).unwrap_err();
-        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_PAGE_LIMIT"));
+    #[tokio::test]
+    async fn the_provider_client_speaks_tls() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        let client = build_http_client(Duration::from_secs(5)).unwrap();
+        let request = tokio::spawn(async move { client.get(url).send().await });
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .expect("the client never connected")
+            .unwrap();
+        let mut first = [0u8; 1];
+        socket.read_exact(&mut first).await.unwrap();
+        // 0x16 opens a TLS handshake record.
+        assert_eq!(first[0], 0x16);
+        drop(socket);
+        assert!(request.await.unwrap().is_err());
     }
 
     #[test]
@@ -2640,18 +2500,6 @@ mod tests {
                 expected
             );
         }
-    }
-
-    #[test]
-    fn unclosed_pdf_objects_are_scanned_once() {
-        let mut pdf = b"%PDF-1.4\n".to_vec();
-        pdf.extend(b"1 0 obj\n".repeat(40_000));
-        pdf.extend(b"%%EOF");
-        let encoded = base64::engine::general_purpose::STANDARD.encode(pdf);
-        let started = std::time::Instant::now();
-        let err = assert_single_page_pdf(&encoded).unwrap_err();
-        assert_eq!(err.error_code.as_deref(), Some("AI_VISION_PDF_INVALID"));
-        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]

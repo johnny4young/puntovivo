@@ -1,0 +1,4 @@
+disallowed-methods = [
+  { path = "reqwest::Client::new", reason = "it trusts no certificates; use pv_trpc::http_client" },
+  { path = "reqwest::Client::builder", reason = "it trusts no certificates; use pv_trpc::http_client" },
+]

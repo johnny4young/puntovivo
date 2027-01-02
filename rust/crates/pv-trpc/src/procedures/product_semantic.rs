@@ -1,47 +1,53 @@
 //! Product semantic search and embedding procedures:
 //! `products.{embeddingHealth,semanticSearch,regenerateEmbeddings,suggestCategory}`.
 
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use pv_db::ai::{
-    AiProviderId, RecordAiCallArgs, SEMANTIC_SIMILARITY_FLOOR, TokenUsage, calculate_cost_usd,
-    cosine_similarity, encode_embedding_vector, has_explicit_model_pricing,
-    read_month_cost_summary, record_ai_call, resolve_ai_settings,
+    AiBudgetAdmissionOptions, AiProviderId, AiSettings, encode_embedding_vector,
+    resolve_ai_settings,
 };
-use pv_db::js_string_len;
 use pv_db::modules::is_module_active_for_tenant;
 use pv_db::product_semantic::{
-    SEMANTIC_CANDIDATE_LIMIT, find_semantic_product_candidates, get_embedding_health,
-    hydrate_semantic_products, list_products_for_embedding, list_tenant_category_candidates,
-    load_semantic_candidate_embeddings, save_product_embeddings_tx,
+    find_semantic_candidates, get_embedding_health, load_category_options,
+    load_embeddable_products, rank_semantic_candidates, store_product_embeddings,
 };
-use serde::Deserialize;
+use pv_db::{Connection, DbError, DbPool, js_string_len, now_iso_utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::error::{TrpcCode, TrpcError};
+use crate::procedures::ai::{
+    BudgetWait, CATALOG_PAUSE, EMBEDDING_BATCH_SIZE, EmbeddingRequest, embed_texts,
+    reserve_budget_within, run_detached_reserved,
+};
+use crate::procedures::ai_call::{AiCall, CallCost, most_tokens, provider_failed};
 use crate::procedures::ai_providers::{
-    ProviderCallError, call_embedding_one, call_embeddings_batch, call_structured_json,
-    is_provider_configured, verify_provider_model,
+    AI_CALL_DEADLINE_SECS, EmbeddingPace, StructuredLimits, StructuredRequest,
+    call_structured_json, is_provider_configured,
 };
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
 
-const DEFAULT_EMBEDDING_MODEL: &str = "text-embedding-3-small";
-const EMBEDDING_BATCH_CHUNK: usize = 256;
+/// A longer enum can pass the size limit of a strict schema; the answer is checked anyway.
+const MAX_CATEGORY_ENUM: usize = 250;
 
-async fn run_db<T, F>(db: &pv_db::DbPool, f: F) -> Result<T, TrpcError>
-where
-    T: Send + 'static,
-    F: FnOnce(pv_db::DbPool) -> Result<T, pv_db::DbError> + Send + 'static,
-{
-    let db = db.clone();
-    tokio::task::spawn_blocking(move || f(db).map_err(TrpcError::from))
-        .await
-        .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))?
+/// The answer is an id and a number; the rest leaves room for a model that reasons first.
+const CATEGORY_MAX_OUTPUT_TOKENS: u64 = 2_000;
+
+/// Someone is filling in the form, and the call holds the tenant's AI budget meanwhile. A local
+/// model gets longer: it may have to load first.
+fn category_limits(provider: AiProviderId) -> StructuredLimits {
+    let seconds = match provider {
+        AiProviderId::Ollama => AI_CALL_DEADLINE_SECS,
+        AiProviderId::Anthropic | AiProviderId::Openai => 20,
+    };
+    StructuredLimits {
+        deadline: Duration::from_secs(seconds),
+        max_output_tokens: Some(CATEGORY_MAX_OUTPUT_TOKENS),
+    }
 }
 
 fn require_semantic_module(
@@ -79,283 +85,63 @@ fn require_semantic_module(
     Ok((user.clone(), tenant_id.to_string()))
 }
 
-struct EmbeddingCallTarget {
-    provider: AiProviderId,
-    model_id: &'static str,
-    monthly_budget_usd: f64,
+fn handled<T: Serialize>(result: Result<T, TrpcError>) -> ProcedureOutcome {
+    ProcedureOutcome::Handled(result.and_then(|value| {
+        serde_json::to_value(value)
+            .map(ProcedureOutput::ok)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))
+    }))
 }
 
-fn embedding_cost(
-    provider: AiProviderId,
-    model_id: &str,
-    input_tokens: i64,
-) -> (f64, &'static str) {
-    if provider == AiProviderId::Ollama {
-        return (0.0, "local_zero");
-    }
-    if !has_explicit_model_pricing(provider, model_id) {
-        return (0.0, "unknown");
-    }
-    let cost = calculate_cost_usd(
-        provider,
-        model_id,
-        TokenUsage {
-            input_tokens,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        },
-    );
-    if cost.is_finite() && cost >= 0.0 {
-        (cost, "estimated")
-    } else {
-        (0.0, "unknown")
-    }
+fn parse_input<T: serde::de::DeserializeOwned>(raw_input: Option<Value>) -> Result<T, TrpcError> {
+    serde_json::from_value(raw_input.unwrap_or(Value::Null))
+        .map_err(|e| TrpcError::new(TrpcCode::BadRequest, format!("Invalid input: {e}")))
 }
 
-fn failed_cost_state(provider: AiProviderId, err: &ProviderCallError) -> &'static str {
-    if err.is_ollama_cloud_refusal() {
-        return "not_incurred";
-    }
-    if provider == AiProviderId::Ollama {
-        "local_zero"
-    } else {
-        "unknown"
-    }
+/// Catalog-wide reads and writes stay off the async workers.
+async fn on_db_thread<T: Send + 'static>(
+    db: &DbPool,
+    work: impl FnOnce(&DbPool) -> Result<T, DbError> + Send + 'static,
+) -> Result<T, TrpcError> {
+    let db = db.clone();
+    tokio::task::spawn_blocking(move || work(&db))
+        .await
+        .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))?
+        .map_err(TrpcError::from)
 }
 
-fn is_valid_vector(vec: &[f64]) -> bool {
-    !vec.is_empty() && vec.iter().all(|v| v.is_finite())
-}
-
-fn has_valid_batch(embeddings: &[Vec<f64>], expected: usize) -> bool {
-    if embeddings.len() != expected || embeddings.is_empty() {
-        return false;
-    }
-    let dims = embeddings[0].len();
-    dims > 0
-        && embeddings
-            .iter()
-            .all(|v| v.len() == dims && is_valid_vector(v))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn audit_embedding_call(
-    state: &AppState,
+/// The tenant's provider when AI is on and it can embed right now, without a network call.
+fn embedding_provider(
+    conn: &Connection,
     tenant_id: &str,
-    site_id: Option<&str>,
-    user_id: Option<&str>,
-    capability: &str,
-    provider: AiProviderId,
-    model_id: &str,
-    input_tokens: i64,
-    cost_usd: f64,
-    cost_state: &str,
-    duration_ms: i64,
-    error_code: Option<&str>,
-) {
-    let _ = state.db.with_conn(|conn| {
-        record_ai_call(
-            conn,
-            &RecordAiCallArgs {
-                id: None,
-                tenant_id,
-                site_id,
-                scope_site_ids: None,
-                user_id,
-                feature: capability,
-                response_mode: None,
-                provider_id: provider.as_str(),
-                model_id,
-                input_tokens,
-                output_tokens: 0,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                cost_usd,
-                cost_state,
-                duration_ms,
-                error_code,
-                created_at: None,
-            },
-        )
-    });
-}
-
-fn embedding_budget_allows(
-    state: &AppState,
-    tenant_id: &str,
-    site_id: Option<&str>,
-    user_id: Option<&str>,
-    capability: &str,
-    target: &EmbeddingCallTarget,
-) -> Result<bool, TrpcError> {
-    let started = Instant::now();
-    if target.monthly_budget_usd <= 0.0 {
-        audit_embedding_call(
-            state,
-            tenant_id,
-            site_id,
-            user_id,
-            capability,
-            target.provider,
-            target.model_id,
-            0,
-            0.0,
-            "not_incurred",
-            started.elapsed().as_millis() as i64,
-            Some("AI_BUDGET_EXCEEDED"),
-        );
-        return Ok(false);
-    }
-    let summary = state
-        .db
-        .with_conn(|conn| read_month_cost_summary(conn, tenant_id, Utc::now()))?;
-    if summary.known_spend_usd < target.monthly_budget_usd {
-        return Ok(true);
-    }
-    audit_embedding_call(
-        state,
-        tenant_id,
-        site_id,
-        user_id,
-        capability,
-        target.provider,
-        target.model_id,
-        0,
-        0.0,
-        "not_incurred",
-        started.elapsed().as_millis() as i64,
-        Some("AI_BUDGET_EXCEEDED"),
-    );
-    Ok(false)
-}
-
-async fn resolve_embedding_invocation(
-    state: &AppState,
-    tenant_id: &str,
-    site_id: Option<&str>,
-    user_id: Option<&str>,
-    capability: &str,
-    retry_transient: bool,
-) -> Result<Option<EmbeddingCallTarget>, TrpcError> {
-    let started = Instant::now();
-    let settings = state
-        .db
-        .with_conn(|conn| resolve_ai_settings(conn, tenant_id, Utc::now()))?;
+) -> Result<Option<(AiProviderId, AiSettings)>, DbError> {
+    let settings = resolve_ai_settings(conn, tenant_id, Utc::now())?;
     let provider = settings.effective_provider();
-    let model_id = if provider.supports_embeddings() {
-        provider
-            .default_embedding_model_id()
-            .unwrap_or(DEFAULT_EMBEDDING_MODEL)
-    } else {
-        provider.default_model_id()
-    };
-
-    if !settings.enabled {
-        audit_embedding_call(
-            state,
-            tenant_id,
-            site_id,
-            user_id,
-            capability,
-            provider,
-            model_id,
-            0,
-            0.0,
-            "not_incurred",
-            started.elapsed().as_millis() as i64,
-            Some("AI_DISABLED"),
-        );
-        return Ok(None);
-    }
-
-    if !provider.supports_embeddings() || !is_provider_configured(provider) {
-        audit_embedding_call(
-            state,
-            tenant_id,
-            site_id,
-            user_id,
-            capability,
-            provider,
-            model_id,
-            0,
-            0.0,
-            "not_incurred",
-            started.elapsed().as_millis() as i64,
-            Some("AI_EMBEDDING_UNAVAILABLE"),
-        );
-        return Ok(None);
-    }
-
-    let target = EmbeddingCallTarget {
-        provider,
-        model_id,
-        monthly_budget_usd: settings.monthly_budget_usd,
-    };
-    if !embedding_budget_allows(state, tenant_id, site_id, user_id, capability, &target)? {
-        return Ok(None);
-    }
-
-    if let Err(err) = verify_provider_model(provider, model_id, retry_transient).await {
-        audit_embedding_call(
-            state,
-            tenant_id,
-            site_id,
-            user_id,
-            capability,
-            provider,
-            model_id,
-            0,
-            0.0,
-            "not_incurred",
-            started.elapsed().as_millis() as i64,
-            Some(err.error_code("AI_PROVIDER_ERROR")),
-        );
-        return Ok(None);
-    }
-
-    Ok(Some(target))
+    let usable =
+        settings.enabled && provider.supports_embeddings() && is_provider_configured(provider);
+    Ok(usable.then_some((provider, settings)))
 }
 
-fn active_embedding_model_no_network(
-    state: &AppState,
+fn active_embedding_model(
+    conn: &Connection,
     tenant_id: &str,
-) -> Result<Option<(AiProviderId, &'static str, String)>, TrpcError> {
-    let settings = state
-        .db
-        .with_conn(|conn| resolve_ai_settings(conn, tenant_id, Utc::now()))?;
-    if !settings.enabled {
-        return Ok(None);
-    }
-    let provider = settings.effective_provider();
-    if !provider.supports_embeddings() || !is_provider_configured(provider) {
-        return Ok(None);
-    }
-    let embed_model = provider
-        .default_embedding_model_id()
-        .unwrap_or(DEFAULT_EMBEDDING_MODEL);
-    let chat_model = settings.effective_model_id();
-    Ok(Some((provider, embed_model, chat_model)))
+) -> Result<Option<&'static str>, DbError> {
+    Ok(embedding_provider(conn, tenant_id)?
+        .and_then(|(provider, _)| provider.default_embedding_model_id()))
 }
 
 pub fn embedding_health(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
-    let (_, tenant_id) =
-        match require_semantic_module(state, ctx, "products.embeddingHealth", false) {
-            Ok(v) => v,
-            Err(e) => return ProcedureOutcome::Handled(Err(e)),
-        };
-
-    let result = state
-        .db
-        .with_conn(|conn| get_embedding_health(conn, &tenant_id));
-    match result {
-        Ok(dto) => ProcedureOutcome::Handled(
-            serde_json::to_value(dto)
-                .map(ProcedureOutput::ok)
-                .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string())),
+    handled(
+        require_semantic_module(state, ctx, "products.embeddingHealth", false).and_then(
+            |(_, tenant_id)| {
+                let health = state.db.with_conn(|conn| {
+                    let active_model = active_embedding_model(conn, &tenant_id)?;
+                    get_embedding_health(conn, &tenant_id, active_model)
+                })?;
+                Ok(health)
+            },
         ),
-        Err(e) => ProcedureOutcome::Handled(Err(TrpcError::from(e))),
-    }
+    )
 }
 
 fn default_semantic_limit() -> i64 {
@@ -375,396 +161,158 @@ pub async fn semantic_search(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
-    let (user, tenant_id) =
-        match require_semantic_module(state, ctx, "products.semanticSearch", false) {
-            Ok(v) => v,
-            Err(e) => return ProcedureOutcome::Handled(Err(e)),
-        };
+    handled(search_products_by_meaning(state, ctx, raw_input).await)
+}
 
-    let input: RawSemanticSearchInput =
-        match serde_json::from_value(raw_input.unwrap_or(Value::Null)) {
-            Ok(v) => v,
-            Err(e) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid input: {e}"),
-                )));
-            }
-        };
-
+async fn search_products_by_meaning(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> Result<Value, TrpcError> {
+    let (user, tenant_id) = require_semantic_module(state, ctx, "products.semanticSearch", false)?;
+    let input: RawSemanticSearchInput = parse_input(raw_input)?;
     let query = input.query.trim().to_string();
-    let q_len = js_string_len(&query);
-    if q_len == 0 || q_len > 200 || !(1..=50).contains(&input.limit) {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
+    if !(1..=200).contains(&js_string_len(&query)) || !(1..=50).contains(&input.limit) {
+        return Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid semantic search query or limit",
-        )));
+        ));
     }
+    let unavailable = json!({ "mode": "unavailable", "results": [] });
 
-    match active_embedding_model_no_network(state, &tenant_id) {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                "mode": "unavailable",
-                "results": [],
-            }))));
+    let candidates = on_db_thread(&state.db, {
+        let (tenant_id, query) = (tenant_id.clone(), query.clone());
+        move |db| {
+            db.with_conn(|conn| match active_embedding_model(conn, &tenant_id)? {
+                Some(_) => find_semantic_candidates(conn, &tenant_id, &query).map(Some),
+                None => Ok(None),
+            })
         }
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
+    })
+    .await?;
+    let Some(candidates) = candidates else {
+        return Ok(unavailable);
+    };
+    if candidates.is_empty() {
+        return Ok(json!({ "mode": "semantic", "results": [] }));
     }
 
-    let tid = tenant_id.clone();
-    let q = query.clone();
-    let candidates = match run_db(&state.db, move |db| {
+    let request = EmbeddingRequest {
+        tenant_id: &tenant_id,
+        site_id: ctx.site_id.as_deref(),
+        user_id: Some(&user.id),
+        capability: "semanticSearch",
+        pace: EmbeddingPace::Interactive,
+        budget_wait: BudgetWait::AtMost(Duration::from_secs(1)),
+    };
+    // An error here only means another AI call kept the budget; text search still answers.
+    let Ok(Some(embedded)) = embed_texts(state, &request, &[query]).await else {
+        return Ok(unavailable);
+    };
+    let Some(query_vector) = embedded.vectors.into_iter().next() else {
+        return Ok(unavailable);
+    };
+    let (model_id, limit) = (embedded.model_id, input.limit as usize);
+    let ranked = on_db_thread(&state.db, move |db| {
         db.with_conn(|conn| {
-            find_semantic_product_candidates(conn, &tid, &q, SEMANTIC_CANDIDATE_LIMIT)
+            rank_semantic_candidates(
+                conn,
+                &tenant_id,
+                &query_vector,
+                model_id,
+                &candidates,
+                limit,
+            )
         })
     })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
-
-    if candidates.is_empty() {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "mode": "semantic",
-            "results": [],
-        }))));
-    }
-
-    let target = match resolve_embedding_invocation(
-        state,
-        &tenant_id,
-        ctx.site_id.as_deref(),
-        Some(user.id.as_str()),
-        "semanticSearch",
-        false,
-    )
-    .await
-    {
-        Ok(Some(t)) => t,
-        Ok(None) => {
-            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                "mode": "unavailable",
-                "results": [],
-            }))));
-        }
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
-
-    let started = Instant::now();
-    let query_vec = match call_embedding_one(target.provider, target.model_id, &query).await {
-        Ok(out) => {
-            let vec = out.embeddings.into_iter().next().unwrap_or_default();
-            if !is_valid_vector(&vec) {
-                audit_embedding_call(
-                    state,
-                    &tenant_id,
-                    ctx.site_id.as_deref(),
-                    Some(user.id.as_str()),
-                    "semanticSearch",
-                    target.provider,
-                    target.model_id,
-                    0,
-                    0.0,
-                    if target.provider == AiProviderId::Ollama {
-                        "local_zero"
-                    } else {
-                        "unknown"
-                    },
-                    started.elapsed().as_millis() as i64,
-                    Some("AI_PROVIDER_ERROR"),
-                );
-                return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                    "mode": "unavailable",
-                    "results": [],
-                }))));
-            }
-            let tokens = out.tokens.unwrap_or(0).max(0);
-            let (cost_usd, cost_state) = embedding_cost(target.provider, target.model_id, tokens);
-            audit_embedding_call(
-                state,
-                &tenant_id,
-                ctx.site_id.as_deref(),
-                Some(user.id.as_str()),
-                "semanticSearch",
-                target.provider,
-                target.model_id,
-                tokens,
-                cost_usd,
-                cost_state,
-                started.elapsed().as_millis() as i64,
-                None,
-            );
-            vec
-        }
-        Err(err) => {
-            audit_embedding_call(
-                state,
-                &tenant_id,
-                ctx.site_id.as_deref(),
-                Some(user.id.as_str()),
-                "semanticSearch",
-                target.provider,
-                target.model_id,
-                0,
-                0.0,
-                failed_cost_state(target.provider, &err),
-                started.elapsed().as_millis() as i64,
-                Some(err.error_code("AI_PROVIDER_ERROR")),
-            );
-            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                "mode": "unavailable",
-                "results": [],
-            }))));
-        }
-    };
-
-    let tid = tenant_id.clone();
-    let cand_clone = candidates.clone();
-    let model_id = target.model_id;
-    let embedded = match run_db(&state.db, move |db| {
-        db.with_conn(|conn| load_semantic_candidate_embeddings(conn, &tid, &cand_clone, model_id))
+    .await?;
+    Ok(match ranked {
+        Some(results) => json!({ "mode": "semantic", "results": results }),
+        None => unavailable,
     })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
-
-    if embedded.is_empty() {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "mode": "unavailable",
-            "results": [],
-        }))));
-    }
-
-    let literal_rank: HashMap<&str, usize> = candidates
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.as_str(), i))
-        .collect();
-    let mut scored: Vec<(String, f64)> = Vec::new();
-    for row in embedded {
-        let sim = cosine_similarity(&query_vec, &row.embedding);
-        if sim >= SEMANTIC_SIMILARITY_FLOOR {
-            scored.push((row.product_id, sim));
-        }
-    }
-    scored.sort_by(|(id_a, sim_a), (id_b, sim_b)| {
-        sim_b
-            .partial_cmp(sim_a)
-            .unwrap_or(Ordering::Equal)
-            .then_with(|| {
-                let ra = literal_rank
-                    .get(id_a.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX);
-                let rb = literal_rank
-                    .get(id_b.as_str())
-                    .copied()
-                    .unwrap_or(usize::MAX);
-                ra.cmp(&rb)
-            })
-            .then_with(|| id_a.cmp(id_b))
-    });
-    let top_k = (input.limit as usize).clamp(1, 100);
-    scored.truncate(top_k);
-
-    if scored.is_empty() {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "mode": "semantic",
-            "results": [],
-        }))));
-    }
-
-    let tid = tenant_id.clone();
-    let hydrated = match run_db(&state.db, move |db| {
-        db.with_conn(|conn| hydrate_semantic_products(conn, &tid, &scored))
-    })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
-
-    ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-        "mode": "semantic",
-        "results": hydrated,
-    }))))
 }
 
 pub async fn regenerate_embeddings(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome {
+    handled(start_catalog_run(state, ctx).await)
+}
+
+async fn start_catalog_run(state: &AppState, ctx: &RequestContext) -> Result<Value, TrpcError> {
     let (user, tenant_id) =
-        match require_semantic_module(state, ctx, "products.regenerateEmbeddings", true) {
-            Ok(v) => v,
-            Err(e) => return ProcedureOutcome::Handled(Err(e)),
-        };
-
-    let tid = tenant_id.clone();
-    let rows = match run_db(&state.db, move |db| {
-        db.with_conn(|conn| list_products_for_embedding(conn, &tid))
+        require_semantic_module(state, ctx, "products.regenerateEmbeddings", true)?;
+    let run = state.catalog_runs.start(&tenant_id).ok_or_else(|| {
+        TrpcError::new(
+            TrpcCode::Conflict,
+            "The product catalog is already being embedded",
+        )
+        .with_error_code("AI_BUDGET_BUSY")
+    })?;
+    let (state, site_id) = (state.clone(), ctx.site_id.clone());
+    // Detached as a whole: a closed tab must not discard vectors already paid for.
+    run_detached_reserved(async move {
+        let _run = run;
+        embed_catalog(&state, tenant_id, site_id.as_deref(), &user.id).await
     })
     .await
-    {
-        Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
+}
 
-    if rows.is_empty() {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "ok": false,
-            "reason": "ai-disabled-or-empty",
-            "embedded": 0,
-        }))));
-    }
-
-    let target = match resolve_embedding_invocation(
-        state,
-        &tenant_id,
-        ctx.site_id.as_deref(),
-        Some(user.id.as_str()),
-        "catalogEmbeddings",
-        true,
-    )
-    .await
-    {
-        Ok(Some(t)) => t,
-        Ok(None) => {
-            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                "ok": false,
-                "reason": "ai-disabled-or-empty",
-                "embedded": 0,
-            }))));
-        }
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
-
-    let texts: Vec<String> = rows.iter().map(|r| r.canonical_text()).collect();
-    let mut all_vectors: Vec<Vec<f64>> = Vec::with_capacity(texts.len());
-
-    for (chunk_idx, slice) in texts.chunks(EMBEDDING_BATCH_CHUNK).enumerate() {
-        if chunk_idx > 0 {
-            match embedding_budget_allows(
-                state,
-                &tenant_id,
-                ctx.site_id.as_deref(),
-                Some(user.id.as_str()),
-                "catalogEmbeddings",
-                &target,
-            ) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                        "ok": false,
-                        "reason": "ai-disabled-or-empty",
-                        "embedded": 0,
-                    }))));
-                }
-                Err(e) => return ProcedureOutcome::Handled(Err(e)),
-            }
-        }
-        let started = Instant::now();
-        match call_embeddings_batch(target.provider, target.model_id, slice).await {
-            Ok(out) => {
-                if !has_valid_batch(&out.embeddings, slice.len()) {
-                    audit_embedding_call(
-                        state,
-                        &tenant_id,
-                        ctx.site_id.as_deref(),
-                        Some(user.id.as_str()),
-                        "catalogEmbeddings",
-                        target.provider,
-                        target.model_id,
-                        0,
-                        0.0,
-                        if target.provider == AiProviderId::Ollama {
-                            "local_zero"
-                        } else {
-                            "unknown"
-                        },
-                        started.elapsed().as_millis() as i64,
-                        Some("AI_PROVIDER_ERROR"),
-                    );
-                    return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                        "ok": false,
-                        "reason": "ai-disabled-or-empty",
-                        "embedded": 0,
-                    }))));
-                }
-                let tokens = out.tokens.unwrap_or(0).max(0);
-                let (cost_usd, cost_state) =
-                    embedding_cost(target.provider, target.model_id, tokens);
-                audit_embedding_call(
-                    state,
-                    &tenant_id,
-                    ctx.site_id.as_deref(),
-                    Some(user.id.as_str()),
-                    "catalogEmbeddings",
-                    target.provider,
-                    target.model_id,
-                    tokens,
-                    cost_usd,
-                    cost_state,
-                    started.elapsed().as_millis() as i64,
-                    None,
-                );
-                all_vectors.extend(out.embeddings);
-            }
-            Err(err) => {
-                audit_embedding_call(
-                    state,
-                    &tenant_id,
-                    ctx.site_id.as_deref(),
-                    Some(user.id.as_str()),
-                    "catalogEmbeddings",
-                    target.provider,
-                    target.model_id,
-                    0,
-                    0.0,
-                    failed_cost_state(target.provider, &err),
-                    started.elapsed().as_millis() as i64,
-                    Some(err.error_code("AI_PROVIDER_ERROR")),
-                );
-                return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                    "ok": false,
-                    "reason": "ai-disabled-or-empty",
-                    "embedded": 0,
-                }))));
-            }
-        }
-    }
-
-    let mut encoded_rows: Vec<(String, Vec<u8>)> = Vec::with_capacity(rows.len());
-    for (row, vec) in rows.iter().zip(all_vectors.iter()) {
-        let blob = match encode_embedding_vector(vec) {
-            Ok(b) => b,
-            Err(err) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::InternalServerError,
-                    err.to_string(),
-                )));
-            }
-        };
-        encoded_rows.push((row.id.clone(), blob));
-    }
-
-    let tid = tenant_id.clone();
-    let model_id = target.model_id;
-    let embedded = match run_db(&state.db, move |db| {
-        db.with_conn(|conn| save_product_embeddings_tx(conn, &tid, model_id, &encoded_rows))
+async fn embed_catalog(
+    state: &AppState,
+    tenant_id: String,
+    site_id: Option<&str>,
+    user_id: &str,
+) -> Result<Value, TrpcError> {
+    let unavailable = |stored: usize| json!({ "ok": false, "reason": "ai-disabled-or-empty", "embedded": stored });
+    let products = on_db_thread(&state.db, {
+        let tenant_id = tenant_id.clone();
+        move |db| db.with_conn(|conn| load_embeddable_products(conn, &tenant_id))
     })
-    .await
-    {
-        Ok(n) => n,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
-    };
+    .await?;
+    if products.is_empty() {
+        return Ok(unavailable(0));
+    }
+    let (ids, texts): (Vec<String>, Vec<String>) =
+        products.into_iter().map(|p| (p.id, p.text)).unzip();
 
-    ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-        "ok": true,
-        "embedded": embedded,
-        "model": target.model_id,
-    }))))
+    let request = EmbeddingRequest {
+        tenant_id: &tenant_id,
+        site_id,
+        user_id: Some(user_id),
+        capability: "catalogEmbeddings",
+        pace: EmbeddingPace::Batch,
+        // A run that gives up starts over and pays again, so outlast the longest AI call.
+        budget_wait: BudgetWait::AtMost(
+            StructuredLimits::DOCUMENT.deadline + Duration::from_secs(5),
+        ),
+    };
+    let (mut stored, mut model_id) = (0, "");
+    let chunks = ids
+        .chunks(EMBEDDING_BATCH_SIZE)
+        .zip(texts.chunks(EMBEDDING_BATCH_SIZE));
+    for (index, (ids, texts)) in chunks.enumerate() {
+        if index > 0 {
+            tokio::time::sleep(CATALOG_PAUSE).await;
+        }
+        let Some(embedded) = embed_texts(state, &request, texts).await? else {
+            return Ok(unavailable(stored));
+        };
+        model_id = embedded.model_id;
+        let vectors: Vec<(String, Vec<u8>)> = ids
+            .iter()
+            .zip(&embedded.vectors)
+            .map(|(id, vector)| encode_embedding_vector(vector).map(|blob| (id.clone(), blob)))
+            .collect::<Result<_, _>>()
+            .map_err(|_| provider_failed("AI embedding call returned an unusable vector"))?;
+        let tenant_id = tenant_id.clone();
+        // Stored as soon as it is paid: search ignores the vectors of another model, so a run
+        // that stops halfway leaves a catalog that is only partly searchable by meaning.
+        stored += on_db_thread(&state.db, move |db| {
+            db.with_immediate_tx(|tx| {
+                store_product_embeddings(tx, &tenant_id, model_id, &now_iso_utc(), &vectors)
+            })
+        })
+        .await?;
+    }
+    Ok(json!({ "ok": true, "embedded": stored, "model": model_id }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -775,163 +323,183 @@ struct RawSuggestCategoryInput {
     description: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CategorySuggestion {
+    category_id: String,
+    confidence: f64,
+}
+
 pub async fn suggest_category(
     state: &AppState,
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
-    let (_, tenant_id) =
-        match require_semantic_module(state, ctx, "products.suggestCategory", false) {
-            Ok(v) => v,
-            Err(e) => return ProcedureOutcome::Handled(Err(e)),
-        };
+    handled(
+        suggest_product_category(state, ctx, raw_input)
+            .await
+            .map(|suggestion| json!({ "ok": suggestion.is_some(), "suggestion": suggestion })),
+    )
+}
 
-    let input: RawSuggestCategoryInput =
-        match serde_json::from_value(raw_input.unwrap_or(Value::Null)) {
-            Ok(v) => v,
-            Err(e) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::BadRequest,
-                    format!("Invalid input: {e}"),
-                )));
-            }
-        };
-
-    let name = input.name.trim().to_string();
-    let name_len = js_string_len(&name);
-    if name_len == 0 || name_len > 200 {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
+/// `None` whenever there is no usable suggestion: the form works without it.
+async fn suggest_product_category(
+    state: &AppState,
+    ctx: &RequestContext,
+    raw_input: Option<Value>,
+) -> Result<Option<CategorySuggestion>, TrpcError> {
+    let (user, tenant_id) = require_semantic_module(state, ctx, "products.suggestCategory", false)?;
+    let input: RawSuggestCategoryInput = parse_input(raw_input)?;
+    let name = input.name.trim();
+    if !(1..=200).contains(&js_string_len(name)) {
+        return Err(TrpcError::new(
             TrpcCode::BadRequest,
             "name must be between 1 and 200 characters",
-        )));
+        ));
     }
-    let description = input
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    if let Some(ref desc) = description
-        && js_string_len(desc) > 2000
-    {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
+    let description = input.description.as_deref().unwrap_or_default().trim();
+    if js_string_len(description) > 2000 {
+        return Err(TrpcError::new(
             TrpcCode::BadRequest,
             "description exceeds 2000 characters",
-        )));
+        ));
     }
 
-    let (provider, chat_model) = match active_embedding_model_no_network(state, &tenant_id) {
-        Ok(Some((p, _, chat_model))) => (p, chat_model),
-        Ok(None) => {
-            return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-                "ok": false,
-                "suggestion": null,
-            }))));
-        }
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
+    let (target, categories) = state.db.with_conn(|conn| {
+        Ok::<_, DbError>((
+            embedding_provider(conn, &tenant_id)?,
+            load_category_options(conn, &tenant_id)?,
+        ))
+    })?;
+    let Some((provider, settings)) = target.filter(|_| !categories.is_empty()) else {
+        return Ok(None);
     };
 
-    let tid = tenant_id.clone();
-    let candidates = match run_db(&state.db, move |db| {
-        db.with_conn(|conn| list_tenant_category_candidates(conn, &tid))
-    })
-    .await
-    {
-        Ok(v) => v,
-        Err(e) => return ProcedureOutcome::Handled(Err(e)),
+    let limits = category_limits(provider);
+    let model_id = settings.effective_model_id();
+    let mut call = AiCall {
+        db: state.db.clone(),
+        tenant_id: tenant_id.clone(),
+        site_id: ctx.site_id.clone(),
+        scope_site_ids: None,
+        user_id: Some(user.id),
+        feature: "autoCategorize",
+        response_mode: None,
+        provider_id: provider.as_str(),
+        model_id: model_id.clone(),
+        started_at: Instant::now(),
     };
-    if candidates.is_empty() {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "ok": false,
-            "suggestion": null,
-        }))));
-    }
-
-    if verify_provider_model(provider, &chat_model, true)
+    if call
+        .verify_model(provider, true, "Category suggestion failed")
         .await
         .is_err()
     {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "ok": false,
-            "suggestion": null,
-        }))));
+        return Ok(None);
     }
-
-    let candidate_ids: Vec<&str> = candidates.iter().map(|c| c.id.as_str()).collect();
-    let allowed_ids: HashSet<&str> = candidate_ids.iter().copied().collect();
-    let mut prompt_lines = vec![
-        "Selecciona la categoría que mejor describe este producto.".to_string(),
-        format!("Nombre: {name}"),
-    ];
-    if let Some(ref desc) = description {
-        prompt_lines.push(format!("Descripción: {desc}"));
-    }
-    prompt_lines.push("Categorías disponibles (id → nombre):".to_string());
-    for c in &candidates {
-        prompt_lines.push(format!("- {} → {}", c.id, c.name));
-    }
-    prompt_lines.push(
-        "Si ninguna categoría encaja con razonable confianza, retorna la mejor opción con un confidence bajo."
-            .to_string(),
-    );
-    let user_prompt = prompt_lines.join("\n");
-
-    let schema = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["categoryId", "confidence"],
-        "properties": {
-            "categoryId": {
-                "type": "string",
-                "enum": candidate_ids,
-            },
-            "confidence": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 1,
-            }
-        }
-    });
-
-    let Ok(out) = call_structured_json(
-        provider,
-        &chat_model,
-        "Responde únicamente con el objeto JSON solicitado.",
-        &user_prompt,
-        None,
-        "suggest_product_category",
-        schema,
+    let Ok(reservation) = reserve_budget_within(
+        state,
+        &tenant_id,
+        BudgetWait::AtMost(limits.deadline + Duration::from_secs(1)),
+        &AiBudgetAdmissionOptions::default(),
     )
     .await
     else {
-        return ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "ok": false,
-            "suggestion": null,
-        }))));
+        call.record_not_sent("AI_BUDGET_EXCEEDED");
+        return Ok(None);
     };
+    call.started_at = Instant::now();
 
-    let category_id = out
-        .object
-        .get("categoryId")
-        .and_then(Value::as_str)
-        .filter(|id| allowed_ids.contains(id));
-    let confidence = out
-        .object
-        .get("confidence")
-        .and_then(Value::as_f64)
-        .filter(|c| c.is_finite() && (0.0..=1.0).contains(c));
-
-    match (category_id, confidence) {
-        (Some(cat_id), Some(conf)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "ok": true,
-            "suggestion": {
-                "categoryId": cat_id,
-                "confidence": conf,
+    let prompt = category_prompt(name, description, &categories);
+    let schema = category_schema(&categories);
+    let most = Some(most_tokens(
+        &format!("{CATEGORY_SYSTEM_PROMPT}{prompt}{schema}"),
+        CATEGORY_MAX_OUTPUT_TOKENS,
+    ));
+    let suggestion = run_detached_reserved(async move {
+        let answer = call_structured_json(
+            provider,
+            &model_id,
+            StructuredRequest {
+                system: CATEGORY_SYSTEM_PROMPT,
+                user_text: &prompt,
+                attachment: None,
+                schema_name: "suggest_product_category",
+                json_schema: schema,
+                limits,
             },
-        })))),
-        _ => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(json!({
-            "ok": false,
-            "suggestion": null,
-        })))),
+        )
+        .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(err) => {
+                call.settle(
+                    &reservation,
+                    CallCost::from_failure(provider, &model_id, &err)
+                        .or_at_most(provider, &model_id, most),
+                    call.elapsed_ms(),
+                    Some(err.error_code("AI_PROVIDER_ERROR")),
+                )?;
+                return Ok(None);
+            }
+        };
+        let cost = CallCost::from_usage(provider, &model_id, answer.usage)
+            .or_at_most(provider, &model_id, most);
+        let suggestion = serde_json::from_value::<CategorySuggestion>(answer.object)
+            .ok()
+            .filter(|s| {
+                (0.0..=1.0).contains(&s.confidence)
+                    && categories.iter().any(|(id, _)| *id == s.category_id)
+            });
+        let error_code = suggestion.is_none().then_some("AI_PROVIDER_ERROR");
+        call.settle(&reservation, cost, call.elapsed_ms(), error_code)?;
+        Ok(suggestion)
+    })
+    .await;
+    // Settlement failures are already logged, and the form does not need the suggestion.
+    Ok(suggestion.unwrap_or(None))
+}
+
+const CATEGORY_SYSTEM_PROMPT: &str = "Selecciona la categoría que mejor describe este producto. \
+Si ninguna categoría encaja con razonable confianza, retorna la mejor opción con un confidence bajo.";
+
+fn category_prompt(name: &str, description: &str, categories: &[(String, String)]) -> String {
+    let mut lines = vec![format!("Nombre: {name}")];
+    if !description.is_empty() {
+        lines.push(format!("Descripción: {description}"));
+    }
+    lines.push("Categorías disponibles (id → nombre):".to_string());
+    lines.extend(
+        categories
+            .iter()
+            .map(|(id, name)| format!("- {id} → {name}")),
+    );
+    lines.join("\n")
+}
+
+fn category_schema(categories: &[(String, String)]) -> Value {
+    let mut category_id = json!({ "type": "string" });
+    if categories.len() <= MAX_CATEGORY_ENUM {
+        category_id["enum"] = categories.iter().map(|(id, _)| id.as_str()).collect();
+    }
+    json!({
+        "type": "object",
+        "properties": {
+            "categoryId": category_id,
+            "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "required": ["categoryId", "confidence"]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_model_has_time_to_load_before_suggesting_a_category() {
+        let seconds = |provider| category_limits(provider).deadline.as_secs();
+        assert_eq!(seconds(AiProviderId::Openai), 20);
+        assert_eq!(seconds(AiProviderId::Anthropic), 20);
+        assert_eq!(seconds(AiProviderId::Ollama), 60);
     }
 }

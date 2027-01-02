@@ -1,6 +1,8 @@
 //! One metered AI provider call: who made it, what it cost and how its budget
 //! hold is settled. Every audit row of a call goes through [`AiCall`].
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use pv_db::DbPool;
@@ -48,6 +50,53 @@ pub(super) fn require_budget(settings: &AiSettings) -> Result<(), TrpcError> {
         TrpcError::new(TrpcCode::BadRequest, "AI monthly budget is zero")
             .with_error_code("AI_BUDGET_EXCEEDED"),
     )
+}
+
+/// Upper bound of a call's tokens: a token covers at least one byte of the prompt, and the
+/// margin covers the message wrapping.
+pub(super) fn most_tokens(prompt: &str, max_output_tokens: u64) -> TokenUsage {
+    let tokens = |count: usize| i64::try_from(count).unwrap_or(i64::MAX);
+    TokenUsage {
+        input_tokens: tokens(prompt.len().saturating_add(500)),
+        output_tokens: i64::try_from(max_output_tokens).unwrap_or(i64::MAX),
+        ..TokenUsage::default()
+    }
+}
+
+/// Tenants whose whole catalog is being embedded. One process serves a database, so memory is
+/// enough to keep a second click from paying for it twice.
+#[derive(Clone, Default)]
+pub(crate) struct CatalogRuns(Arc<Mutex<HashSet<String>>>);
+
+/// Ends the run when dropped, also after a failure or a panic.
+pub(super) struct CatalogRun {
+    runs: CatalogRuns,
+    tenant_id: String,
+}
+
+impl CatalogRuns {
+    fn tenants(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `None` while another run of the tenant is going on.
+    pub(super) fn start(&self, tenant_id: &str) -> Option<CatalogRun> {
+        let started = self.tenants().insert(tenant_id.to_string());
+        started.then(|| CatalogRun {
+            runs: self.clone(),
+            tenant_id: tenant_id.to_string(),
+        })
+    }
+
+    pub(super) fn is_running(&self, tenant_id: &str) -> bool {
+        self.tenants().contains(tenant_id)
+    }
+}
+
+impl Drop for CatalogRun {
+    fn drop(&mut self) {
+        self.runs.tenants().remove(&self.tenant_id);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +161,24 @@ impl CallCost {
             _ => None,
         };
         Self::from_usage(provider, model_id, usage)
+    }
+
+    /// For a small call, closes an unknown cost at the most it can have cost. The budget is never
+    /// undercounted, and one timeout does not stop the tenant's AI until it is reconciled.
+    pub(super) fn or_at_most(
+        self,
+        provider: AiProviderId,
+        model_id: &str,
+        most: Option<TokenUsage>,
+    ) -> Self {
+        match most {
+            Some(usage) if self.is_unknown() => Self::metered(
+                provider,
+                usage,
+                calculate_cost_usd(provider, model_id, usage),
+            ),
+            _ => self,
+        }
     }
 
     pub(super) fn is_unknown(&self) -> bool {

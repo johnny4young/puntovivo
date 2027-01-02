@@ -627,8 +627,7 @@ pub fn update_co(
 // ============================================================================
 
 pub async fn probe_dian_server_clock(endpoint: &str) -> Option<DianClockSkewSampleDto> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+    let client = crate::http_client::builder_with_timeout(Duration::from_secs(5))
         .build()
         .ok()?;
 

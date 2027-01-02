@@ -1,12 +1,14 @@
 //! Native Rust tRPC procedure implementations organized by business domain.
 
 pub mod ai;
-mod ai_call;
+pub(crate) mod ai_call;
+mod ai_pdf;
 pub mod ai_providers;
 pub mod audit_logs;
 pub mod auth;
 pub mod auth_recovery;
 pub mod authority;
+mod aws_credentials;
 pub mod bootstrap;
 pub mod cash_session_controls;
 pub mod cash_sessions;

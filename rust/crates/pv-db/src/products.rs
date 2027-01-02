@@ -316,13 +316,16 @@ pub fn product_search_tenant_scope(tenant_id: &str) -> String {
     format!("t{}", hex::encode(tenant_id.as_bytes()))
 }
 
-/// Converts untrusted operator text to quoted FTS5 prefix phrases matching
-/// `services/products/fts-search.ts`.
-pub fn build_product_text_query(query: &str) -> Option<String> {
-    build_product_text_query_with_op(query, "AND")
+/// How the words of one query combine: literal search needs them all, semantic search any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FtsTokens {
+    All,
+    Any,
 }
 
-pub(crate) fn build_product_text_query_with_op(query: &str, operator: &str) -> Option<String> {
+/// Converts untrusted operator text to quoted FTS5 prefix phrases matching
+/// `services/products/fts-search.ts`.
+pub fn build_product_text_query(query: &str, tokens_match: FtsTokens) -> Option<String> {
     let nfc: String = query.nfc().collect();
     let mut tokens: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -345,18 +348,20 @@ pub(crate) fn build_product_text_query_with_op(query: &str, operator: &str) -> O
     if tokens.is_empty() {
         return None;
     }
-    let sep = format!(" {operator} ");
     let terms = tokens
         .into_iter()
         .map(|t| format!("\"{}\"*", t.replace('"', "\"\"")))
         .collect::<Vec<_>>()
-        .join(&sep);
+        .join(match tokens_match {
+            FtsTokens::All => " AND ",
+            FtsTokens::Any => " OR ",
+        });
     Some(format!(
         "{{name sku barcode description active_ingredient generic_name manufacturer sanitary_registration}}:({terms})"
     ))
 }
 
-fn escape_like_literal(value: &str) -> String {
+pub(crate) fn escape_like_literal(value: &str) -> String {
     let escaped = value
         .replace('!', "!!")
         .replace('%', "!%")
@@ -374,7 +379,7 @@ fn has_pharmacy_product_profiles(conn: &Connection, tenant_id: &str) -> Result<b
     Ok(found.is_some())
 }
 
-fn find_exact_product_matches(
+pub(crate) fn find_exact_product_matches(
     conn: &Connection,
     tenant_id: &str,
     input: &ProductSearchInput,
@@ -467,61 +472,13 @@ fn find_exact_product_matches(
     Ok(out)
 }
 
-pub(crate) fn find_exact_product_matches_simple(
-    conn: &Connection,
-    tenant_id: &str,
-    query: &str,
-    limit: i64,
-) -> Result<Vec<String>, DbError> {
-    let input = ProductSearchInput {
-        q: query.to_string(),
-        category_id: None,
-        provider_id: None,
-        is_active: None,
-        tracks_stock: None,
-        pharmacy_only: None,
-        site_id: None,
-        limit,
-        include_next_lot: false,
-    };
-    find_exact_product_matches(conn, tenant_id, &input)
-}
-
-pub(crate) fn find_fts_product_matches_or(
-    conn: &Connection,
-    tenant_id: &str,
-    query: &str,
-    limit: i64,
-) -> Result<Vec<String>, DbError> {
-    let input = ProductSearchInput {
-        q: query.to_string(),
-        category_id: None,
-        provider_id: None,
-        is_active: None,
-        tracks_stock: None,
-        pharmacy_only: None,
-        site_id: None,
-        limit,
-        include_next_lot: false,
-    };
-    find_fts_product_matches_with_op(conn, tenant_id, &input, "OR")
-}
-
-fn find_fts_product_matches(
+pub(crate) fn find_fts_product_matches(
     conn: &Connection,
     tenant_id: &str,
     input: &ProductSearchInput,
+    tokens_match: FtsTokens,
 ) -> Result<Vec<String>, DbError> {
-    find_fts_product_matches_with_op(conn, tenant_id, input, "AND")
-}
-
-fn find_fts_product_matches_with_op(
-    conn: &Connection,
-    tenant_id: &str,
-    input: &ProductSearchInput,
-    operator: &str,
-) -> Result<Vec<String>, DbError> {
-    let Some(text_query) = build_product_text_query_with_op(&input.q, operator) else {
+    let Some(text_query) = build_product_text_query(&input.q, tokens_match) else {
         return Ok(Vec::new());
     };
     let match_query = format!(
@@ -721,7 +678,7 @@ fn find_literal_matches(
     Ok(ids)
 }
 
-fn hydrate_products(
+pub(crate) fn hydrate_products(
     conn: &Connection,
     tenant_id: &str,
     product_ids: &[String],
@@ -982,7 +939,7 @@ pub fn search_products(
     let candidate_ids = if !exact_ids.is_empty() {
         exact_ids
     } else {
-        let fts_ids = find_fts_product_matches(conn, tenant_id, input)?;
+        let fts_ids = find_fts_product_matches(conn, tenant_id, input, FtsTokens::All)?;
         if !fts_ids.is_empty() {
             fts_ids
         } else {
@@ -2094,12 +2051,12 @@ mod tests {
     #[test]
     fn builds_fts_query_safely_with_spanish_accents() {
         assert_eq!(
-            build_product_text_query("Café \"OR\" 500g!"),
+            build_product_text_query("Café \"OR\" 500g!", FtsTokens::All),
             Some(
                 "{name sku barcode description active_ingredient generic_name manufacturer sanitary_registration}:(\"Café\"* AND \"OR\"* AND \"500g\"*)".to_string()
             )
         );
-        assert_eq!(build_product_text_query("!!! ---"), None);
+        assert_eq!(build_product_text_query("!!! ---", FtsTokens::All), None);
     }
 
     #[test]
