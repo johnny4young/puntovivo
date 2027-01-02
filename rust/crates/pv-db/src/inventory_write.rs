@@ -834,8 +834,8 @@ pub(crate) fn apply_inventory_balance_delta_full_in_tx(
     }
     if delta == 0.0 {
         return Ok(AppliedBalanceDelta {
-            inventory_value_delta_cents: Some(0),
-            cogs_value_delta_cents: Some(0),
+            inventory_value_delta_cents: None,
+            cogs_value_delta_cents: None,
             valuation_version: None,
         });
     }

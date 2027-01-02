@@ -692,32 +692,58 @@ fn map_product_write_error(err: ProductWriteError) -> ProcedureOutcome {
     ProcedureOutcome::Handled(Err(trpc))
 }
 
-const NULLABLE_PRODUCT_FIELDS: &[&str] = &[
-    "description",
-    "categoryId",
-    "vatRateId",
-    "providerId",
-    "locationId",
-    "fractionStep",
-    "fractionMinimum",
-    "barcode",
-    "imageUrl",
-    "pharmacy",
+const NON_NULLABLE_PRODUCT_FIELDS: &[&str] = &[
+    "name",
+    "sku",
+    "price",
+    "price2",
+    "price3",
+    "cost",
+    "marginPercent1",
+    "marginPercent2",
+    "marginPercent3",
+    "marginAmount1",
+    "marginAmount2",
+    "marginAmount3",
+    "taxRate",
+    "taxComponents",
+    "initialCost",
+    "stock",
+    "minStock",
+    "sellByFraction",
+    "tracksStock",
+    "tracksLots",
+    "tracksSerials",
+    "isReturnableContainer",
+    "returnableDepositAmount",
+    "isActive",
+    "unitAssignments",
+    "providerAssignments",
 ];
 
 fn bad_field(field: &str, msg: &str) -> TrpcError {
     TrpcError::new(TrpcCode::BadRequest, msg).with_zod_field_error(field, msg)
 }
 
-fn check_non_nullable_raw_product_fields(raw: &Value) -> Result<(), TrpcError> {
+fn check_non_nullable_raw_product_fields(raw: &Value, is_update: bool) -> Result<(), TrpcError> {
     let Some(obj) = raw.as_object() else {
         return Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Product input must be an object",
         ));
     };
-    for (key, val) in obj {
-        if val.is_null() && !NULLABLE_PRODUCT_FIELDS.contains(&key.as_str()) {
+    for &key in NON_NULLABLE_PRODUCT_FIELDS {
+        if obj.get(key).is_some_and(Value::is_null) {
+            return Err(bad_field(key, &format!("{key} cannot be null")));
+        }
+    }
+    let mode_keys: &[&str] = if is_update {
+        &["id", "version"]
+    } else {
+        &["siteId"]
+    };
+    for &key in mode_keys {
+        if obj.get(key).is_some_and(Value::is_null) {
             return Err(bad_field(key, &format!("{key} cannot be null")));
         }
     }
@@ -1184,7 +1210,7 @@ pub async fn create(
             "Product input is required",
         )));
     };
-    if let Err(err) = check_non_nullable_raw_product_fields(&raw_val) {
+    if let Err(err) = check_non_nullable_raw_product_fields(&raw_val, false) {
         return ProcedureOutcome::Handled(Err(err));
     }
     let mut parsed: CreateProductInput = match serde_json::from_value(raw_val.clone()) {
@@ -1203,21 +1229,9 @@ pub async fn create(
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
     let ctx_site_id = ctx.site_id.clone();
-    let device_id = ctx
-        .bound_device_id
-        .clone()
-        .or_else(|| ctx.request_device_id.clone());
-    let opt_env = ctx
-        .command_envelope_header
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<crate::envelope::CommandEnvelope>(s).ok());
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let meta = ProductMutationMeta {
-            device_id: device_id.as_deref(),
-            operation_id: opt_env.as_ref().map(|e| e.operation_id.as_str()),
-            idempotency_key: opt_env.as_ref().map(|e| e.idempotency_key.as_str()),
-        };
+        let meta = ProductMutationMeta::default();
         let out = db.with_conn(|conn| {
             create_product_tx(
                 conn,
@@ -1274,7 +1288,7 @@ pub async fn update(
             "Product update input is required",
         )));
     };
-    if let Err(err) = check_non_nullable_raw_product_fields(&raw_val) {
+    if let Err(err) = check_non_nullable_raw_product_fields(&raw_val, true) {
         return ProcedureOutcome::Handled(Err(err));
     }
     let mut parsed: UpdateProductInput = match serde_json::from_value(raw_val) {
@@ -1292,21 +1306,9 @@ pub async fn update(
 
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
-    let device_id = ctx
-        .bound_device_id
-        .clone()
-        .or_else(|| ctx.request_device_id.clone());
-    let opt_env = ctx
-        .command_envelope_header
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<crate::envelope::CommandEnvelope>(s).ok());
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let meta = ProductMutationMeta {
-            device_id: device_id.as_deref(),
-            operation_id: opt_env.as_ref().map(|e| e.operation_id.as_str()),
-            idempotency_key: opt_env.as_ref().map(|e| e.idempotency_key.as_str()),
-        };
+        let meta = ProductMutationMeta::default();
         let out = db.with_conn(|conn| {
             update_product_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &meta, &parsed)
         });

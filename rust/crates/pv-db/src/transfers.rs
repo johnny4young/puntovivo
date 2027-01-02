@@ -2375,7 +2375,7 @@ fn receive_transferred_product_serials_in_tx(
                     ps.unit_cost, ps.warranty_expires_at, ps.received_at, ps.sold_at,
                     ps.returned_at, ps.notes, ps.sync_version, ps.created_at
              FROM product_serial_transfers pst
-             INNER JOIN product_serials ps ON pst.product_serial_id = ps.id
+             INNER JOIN product_serials ps ON pst.product_serial_id = ps.id AND ps.tenant_id = ?1
              WHERE pst.tenant_id = ?1
                AND pst.transfer_order_item_id = ?2
                AND ps.product_id = ?3
@@ -2508,7 +2508,7 @@ fn reverse_transferred_product_serials_in_tx(
                     ps.unit_cost, ps.warranty_expires_at, ps.received_at, ps.sold_at,
                     ps.returned_at, ps.notes, ps.sync_version, ps.created_at
              FROM product_serial_transfers pst
-             INNER JOIN product_serials ps ON pst.product_serial_id = ps.id
+             INNER JOIN product_serials ps ON pst.product_serial_id = ps.id AND ps.tenant_id = ?1
              WHERE pst.tenant_id = ?1
                AND pst.transfer_order_item_id = ?2
                AND ps.product_id = ?3
@@ -3169,7 +3169,7 @@ pub fn create_transfer_tx(
         }
 
         total_quantity =
-            require_finite_qty(round_quantity(total_quantity + quantity, 6), None, true)?;
+            require_finite_qty(round_quantity(total_quantity + quantity, 3), None, true)?;
         persisted_items.push(CreatedTransferItem {
             id: item_id,
             product_id: pid.clone(),
@@ -3761,9 +3761,9 @@ pub fn receive_transfer_tx(
         .get(&to_site_id)
         .cloned()
         .unwrap_or_else(|| to_site_id.clone());
-    let audited_shipped = round_quantity(total_shipped, 6);
-    let audited_received = round_quantity(total_received, 6);
-    let shortage_qty = round_quantity(audited_shipped - audited_received, 6);
+    let audited_shipped = round_quantity(total_shipped, 3);
+    let audited_received = round_quantity(total_received, 3);
+    let shortage_qty = round_quantity(audited_shipped - audited_received, 3);
 
     let before_val = json!({
         "status": "in_transit",

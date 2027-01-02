@@ -15,12 +15,16 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::cash_sessions::get_active_cash_session_id;
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
-use crate::inventory_lots::is_lot_expired_at;
+use crate::inventory_lots::{
+    ExactLotAllocation, InventoryLotsError, consume_exact_inventory_lots_in_tx,
+    enqueue_inventory_lot_snapshots_in_tx, is_lot_expired_at,
+};
+use crate::inventory_write::to_cents_i128;
 use crate::kds::{KdsError, submit_kitchen_sale_in_tx};
 use crate::locale::{
     assert_tenant_business_clock_current, resolve_tenant_business_clock, resolve_tenant_locale,
@@ -307,15 +311,96 @@ pub fn restaurant_modifier_input_amount(modifiers: &[OrderModifierInput]) -> f64
     })
 }
 
-fn to_inventory_cents(value: f64) -> i64 {
-    (round_money(value) * 100.0).round() as i64
+const MAX_SAFE_CENTS: i64 = 9_007_199_254_740_991;
+
+fn safe_serial_cost_cents(value: f64) -> Result<i64, RestaurantOrderError> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(conflict(
+            "INVENTORY_VALUE_INVALID",
+            "Serial unit cost is outside the exact supported cent range",
+        ));
+    }
+    let rounded = round_money(value);
+    to_cents_i128(rounded)
+        .and_then(|c| i64::try_from(c).ok())
+        .filter(|&c| c.abs() <= MAX_SAFE_CENTS)
+        .ok_or_else(|| {
+            conflict(
+                "INVENTORY_VALUE_INVALID",
+                "Serial unit cost is outside the exact supported cent range",
+            )
+        })
+}
+
+fn checked_add_safe_cents(
+    acc: i64,
+    add: i64,
+    error_code: &'static str,
+) -> Result<i64, RestaurantOrderError> {
+    acc.checked_add(add)
+        .filter(|&sum| sum.abs() <= MAX_SAFE_CENTS)
+        .ok_or_else(|| {
+            conflict(
+                error_code,
+                "Inventory value exceeds the exact supported cent range",
+            )
+        })
+}
+
+fn map_inventory_lots_error(err: InventoryLotsError) -> RestaurantOrderError {
+    match err {
+        InventoryLotsError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => RestaurantOrderError::BadRequest {
+            error_code,
+            message,
+            details,
+        },
+        InventoryLotsError::Forbidden {
+            error_code,
+            message,
+        } => RestaurantOrderError::Forbidden {
+            error_code,
+            message,
+            details: None,
+        },
+        InventoryLotsError::NotFound {
+            error_code,
+            message,
+            details,
+        } => RestaurantOrderError::NotFound {
+            error_code,
+            message,
+            details,
+        },
+        InventoryLotsError::Conflict {
+            error_code,
+            message,
+            details,
+        } => RestaurantOrderError::Conflict {
+            error_code,
+            message,
+            details,
+        },
+        InventoryLotsError::PreconditionFailed {
+            error_code,
+            message,
+        } => RestaurantOrderError::Conflict {
+            error_code,
+            message,
+            details: None,
+        },
+        InventoryLotsError::Db(e) => RestaurantOrderError::Db(e),
+    }
 }
 
 fn assert_whole_unit_count(qty: f64) -> Result<usize, RestaurantOrderError> {
     if !qty.is_finite() || qty <= 0.0 || (qty - qty.round()).abs() > QUANTITY_EPSILON {
         return Err(RestaurantOrderError::BadRequest {
-            error_code: "PRODUCT_SERIAL_QUANTITY_MUST_BE_WHOLE",
-            message: "Serialized products must be sold in whole base units".to_string(),
+            error_code: "PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED",
+            message: "Serialized products must be sold as whole base units".to_string(),
             details: Some(json!({ "quantity": qty })),
         });
     }
@@ -357,13 +442,22 @@ fn assign_product_serials_to_sale_line_in_tx(
     let ids_json = serde_json::to_string(&unique_ids).unwrap_or_else(|_| "[]".into());
     struct SerialRow {
         id: String,
+        source_purchase_item_id: Option<String>,
         serial_number: String,
+        custody_version: i64,
+        stock_status_before_missing: Option<String>,
         unit_cost: f64,
+        warranty_expires_at: Option<String>,
+        received_at: String,
+        notes: Option<String>,
         sync_version: i64,
+        created_at: String,
     }
     let selected: Vec<SerialRow> = {
         let mut stmt = tx.prepare(
-            "SELECT id, serial_number, unit_cost, COALESCE(sync_version, 0)
+            "SELECT id, source_purchase_item_id, serial_number, custody_version,
+                    stock_status_before_missing, unit_cost, warranty_expires_at,
+                    received_at, notes, COALESCE(sync_version, 0), created_at
              FROM product_serials
              WHERE tenant_id = ?1
                AND current_site_id = ?2
@@ -374,9 +468,16 @@ fn assign_product_serials_to_sale_line_in_tx(
         stmt.query_map(params![tenant_id, site_id, product_id, ids_json], |r| {
             Ok(SerialRow {
                 id: r.get(0)?,
-                serial_number: r.get(1)?,
-                unit_cost: r.get(2)?,
-                sync_version: r.get(3)?,
+                source_purchase_item_id: r.get(1)?,
+                serial_number: r.get(2)?,
+                custody_version: r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                stock_status_before_missing: r.get(4)?,
+                unit_cost: r.get(5)?,
+                warranty_expires_at: r.get(6)?,
+                received_at: r.get(7)?,
+                notes: r.get(8)?,
+                sync_version: r.get(9)?,
+                created_at: r.get(10)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?
@@ -394,6 +495,9 @@ fn assign_product_serials_to_sale_line_in_tx(
 
     let mut total_cents: i64 = 0;
     for s in selected {
+        let cost_cents = safe_serial_cost_cents(s.unit_cost)?;
+        total_cents = checked_add_safe_cents(total_cents, cost_cents, "INVENTORY_VALUE_INVALID")?;
+
         let next_sync = s.sync_version + 1;
         let updated = tx.execute(
             "UPDATE product_serials
@@ -426,8 +530,6 @@ fn assign_product_serials_to_sale_line_in_tx(
             ));
         }
 
-        let cost_cents = to_inventory_cents(s.unit_cost);
-        total_cents = total_cents.saturating_add(cost_cents);
         let hist_id = nanoid_21();
         tx.execute(
             "INSERT INTO sale_item_serials (
@@ -469,16 +571,23 @@ fn assign_product_serials_to_sale_line_in_tx(
         let serial_data = json!({
             "id": s.id,
             "tenantId": tenant_id,
-            "productId": product_id,
             "currentSiteId": site_id,
+            "productId": product_id,
+            "sourcePurchaseItemId": s.source_purchase_item_id,
             "serialNumber": s.serial_number,
             "status": "reserved",
+            "custodyVersion": s.custody_version,
+            "stockStatusBeforeMissing": s.stock_status_before_missing,
             "saleItemId": sale_item_id,
+            "unitCost": s.unit_cost,
+            "warrantyExpiresAt": s.warranty_expires_at,
+            "receivedAt": s.received_at,
             "soldAt": Value::Null,
             "returnedAt": Value::Null,
-            "unitCost": s.unit_cost,
+            "notes": s.notes,
             "syncStatus": "pending",
             "syncVersion": next_sync,
+            "createdAt": s.created_at,
             "updatedAt": now,
         });
         enqueue_sync_in_tx(
@@ -509,7 +618,7 @@ fn consume_lots_for_sale_line_in_tx(
     quantity: f64,
     now: &str,
     business_date: &str,
-    consumed_lot_ids: &mut HashSet<String>,
+    consumed_lot_ids: &mut Vec<String>,
 ) -> Result<i64, RestaurantOrderError> {
     if !quantity.is_finite() {
         return Err(RestaurantOrderError::BadRequest {
@@ -548,7 +657,7 @@ fn consume_lots_for_sale_line_in_tx(
     };
 
     let mut remaining = round_quantity_12(quantity);
-    let mut total_cents: i64 = 0;
+    let mut allocations: Vec<ExactLotAllocation> = Vec::new();
     for lot in candidates {
         if remaining <= QUANTITY_EPSILON {
             break;
@@ -563,7 +672,10 @@ fn consume_lots_for_sale_line_in_tx(
                 json!({ "lotId": lot.id }),
             ));
         }
-        if !lot.unit_cost.is_finite() || lot.unit_cost < 0.0 {
+        let unit_cost_ok = lot.unit_cost.is_finite()
+            && lot.unit_cost >= 0.0
+            && to_cents_i128(round_money(lot.unit_cost)).is_some();
+        if !unit_cost_ok {
             return Err(conflict_details(
                 "LOT_COST_INVALID",
                 "Sellable lot cost is outside the exact supported cent range",
@@ -574,57 +686,10 @@ fn consume_lots_for_sale_line_in_tx(
         if take <= QUANTITY_EPSILON {
             continue;
         }
-        let next_on_hand = round_quantity_12((lot.on_hand - take).max(0.0));
-        let next_status = if next_on_hand <= QUANTITY_EPSILON {
-            "depleted"
-        } else {
-            "active"
-        };
-        let applied = tx.execute(
-            "UPDATE inventory_lots
-             SET on_hand = ?1,
-                 status = ?2,
-                 sync_status = 'pending',
-                 sync_version = COALESCE(sync_version, 0) + 1,
-                 updated_at = ?3
-             WHERE id = ?4 AND tenant_id = ?5 AND site_id = ?6 AND product_id = ?7
-               AND status = 'active'",
-            params![
-                next_on_hand,
-                next_status,
-                now,
-                lot.id,
-                tenant_id,
-                site_id,
-                product_id,
-            ],
-        )?;
-        if applied != 1 {
-            return Err(conflict(
-                "LOT_STALE_STOCK",
-                "The selected lot is no longer sellable",
-            ));
-        }
-        let line_cost = round_money(take * round_money(lot.unit_cost));
-        let line_cents = to_inventory_cents(line_cost);
-        total_cents = total_cents.saturating_add(line_cents);
-        tx.execute(
-            "INSERT INTO sale_item_lots (
-                id, tenant_id, sale_item_id, lot_id, quantity, unit_cost,
-                total_cost_cents, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                nanoid_21(),
-                tenant_id,
-                sale_item_id,
-                lot.id,
-                take,
-                round_money(lot.unit_cost),
-                line_cents,
-                now,
-            ],
-        )?;
-        consumed_lot_ids.insert(lot.id);
+        allocations.push(ExactLotAllocation {
+            lot_id: lot.id,
+            quantity: take,
+        });
         remaining = round_quantity_12((remaining - take).max(0.0));
     }
 
@@ -634,89 +699,56 @@ fn consume_lots_for_sale_line_in_tx(
             "Sellable lot stock does not cover the requested quantity",
         ));
     }
-    Ok(total_cents)
-}
 
-struct ConsumedLotRow {
-    product_id: String,
-    site_id: String,
-    lot_number: String,
-    on_hand: f64,
-    status: String,
-    unit_cost: f64,
-    sync_ver: i64,
-    updated_at: String,
-}
+    let consumed = consume_exact_inventory_lots_in_tx(
+        tx,
+        tenant_id,
+        site_id,
+        product_id,
+        &allocations,
+        now,
+        Some(business_date),
+    )
+    .map_err(map_inventory_lots_error)?;
 
-fn enqueue_consumed_lots_sync_in_tx(
-    tx: &Transaction<'_>,
-    tenant_id: &str,
-    consumed_lot_ids: &HashSet<String>,
-    operation_id: &str,
-    idem_guard: &TxIdempotencyGuard<'_>,
-) -> Result<(), DbError> {
-    for lot_id in consumed_lot_ids {
-        let row: Option<ConsumedLotRow> = tx
-            .query_row(
-                "SELECT product_id, site_id, lot_number, on_hand, status, unit_cost,
-                        COALESCE(sync_version, 1), updated_at
-                 FROM inventory_lots
-                 WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
-                params![lot_id, tenant_id],
-                |r| {
-                    Ok(ConsumedLotRow {
-                        product_id: r.get(0)?,
-                        site_id: r.get(1)?,
-                        lot_number: r.get(2)?,
-                        on_hand: r.get(3)?,
-                        status: r.get(4)?,
-                        unit_cost: r.get(5)?,
-                        sync_ver: r.get(6)?,
-                        updated_at: r.get(7)?,
-                    })
-                },
-            )
-            .optional()?;
-        if let Some(ConsumedLotRow {
-            product_id,
-            site_id,
-            lot_number,
-            on_hand,
-            status,
-            unit_cost,
-            sync_ver,
-            updated_at,
-        }) = row
-        {
-            let data = json!({
-                "id": lot_id,
-                "tenantId": tenant_id,
-                "productId": product_id,
-                "siteId": site_id,
-                "lotNumber": lot_number,
-                "onHand": on_hand,
-                "status": status,
-                "unitCost": unit_cost,
-                "syncStatus": "pending",
-                "syncVersion": sync_ver,
-                "updatedAt": updated_at,
-            });
-            enqueue_sync_in_tx(
-                tx,
-                &EnqueueSyncArgs {
-                    tenant_id,
-                    entity_type: "inventory_lots",
-                    entity_id: lot_id,
-                    operation: "update",
-                    data: &data,
-                    operation_id: Some(operation_id),
-                    idempotency_key: Some(idem_guard.idempotency_key),
-                    device_id: Some(idem_guard.device_id),
-                },
-            )?;
+    let mut total_cents: i64 = 0;
+    for debit in consumed {
+        if debit.source_status != "active" {
+            return Err(conflict(
+                "LOT_STALE_STOCK",
+                "The selected lot is no longer sellable",
+            ));
         }
+        let line_cents = to_cents_i128(debit.total_cost)
+            .and_then(|c| i64::try_from(c).ok())
+            .filter(|&c| c.abs() <= MAX_SAFE_CENTS)
+            .ok_or_else(|| {
+                conflict(
+                    "LOT_COST_INVALID",
+                    "Lot sale cost is outside the exact supported cent range",
+                )
+            })?;
+        total_cents = checked_add_safe_cents(total_cents, line_cents, "LOT_COST_INVALID")?;
+        tx.execute(
+            "INSERT INTO sale_item_lots (
+                id, tenant_id, sale_item_id, lot_id, quantity, unit_cost,
+                total_cost_cents, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                sale_item_id,
+                debit.lot_id,
+                debit.quantity,
+                debit.unit_cost,
+                line_cents,
+                now,
+            ],
+        )?;
+        consumed_lot_ids.push(debit.lot_id);
     }
-    Ok(())
+
+    Ok(total_cents)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1863,6 +1895,7 @@ fn resolve_order_lines(
             tracks_stock: bool,
             tracks_lots: bool,
             tracks_serials: bool,
+            catalog_type: String,
             is_active: Option<i64>,
             price2: f64,
             price3: f64,
@@ -1871,7 +1904,8 @@ fn resolve_order_lines(
             .query_row(
                 "SELECT name, sku, cost, tax_rate, tax_kind, vat_rate_id,
                         sell_by_fraction, fraction_step, fraction_minimum,
-                        tracks_stock, tracks_lots, tracks_serials, is_active, price2, price3
+                        tracks_stock, tracks_lots, tracks_serials,
+                        COALESCE(catalog_type, 'standard'), is_active, price2, price3
                  FROM products
                  WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                 params![raw.product_id, tenant_id],
@@ -1889,9 +1923,10 @@ fn resolve_order_lines(
                         tracks_stock: r.get::<_, i64>(9)? != 0,
                         tracks_lots: r.get::<_, i64>(10)? != 0,
                         tracks_serials: r.get::<_, i64>(11)? != 0,
-                        is_active: r.get(12)?,
-                        price2: r.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
-                        price3: r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
+                        catalog_type: r.get(12)?,
+                        is_active: r.get(13)?,
+                        price2: r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
+                        price3: r.get::<_, Option<f64>>(15)?.unwrap_or(0.0),
                     })
                 },
             )
@@ -1916,6 +1951,7 @@ fn resolve_order_lines(
             tracks_stock,
             tracks_lots,
             tracks_serials,
+            catalog_type,
             is_active,
             price2: prod_price2,
             price3: prod_price3,
@@ -1926,6 +1962,20 @@ fn resolve_order_lines(
                 product_name: prod_name,
             }
             .into());
+        }
+        if catalog_type == "variant_parent" && tracks_stock {
+            return Err(RestaurantOrderError::BadRequest {
+                error_code: "PRODUCT_VARIANT_PARENT_NOT_SELLABLE",
+                message: "A variant matrix parent cannot be sold or hold stock".to_string(),
+                details: Some(json!({ "productId": raw.product_id })),
+            });
+        }
+        if !tracks_serials && raw.serial_ids.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Err(RestaurantOrderError::BadRequest {
+                error_code: "PRODUCT_SERIAL_SELECTION_NOT_ALLOWED",
+                message: "Serial numbers can only be assigned to serialized products".to_string(),
+                details: Some(json!({ "productId": raw.product_id })),
+            });
         }
 
         type UnitRow = (f64, f64, f64, f64, i64, Option<String>, Option<i64>);
@@ -1983,6 +2033,18 @@ fn resolve_order_lines(
             fraction_step,
             fraction_minimum,
         )?;
+        if tracks_serials && (equivalence - 1.0).abs() > QUANTITY_EPSILON {
+            return Err(RestaurantOrderError::BadRequest {
+                error_code: "PRODUCT_SERIAL_SELECTION_REQUIRED",
+                message: "Serialized products must be sold in their base unit".to_string(),
+                details: Some(json!({
+                    "productId": raw.product_id,
+                    "unitId": raw.unit_id,
+                    "equivalence": equivalence,
+                })),
+            });
+        }
+
         let normalized_qty = round_quantity_12(raw.quantity * equivalence);
         if !normalized_qty.is_finite() || normalized_qty <= 0.0 {
             return Err(CreateSaleError::QuantityNonPositive.into());
@@ -2319,14 +2381,6 @@ pub fn open_restaurant_check_tx(
                 details: None,
             }
         })?;
-    let (resolved_lines, subtotal, tax_amount) = resolve_order_lines(
-        conn,
-        args.tenant_id,
-        &locale.country_code,
-        args.items,
-        price_includes_tax,
-    )?;
-    let total = round_money(subtotal + tax_amount);
     let now = now_iso_utc();
     let sale_id = nanoid_21();
 
@@ -2339,6 +2393,14 @@ pub fn open_restaurant_check_tx(
             "Tenant locale changed while opening the restaurant check",
         ));
     }
+    let (resolved_lines, subtotal, tax_amount) = resolve_order_lines(
+        &tx,
+        args.tenant_id,
+        &locale.country_code,
+        args.items,
+        price_includes_tax,
+    )?;
+    let total = round_money(subtotal + tax_amount);
 
     if !is_module_active_for_tenant(&tx, args.tenant_id, "dine-in")? {
         return Err(RestaurantOrderError::Forbidden {
@@ -2560,7 +2622,7 @@ pub fn open_restaurant_check_tx(
     }
 
     // Insert sale_items, tax components, and inventory deductions.
-    let mut consumed_lot_ids: HashSet<String> = HashSet::new();
+    let mut consumed_lot_ids: Vec<String> = Vec::new();
     for line in &resolved_lines {
         tx.execute(
             "INSERT INTO sale_items (
@@ -2734,13 +2796,19 @@ pub fn open_restaurant_check_tx(
             )?;
         }
     }
-    enqueue_consumed_lots_sync_in_tx(
-        &tx,
-        args.tenant_id,
-        &consumed_lot_ids,
-        args.operation_id,
-        idem_guard,
-    )?;
+    if !consumed_lot_ids.is_empty() {
+        let mut evidence = Map::new();
+        evidence.insert("saleId".into(), json!(sale_id));
+        enqueue_inventory_lot_snapshots_in_tx(
+            &tx,
+            args.tenant_id,
+            idem_guard.device_id,
+            args.operation_id,
+            idem_guard.idempotency_key,
+            &consumed_lot_ids,
+            &evidence,
+        )?;
+    }
 
     // Deduct dish combos/bundles and modifier BOM ingredients.
     deduct_bundle_components_in_tx(
@@ -3360,13 +3428,6 @@ pub fn add_restaurant_round_tx(
                 details: None,
             }
         })?;
-    let (resolved_lines, added_subtotal, added_tax) = resolve_order_lines(
-        conn,
-        args.tenant_id,
-        &locale.country_code,
-        args.items,
-        price_includes_tax,
-    )?;
     let now = now_iso_utc();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -3378,6 +3439,13 @@ pub fn add_restaurant_round_tx(
             "Tenant locale changed while adding the restaurant round",
         ));
     }
+    let (resolved_lines, added_subtotal, added_tax) = resolve_order_lines(
+        &tx,
+        args.tenant_id,
+        &locale.country_code,
+        args.items,
+        price_includes_tax,
+    )?;
     if !is_module_active_for_tenant(&tx, args.tenant_id, "dine-in")? {
         return Err(RestaurantOrderError::Forbidden {
             error_code: "MODULE_NOT_ACTIVATED",
@@ -3694,7 +3762,7 @@ pub fn add_restaurant_round_tx(
         }
     }
 
-    let mut consumed_lot_ids: HashSet<String> = HashSet::new();
+    let mut consumed_lot_ids: Vec<String> = Vec::new();
     for line in &resolved_lines {
         tx.execute(
             "INSERT INTO sale_items (
@@ -3868,13 +3936,19 @@ pub fn add_restaurant_round_tx(
             )?;
         }
     }
-    enqueue_consumed_lots_sync_in_tx(
-        &tx,
-        args.tenant_id,
-        &consumed_lot_ids,
-        args.operation_id,
-        idem_guard,
-    )?;
+    if !consumed_lot_ids.is_empty() {
+        let mut evidence = Map::new();
+        evidence.insert("saleId".into(), json!(sale_id));
+        enqueue_inventory_lot_snapshots_in_tx(
+            &tx,
+            args.tenant_id,
+            idem_guard.device_id,
+            args.operation_id,
+            idem_guard.idempotency_key,
+            &consumed_lot_ids,
+            &evidence,
+        )?;
+    }
 
     deduct_bundle_components_in_tx(
         &tx,

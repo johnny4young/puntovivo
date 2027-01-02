@@ -216,6 +216,12 @@ fn is_trimmed_within(value: &str, max: usize) -> bool {
     (1..=max).contains(&js_string_len(value.trim()))
 }
 
+const JS_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+fn is_valid_version(v: i64) -> bool {
+    (1..=JS_MAX_SAFE_INTEGER).contains(&v)
+}
+
 impl OpenCheckInput {
     fn is_valid(&self) -> bool {
         !self.table_id.is_empty()
@@ -225,10 +231,9 @@ impl OpenCheckInput {
                 .into_iter()
                 .flatten()
                 .all(|label| is_trimmed_within(label, 80))
-            && self
-                .reservation
-                .as_ref()
-                .is_none_or(|r| is_trimmed_within(&r.id, 128) && r.expected_version >= 1)
+            && self.reservation.as_ref().is_none_or(|r| {
+                is_trimmed_within(&r.id, 128) && is_valid_version(r.expected_version)
+            })
             && are_diners_and_items_valid(&self.diners, &self.items, Some(self.guest_count))
     }
 }
@@ -237,7 +242,7 @@ impl AddRoundInput {
     fn is_valid(&self) -> bool {
         !self.table_id.is_empty()
             && !self.check_id.is_empty()
-            && self.expected_check_version >= 1
+            && is_valid_version(self.expected_check_version)
             && self
                 .round_label
                 .as_deref()
@@ -282,14 +287,33 @@ fn are_diners_and_items_valid(
                 && (0.0..=100.0).contains(&item.discount)
                 && item
                     .tax_rate
-                    .is_none_or(|r| r.is_finite() && (0.0..=100.0).contains(&r))
+                    .is_none_or(|r| r.is_finite() && (0.0..=400.0).contains(&r))
                 && item.tax_components.as_ref().is_none_or(|comps| {
-                    (1..=2).contains(&comps.len())
+                    let mut seen_vat_ids: HashSet<&str> = HashSet::new();
+                    (1..=4).contains(&comps.len())
                         && comps.iter().all(|c| {
-                            c.get("vatRateId")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| !s.is_empty())
+                            c.as_object().is_some_and(|obj| {
+                                obj.len() == 1
+                                    && obj
+                                        .get("vatRateId")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|s| !s.is_empty() && seen_vat_ids.insert(s))
+                            })
                         })
+                })
+                && item
+                    .serial_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.len() <= 100 && ids.iter().all(|id| !id.is_empty()))
+                && item
+                    .source_quotation_item_id
+                    .as_deref()
+                    .is_none_or(|id| !id.is_empty())
+                && item.modifier_groups.as_ref().is_none_or(|groups| {
+                    groups.len() <= 8
+                        && groups
+                            .iter()
+                            .all(|g| is_trimmed_within(&g.id, 128) && is_valid_version(g.version))
                 })
                 && item
                     .notes
@@ -314,7 +338,7 @@ fn are_diners_and_items_valid(
                             .into_iter()
                             .flatten()
                             .all(|id| is_trimmed_within(id, 128))
-                        && m.catalog_version.is_none_or(|v| v >= 1)
+                        && m.catalog_version.is_none_or(is_valid_version)
                         && seen_names.insert(m.name.trim().to_lowercase())
                 })
         })
@@ -872,7 +896,7 @@ impl SplitEqualInput {
     fn is_valid(&self) -> bool {
         !self.table_id.is_empty()
             && !self.check_id.is_empty()
-            && self.expected_check_version >= 1
+            && is_valid_version(self.expected_check_version)
             && (2..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&self.parts)
     }
 }
@@ -881,7 +905,7 @@ fn are_check_versions_valid(checks: &[CheckVersionView]) -> bool {
     (1..=RESTAURANT_REGROUP_MAX_ACCOUNTS).contains(&(checks.len() as i64))
         && checks
             .iter()
-            .all(|c| !c.check_id.is_empty() && c.version >= 1)
+            .all(|c| !c.check_id.is_empty() && is_valid_version(c.version))
 }
 
 /// Settles a failed command, answering with its stored result if it had committed.
@@ -1159,6 +1183,23 @@ impl RegroupChecksInput {
     }
 }
 
+fn regroup_accounts_have_explicit_check_id(raw: &Value) -> bool {
+    let Some(plan) = raw.get("plan").and_then(Value::as_object) else {
+        return true;
+    };
+    if plan.get("kind").and_then(Value::as_str) != Some("accounts") {
+        return true;
+    }
+    plan.get("accounts")
+        .and_then(Value::as_array)
+        .is_some_and(|accs| {
+            accs.iter().all(|acc| {
+                acc.as_object()
+                    .is_some_and(|obj| obj.contains_key("checkId"))
+            })
+        })
+}
+
 pub async fn regroup_checks(
     state: &AppState,
     ctx: &RequestContext,
@@ -1171,9 +1212,9 @@ pub async fn regroup_checks(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    let Some(parsed) =
-        parse_valid::<RegroupChecksInput>(&raw_for_hash, RegroupChecksInput::is_valid)
-    else {
+    let Some(parsed) = parse_valid::<RegroupChecksInput>(&raw_for_hash, |input| {
+        regroup_accounts_have_explicit_check_id(&raw_for_hash) && input.is_valid()
+    }) else {
         return ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::BadRequest,
             "Invalid restaurantServices.regroupChecks input",

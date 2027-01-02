@@ -1710,37 +1710,6 @@ pub fn build_restaurant_precheck(
     Ok(doc)
 }
 
-pub fn site_has_active_escpos_printer(
-    conn: &Connection,
-    tenant_id: &str,
-    caller_site_id: Option<&str>,
-    table_id: &str,
-) -> Result<bool, DbError> {
-    let Some(site_id) = caller_site_id else {
-        return Ok(false);
-    };
-    let found: Option<String> = conn
-        .query_row(
-            "SELECT sp.id
-             FROM restaurant_tables rt
-             INNER JOIN site_peripherals sp
-               ON sp.tenant_id = rt.tenant_id
-              AND sp.site_id = rt.site_id
-              AND sp.kind = 'printer'
-              AND sp.driver = 'escpos'
-              AND sp.is_active = 1
-             WHERE rt.id = ?1
-               AND rt.tenant_id = ?2
-               AND rt.site_id = ?3
-               AND rt.is_active = 1
-             LIMIT 1",
-            params![table_id, tenant_id, site_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
-}
-
 fn precheck_to_receipt_document(doc: &EscPosReceiptDocument) -> ReceiptDocument {
     ReceiptDocument {
         lines: doc

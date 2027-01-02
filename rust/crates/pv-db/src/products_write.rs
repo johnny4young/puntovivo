@@ -2436,6 +2436,17 @@ pub fn create_product_tx(
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+    let existing_sku_in_tx: Option<String> = tx
+        .query_row(
+            "SELECT id FROM products WHERE tenant_id = ?1 AND sku = ?2 LIMIT 1",
+            params![tenant_id, input.sku],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing_sku_in_tx.is_some() {
+        return Err(ProductWriteError::SkuConflict);
+    }
+
     if needs_default_unit_creation {
         let created_uid = get_or_create_default_unit_id_in_tx(&tx, tenant_id, &now)?;
         resolved_unit_assignments.push(ProductUnitAssignmentInput {
@@ -3332,6 +3343,16 @@ pub fn update_product_tx(
     let current =
         read_existing_product(&tx, tenant_id, &input.id)?.ok_or(ProductWriteError::NotFound)?;
 
+    if current.catalog_type == "variant_parent"
+        && (input.is_active == Some(true) || input.stock.is_some_and(|s| s.abs() > STOCK_EPSILON))
+    {
+        return Err(ProductWriteError::BadRequest {
+            error_code: Some("PRODUCT_VARIANT_PARENT_NOT_SELLABLE"),
+            message: "A variant matrix parent cannot be activated or hold stock".to_string(),
+            details: Some(json!({ "productId": input.id })),
+        });
+    }
+
     if (current.cost - existing.cost).abs() > 1e-9
         || (current.initial_cost - existing.initial_cost).abs() > 1e-9
     {
@@ -3341,6 +3362,21 @@ pub fn update_product_tx(
         return Err(ProductWriteError::StaleVersion {
             expected: input.version,
         });
+    }
+
+    if let Some(ref new_sku) = input.sku
+        && new_sku != &current.sku
+    {
+        let dup: Option<String> = tx
+            .query_row(
+                "SELECT id FROM products WHERE tenant_id = ?1 AND sku = ?2 LIMIT 1",
+                params![tenant_id, new_sku],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if dup.is_some() {
+            return Err(ProductWriteError::SkuConflict);
+        }
     }
 
     let active_after = input.is_active.unwrap_or(current.is_active);
@@ -3407,6 +3443,22 @@ pub fn update_product_tx(
         next_tracks_serials,
         requested_stock: input.stock,
     };
+    assert_bundle_inventory_policy(
+        &tx,
+        tenant_id,
+        &input.id,
+        next_tracks_stock,
+        next_tracks_lots,
+        next_tracks_serials,
+    )?;
+    assert_modifier_bom_inventory_policy(
+        &tx,
+        tenant_id,
+        &input.id,
+        next_tracks_stock,
+        next_tracks_lots,
+        next_tracks_serials,
+    )?;
     assert_update_inventory_identity_policy(&tx, &tx_transition)?;
     assert_update_lot_tracking_policy(&tx, &tx_transition, current_total)?;
     assert_update_stock_tracking_policy(&tx_transition, current_total)?;

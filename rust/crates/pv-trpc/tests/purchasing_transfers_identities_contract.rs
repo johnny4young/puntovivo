@@ -1193,3 +1193,249 @@ async fn pharmacy_recall_overlay_inherits_on_purchase_and_propagates_across_tran
         assert_eq!(dest_link, 1);
     }
 }
+
+#[tokio::test]
+async fn lot_cost_overflow_sub_epsilon_return_and_audit_rounding_parity() {
+    let shop = Shop::new(identities_fixture_sql());
+    let app = shop.router();
+    let manager = login_with_device(&app, "mgr@t.co").await;
+    let admin = login_with_device(&app, "adm@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    // 1. Role guards: cashier cannot create purchases; manager cannot void purchases.
+    let (st, _) = call_mutation(
+        &app,
+        &cashier,
+        "purchases.create",
+        &json!({
+            "providerId": "prov-1",
+            "items": [{
+                "productId": "prod-lot",
+                "unitId": "unit-ea",
+                "quantity": 1,
+                "costPerUnit": 10.0,
+                "lotReceipts": [{ "lotNumber": "ROLE-1", "expiresAt": "2029-12-31", "baseQuantity": 1 }]
+            }]
+        }),
+        40,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Carrying-value overflow on lot merge returns 409 CONFLICT LOT_COST_INVALID (not 400).
+    {
+        let db = shop.open_db();
+        db.execute(
+            "INSERT INTO inventory_lots (
+                id, tenant_id, site_id, product_id, lot_number, expires_at,
+                on_hand, unit_cost, carrying_value_cents, valuation_quantity, valuation_version,
+                status, received_at, created_at, updated_at
+             ) VALUES (
+                'lot-huge', 't', 's', 'prod-lot', 'HUGE-LOT', '2029-12-31',
+                1, 50000000000000.0, 5000000000000000, 1, 1,
+                'active', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+    }
+    let (st, overflow_body) = call_mutation(
+        &app,
+        &manager,
+        "purchases.create",
+        &json!({
+            "providerId": "prov-1",
+            "items": [{
+                "productId": "prod-lot",
+                "unitId": "unit-ea",
+                "quantity": 1,
+                "costPerUnit": 50000000000000.0,
+                "lotReceipts": [{ "lotNumber": "HUGE-LOT", "expiresAt": "2029-12-31", "baseQuantity": 1 }]
+            }]
+        }),
+        41,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "expected 409 CONFLICT: {overflow_body}"
+    );
+    assert_eq!(
+        overflow_body["error"]["data"]["errorCode"],
+        "LOT_COST_INVALID"
+    );
+
+    // 3. Sub-epsilon balance delta on lot-tracked purchase void preserves real lot cents
+    //    instead of overwriting with 0.
+    let (st, sub_pur) = call_mutation(
+        &app,
+        &manager,
+        "purchases.create",
+        &json!({
+            "providerId": "prov-1",
+            "items": [{
+                "productId": "prod-lot",
+                "unitId": "unit-ea",
+                "quantity": 0.0000005,
+                "costPerUnit": 2000000.0,
+                "lotReceipts": [{ "lotNumber": "SUB-EPS-1", "expiresAt": "2029-12-31", "baseQuantity": 0.0000005 }]
+            }]
+        }),
+        42,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "sub-epsilon purchase failed: {sub_pur}");
+    let sub_pur_id = sub_pur["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Manager is forbidden from voiding purchases (admin-only).
+    let (st, _) = call_mutation(
+        &app,
+        &manager,
+        "purchases.void",
+        &json!({ "id": sub_pur_id, "reason": "Not allowed for manager" }),
+        43,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Force site balance to 0.0 (within QUANTITY_EPSILON of 5e-7) so balance delta == 0.0
+    {
+        let db = shop.open_db();
+        db.execute(
+            "UPDATE inventory_balances SET on_hand = 0.0
+             WHERE tenant_id = 't' AND site_id = 's' AND product_id = 'prod-lot'",
+            [],
+        )
+        .unwrap();
+    }
+    let (st, void_body) = call_mutation(
+        &app,
+        &admin,
+        "purchases.void",
+        &json!({
+            "id": sub_pur_id,
+            "reason": "Sub-epsilon lot void"
+        }),
+        44,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "sub-epsilon void failed: {void_body}");
+    {
+        let db = shop.open_db();
+        let mov_cents: i64 = db
+            .query_row(
+                "SELECT inventory_value_delta_cents FROM inventory_movements
+                 WHERE tenant_id = 't' AND reference = ?1 AND type = 'return'
+                 ORDER BY rowid DESC LIMIT 1",
+                params![sub_pur_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mov_cents, -100, "sub-epsilon void must keep -100 lot cents");
+    }
+
+    // 4. Fractional transfer audit-log totals round to 3 decimals (matching Fastify).
+    {
+        let db = shop.open_db();
+        db.execute(
+            "INSERT INTO products (
+                id, tenant_id, name, sku, price, cost, sell_by_fraction,
+                tracks_stock, tracks_lots, tracks_serials, is_active, created_at, updated_at
+             ) VALUES (
+                'prod-frac', 't', 'Bulk Grain', 'FRAC-01', 10, 5, 1,
+                1, 0, 0, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+             VALUES ('ib-frac', 't', 's', 'prod-frac', 10.0)",
+            [],
+        )
+        .unwrap();
+    }
+    let (st, tr_create) = call_mutation(
+        &app,
+        &manager,
+        "transfers.create",
+        &json!({
+            "fromSiteId": "s",
+            "toSiteId": "s2",
+            "defer": true,
+            "items": [{ "productId": "prod-frac", "quantity": 1.2345 }]
+        }),
+        45,
+        Some("s"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "frac transfer create failed: {tr_create}"
+    );
+    let tr_id = tr_create["result"]["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let tr_item_id = tr_create["result"]["data"]["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, tr_recv) = call_mutation(
+        &app,
+        &manager,
+        "transfers.receive",
+        &json!({
+            "transferId": tr_id,
+            "lines": [{ "itemId": tr_item_id, "receivedQuantity": 1.0004 }]
+        }),
+        46,
+        Some("s2"),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "frac transfer receive failed: {tr_recv}"
+    );
+
+    {
+        let db = shop.open_db();
+        let create_after: String = db
+            .query_row(
+                "SELECT after FROM audit_logs
+                 WHERE tenant_id = 't' AND resource_id = ?1 AND action = 'transfer.create'",
+                params![tr_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let create_json: Value = serde_json::from_str(&create_after).unwrap();
+        assert_eq!(create_json["totalQuantity"], 1.235);
+
+        let (recv_before, recv_after, recv_meta): (String, String, String) = db
+            .query_row(
+                "SELECT before, after, metadata FROM audit_logs
+                 WHERE tenant_id = 't' AND resource_id = ?1 AND action = 'transfer.receive'",
+                params![tr_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let rb: Value = serde_json::from_str(&recv_before).unwrap();
+        let ra: Value = serde_json::from_str(&recv_after).unwrap();
+        let rm: Value = serde_json::from_str(&recv_meta).unwrap();
+        assert_eq!(rb["totalQuantityShipped"], 1.235);
+        assert_eq!(ra["totalQuantityReceived"], 1.0);
+        assert_eq!(rm["shortageQuantity"], 0.235);
+    }
+}

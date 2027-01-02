@@ -993,3 +993,194 @@ async fn optimistic_concurrency_and_tenant_isolation() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn unknown_nullable_fields_stripped_and_envelope_ignored_on_non_critical_writes() {
+    let shop = Shop::new("");
+    let app = shop.router();
+    let mgr = login_with_device(&app, "mgr@t.co").await;
+
+    // Unknown top-level keys with null values (e.g. spreading a read model) are stripped like Zod.
+    let (st, body) = call_mutation(
+        &app,
+        &mgr,
+        "products.create",
+        &json!({
+            "name": "Stripped Nulls Product",
+            "sku": "STRIP-01",
+            "price": 1500,
+            "categoryName": null,
+            "siteStock": null,
+            "variantParentId": null
+        }),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "create with unknown nulls failed: {body}"
+    );
+    let created_id = body["result"]["data"]["id"].as_str().unwrap().to_string();
+
+    // Known non-nullable fields with null must still return 400 BAD_REQUEST + zodError.
+    let (st, body) = call_mutation(
+        &app,
+        &mgr,
+        "products.create",
+        &json!({
+            "name": "Null Price",
+            "sku": "STRIP-02",
+            "price": null
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(body["error"]["data"]["zodError"].is_object());
+
+    // Update also strips unknown null keys (including siteId: null which is create-only).
+    let (st, body) = call_mutation(
+        &app,
+        &mgr,
+        "products.update",
+        &json!({
+            "id": created_id,
+            "version": 0,
+            "name": "Updated Stripped",
+            "categoryName": null,
+            "siteStock": null,
+            "siteId": null
+        }),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "update with unknown nulls failed: {body}"
+    );
+
+    // Non-critical products.update ignores raw x-puntovivo-envelope so reusing an idempotencyKey
+    // header never deduplicates/drops sync_outbox rows across separate updates.
+    let reused_env = json!({
+        "operationId": "reused-op-id",
+        "idempotencyKey": "reused-idem-key-12345",
+        "clientCreatedAt": "not-a-date"
+    })
+    .to_string();
+    for (ver, name) in [(1, "Env Update 1"), (2, "Env Update 2")] {
+        let req = Request::post("/api/trpc/products.update")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", mgr.token))
+            .header(header::COOKIE, &mgr.cookie)
+            .header("x-csrf-token", &mgr.csrf)
+            .header("x-device-id", &mgr.device_id)
+            .header("x-puntovivo-envelope", &reused_env)
+            .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
+            .body(Body::from(
+                json!({ "id": created_id, "version": ver, "name": name }).to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let db = shop.open_db();
+    let sync_updates: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sync_outbox
+             WHERE tenant_id = 't' AND entity_type = 'products'
+               AND entity_id = ?1 AND operation = 'update'",
+            params![created_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // 1st update (ver 0->1) + 2 envelope updates (1->2, 2->3) = 3 distinct sync_outbox rows
+    assert_eq!(sync_updates, 3);
+
+    let leaked_op: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM audit_logs
+             WHERE tenant_id = 't' AND resource_id = ?1 AND operation_id = 'reused-op-id'",
+            params![created_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(leaked_op, 0);
+}
+
+#[tokio::test]
+async fn bundle_modifier_bom_and_role_guards() {
+    let shop = Shop::new(
+        "INSERT INTO products (
+            id, tenant_id, name, sku, price, cost, tracks_stock, tracks_lots, tracks_serials,
+            is_active, version, created_at, updated_at
+         ) VALUES
+            ('p_bundle', 't', 'Combo', 'CMB-1', 100, 40, 0, 0, 0, 1, 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+            ('p_comp', 't', 'Ingrediente', 'ING-1', 20, 10, 1, 0, 0, 1, 0, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO product_bundle_components (
+            id, tenant_id, bundle_product_id, component_product_id, quantity, created_at, updated_at
+         ) VALUES (
+            'pbc-1', 't', 'p_bundle', 'p_comp', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+         );
+         INSERT INTO unit_x_product (id, product_id, unit_id, equivalence, price, is_base)
+         VALUES
+            ('ux-p-bundle', 'p_bundle', 'un', 1, 100, 1),
+            ('ux-p-comp', 'p_comp', 'un', 1, 20, 1);
+         INSERT INTO inventory_balances (id, tenant_id, site_id, product_id, on_hand)
+         VALUES ('ib-p-comp', 't', 's', 'p_comp', 5);",
+    );
+    let app = shop.router();
+    let mgr = login_with_device(&app, "mgr@t.co").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
+
+    // Cashier is forbidden from creating/updating products
+    let (st, _) = call_mutation(
+        &app,
+        &cashier,
+        "products.create",
+        &json!({ "name": "Nope", "sku": "NOPE-1" }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Bundle product cannot enable tracksStock
+    let (st, body) = call_mutation(
+        &app,
+        &mgr,
+        "products.update",
+        &json!({ "id": "p_bundle", "version": 0, "tracksStock": true }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "PRODUCT_BUNDLE_TRACKS_STOCK"
+    );
+
+    // Bundle component cannot enable tracksLots
+    let (st, body) = call_mutation(
+        &app,
+        &mgr,
+        "products.update",
+        &json!({ "id": "p_comp", "version": 0, "tracksLots": true }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "PRODUCT_BUNDLE_COMPONENT_CUSTODY"
+    );
+
+    // Stocked product cannot become a service item (tracksStock: false) while stock > 0
+    let (st, body) = call_mutation(
+        &app,
+        &mgr,
+        "products.update",
+        &json!({ "id": "p_comp", "version": 0, "tracksStock": false }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "expected BAD_REQUEST: {body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "PRODUCT_SERVICE_REQUIRES_ZERO_STOCK"
+    );
+}
