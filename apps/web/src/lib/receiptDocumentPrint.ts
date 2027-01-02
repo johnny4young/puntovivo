@@ -1,4 +1,4 @@
-import { openHtmlInPrintWindow } from './printWindow';
+import { openBlankPrintWindow, openHtmlInPrintWindow } from './printWindow';
 
 /** Popup features for printable documents; `openHtmlInPrintWindow` strips the
  *  opener-hardening flags because they would hide a blocked popup from us. */
@@ -31,6 +31,52 @@ export function escapeHtml(value: string): string {
         return char;
     }
   });
+}
+
+export interface PrintableBusinessIdentity {
+  companyName?: string | null | undefined;
+  companyTaxId?: string | null | undefined;
+  companyAddress?: string | null | undefined;
+  companyPhone?: string | null | undefined;
+  companyEmail?: string | null | undefined;
+}
+
+export function buildBusinessHeaderHtml(
+  identity: PrintableBusinessIdentity,
+  options: { fallbackBrand?: string | null | undefined; formatTaxId: (value: string) => string }
+): string {
+  const brand = identity.companyName?.trim() || options.fallbackBrand?.trim() || '';
+  const taxId = identity.companyTaxId?.trim() || '';
+  const address = identity.companyAddress?.trim() || '';
+  const phone = identity.companyPhone?.trim() || '';
+  const email = identity.companyEmail?.trim() || '';
+
+  const lines: string[] = [];
+  if (brand) {
+    lines.push(`<div class="brand">${escapeHtml(brand)}</div>`);
+  }
+  if (taxId) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(options.formatTaxId(taxId))}</div>`);
+  }
+  if (address) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(address)}</div>`);
+  }
+  if (phone) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(phone)}</div>`);
+  }
+  if (email) {
+    lines.push(`<div class="muted company-detail">${escapeHtml(email)}</div>`);
+  }
+  return lines.join('\n            ');
+}
+
+/**
+ * Pin 2 decimals across an entire totals summary whenever any row carries
+ * fractional cents, preventing 0-decimal currencies like COP from showing
+ * rounded components that fail to add up to the printed total.
+ */
+export function resolveSummaryFractionDigits(amounts: readonly number[]): number | undefined {
+  return amounts.some(amount => Math.round(amount * 100) % 100 !== 0) ? 2 : undefined;
 }
 
 /**
@@ -80,6 +126,7 @@ export function buildReceiptStyleTag(itemColumnRules: string): string {
             font-weight: 700;
           }
           .muted, .section-label { color: #475569; }
+          .company-detail { margin-top: 2px; }
           .section-label {
             display: block;
             margin-bottom: 4px;
@@ -174,15 +221,37 @@ export async function printHtmlDocument({
     return;
   }
 
-  let printWindow: Window | null;
+  let printWindow: Window | null = null;
   try {
-    // Keep synchronous HTML builders on the click handler's user-activation
-    // stack so browsers do not treat window.open as an unsolicited popup.
+    // Open the popup synchronously before any await so browsers keep the
+    // click's user activation even when cold i18n namespaces must load first.
     const htmlOrPromise = buildHtml({ autoPrint: true });
-    const html = typeof htmlOrPromise === 'string' ? htmlOrPromise : await htmlOrPromise;
-    printWindow = openHtmlInPrintWindow(html, {
-      features: windowFeatures,
-    });
+    if (typeof htmlOrPromise === 'string') {
+      printWindow = openHtmlInPrintWindow(htmlOrPromise, {
+        features: windowFeatures,
+      });
+    } else {
+      void htmlOrPromise.catch(() => undefined);
+      const reservedWindow = openBlankPrintWindow({ features: windowFeatures });
+      if (reservedWindow) {
+        try {
+          const html = await htmlOrPromise;
+          if (reservedWindow.closed) {
+            if (cancelledDialogIsSuccess) return;
+            throw new Error('Print window closed before document loaded');
+          }
+          printWindow = openHtmlInPrintWindow(html, {
+            features: windowFeatures,
+            targetWindow: reservedWindow,
+          });
+        } catch (error) {
+          if (!reservedWindow.closed) {
+            reservedWindow.close();
+          }
+          throw error;
+        }
+      }
+    }
   } catch {
     throw createError('unknown', unknownErrorMessage);
   }

@@ -11,6 +11,7 @@ import { TRPCError } from '@trpc/server';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import {
+  companies,
   orderItems,
   orders,
   purchaseItems,
@@ -316,5 +317,35 @@ export function getOrderRecord(db: Context['db'], tenantId: string, orderId: str
         remainingQuantity: item.quantity - receivedQuantity,
       };
     }),
+  };
+}
+
+/**
+ * Enrich a purchase order read with its requesting site's tenant-scoped
+ * company identity. Kept separate from `getOrderRecord` so write mutations
+ * (`create`, `submitDraft`, `void`) keep stable idempotency envelopes.
+ */
+export function getOrderRecordWithCompany(db: Context['db'], tenantId: string, orderId: string) {
+  const order = getOrderRecord(db, tenantId, orderId);
+  const company = db
+    .select({
+      companyName: companies.name,
+      companyTaxId: companies.taxId,
+      companyAddress: companies.address,
+      companyPhone: companies.phone,
+      companyEmail: companies.email,
+    })
+    .from(sites)
+    .innerJoin(companies, and(eq(companies.id, sites.companyId), eq(companies.tenantId, tenantId)))
+    .where(and(eq(sites.id, order.siteId), eq(sites.tenantId, tenantId)))
+    .get();
+
+  return {
+    ...order,
+    companyName: company?.companyName ?? null,
+    companyTaxId: company?.companyTaxId ?? null,
+    companyAddress: company?.companyAddress ?? null,
+    companyPhone: company?.companyPhone ?? null,
+    companyEmail: company?.companyEmail ?? null,
   };
 }

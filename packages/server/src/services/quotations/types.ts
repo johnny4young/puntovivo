@@ -166,6 +166,11 @@ export interface QuotationDetail {
   customerCreditLimit: number | null;
   siteId: string;
   siteName: string;
+  companyName: string | null;
+  companyTaxId: string | null;
+  companyAddress: string | null;
+  companyPhone: string | null;
+  companyEmail: string | null;
   subtotal: number;
   taxAmount: number;
   discountAmount: number;

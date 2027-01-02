@@ -78,7 +78,6 @@ export function QuotationDetailsModal({
     customer: t('details.customerKicker'),
     unnamedItem: t('details.columns.product'),
     subtotal: t('details.totals.subtotal'),
-    discount: t('details.totals.discount'),
     tax: t('details.totals.tax'),
     total: t('details.totals.total'),
     validity: t('details.validUntil'),
