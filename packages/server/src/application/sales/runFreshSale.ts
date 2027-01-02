@@ -130,6 +130,7 @@ import {
   insertFiscalIntentInTransaction,
   prepareSaleFiscalIntent,
 } from '../../services/fiscal/orchestrator/intents.js';
+import { resolveFiscalLineDiscountAmount } from '../../services/fiscal/orchestrator/tax-lines.js';
 import type { ResolvedLine } from '../../services/fiscal/orchestrator/types.js';
 import { linkPresentationToTender } from '../../services/payments/presentation.js';
 import {
@@ -207,6 +208,7 @@ export async function runFreshSale(
   ]);
   let resolvedItems = manualResolvedItems;
   let appliedPromotionQuote: PromotionCheckoutQuote | null = null;
+  let priceIncludesTax = manualResolvedItems.priceIncludesTax;
   if (input.promotionFingerprint) {
     if (input.status !== 'completed' || input.sourceQuotationId) {
       throwServerError({
@@ -221,6 +223,7 @@ export async function runFreshSale(
       .where(eq(tenants.id, ctx.tenantId))
       .get();
     const pricing = parsePricingSettings(tenantSettings?.settings);
+    priceIncludesTax = pricing.priceIncludesTax;
     appliedPromotionQuote = quotePromotions(ctx.db, {
       tenantId: ctx.tenantId,
       siteId: saleSiteId,
@@ -346,21 +349,32 @@ export async function runFreshSale(
   /** points this sale accrued (0 when the program is off). */
   let loyaltyPointsEarned = 0;
 
-  const fiscalLines: ResolvedLine[] = resolvedItems.rows.map((row, index) => ({
-    lineNumber: index + 1,
-    productId: row.productId,
-    productName: row.productName,
-    productSku: row.productSku,
-    quantity: row.quantity,
-    unitPrice: row.unitPrice,
-    discountAmount: roundMoney((roundMoney(row.unitPrice * row.quantity) * row.discount) / 100),
-    taxRate: row.taxRate,
-    taxKind: row.taxKind,
-    taxAmount: row.taxAmount,
-    taxComponents: row.taxComponents,
-    lineTotal: row.total,
-    unitStandardCode: row.unitStandardCode,
-  }));
+  const fiscalLines: ResolvedLine[] = resolvedItems.rows.map((row, index) => {
+    const promotionLine = appliedPromotionQuote?.lines[index];
+    return {
+      lineNumber: index + 1,
+      productId: row.productId,
+      productName: row.productName,
+      productSku: row.productSku,
+      quantity: row.quantity,
+      unitPrice: row.unitPrice,
+      discountAmount: resolveFiscalLineDiscountAmount({
+        unitPrice: row.unitPrice,
+        quantity: row.quantity,
+        discountPercent: row.discount,
+        lineTotal: row.total,
+        taxAmount: row.taxAmount,
+        priceIncludesTax,
+        hasPromotions: (promotionLine?.promotions.length ?? 0) > 0,
+      }),
+      taxRate: row.taxRate,
+      taxKind: row.taxKind,
+      taxAmount: row.taxAmount,
+      taxComponents: row.taxComponents,
+      lineTotal: row.total,
+      unitStandardCode: row.unitStandardCode,
+    };
+  });
   const preparedFiscalIntent =
     input.status === 'completed'
       ? await prepareSaleFiscalIntent({
@@ -637,6 +651,7 @@ export async function runFreshSale(
           saleNumber,
           customerId: resolvedCustomer.customerId,
           priceTier: appliedPriceTier,
+          priceIncludesTax,
           customerNameSnapshot: headerReceiptSnapshots.customerNameSnapshot,
           siteNameSnapshot: headerReceiptSnapshots.siteNameSnapshot,
           cashierNameSnapshot: headerReceiptSnapshots.cashierNameSnapshot,

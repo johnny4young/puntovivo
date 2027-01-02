@@ -25,6 +25,7 @@ import { assertTenantBusinessClockCurrent } from './pharmacy/business-clock.js';
 import { enqueueSyncInTransaction, type EnqueueSyncContext } from './sync/enqueue.js';
 import {
   calculateTaxComponentSnapshots,
+  distributeTaxComponentRemainder,
   type TaxComponentDefinition,
   type TaxComponentSnapshot,
 } from './tax-components.js';
@@ -41,6 +42,7 @@ export interface PromotionRuleInput {
   siteId?: string | null | undefined;
   productId?: string | null | undefined;
   categoryId?: string | null | undefined;
+  combineCategoryProducts?: boolean | undefined;
   customerId?: string | null | undefined;
   minQuantity: number;
   startsAt?: string | null | undefined;
@@ -49,6 +51,12 @@ export interface PromotionRuleInput {
   scheduleStartTime?: string | null | undefined;
   scheduleEndTime?: string | null | undefined;
   priority: number;
+  combinable: boolean;
+}
+
+export interface SettledLinePromotionGrant {
+  promotionId: string;
+  discountAmount: number;
   combinable: boolean;
 }
 
@@ -62,6 +70,18 @@ export interface PromotionPricingLine {
   manualDiscountRate: number;
   taxComponents: readonly TaxComponentDefinition[];
   tracksLots: boolean;
+  /** Optional per-line evaluation instant (e.g. restaurant round submittedAt). */
+  pricedAt?: string | undefined;
+  /** Optional per-line customer override for multi-check / whole-table quoting. */
+  customerId?: string | null | undefined;
+  /** Frozen sibling line already settled on another check of the same restaurant service. */
+  settled?: boolean | undefined;
+  /** Immutable promotion grants persisted on a settled sibling line. */
+  settledPromotions?: readonly SettledLinePromotionGrant[] | undefined;
+  /** Exact pre-promotion total reconstructed for a settled sibling line. */
+  settledPrePromoTotal?: number | undefined;
+  /** When false, line contributes to pools only and is excluded from quote output and fingerprint. */
+  includeInOutput?: boolean | undefined;
   /** Frozen allocations for a persisted draft; fresh carts omit this and use FEFO. */
   lotAllocations?: readonly {
     lotId: string;
@@ -163,10 +183,28 @@ function normalizeNullable(value: string | null | undefined): string | null {
   return value && value.trim().length > 0 ? value.trim() : null;
 }
 
+const SQLITE_UTC_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
+
+/** Normalize ISO-8601 offsets and SQLite CURRENT_TIMESTAMP strings to canonical UTC ISO-8601. */
+export function normalizeToUtcIso(value: string): string {
+  const trimmed = value.trim();
+  const candidate = SQLITE_UTC_TIMESTAMP_RE.test(trimmed)
+    ? `${trimmed.replace(' ', 'T')}Z`
+    : trimmed;
+  const epoch = Date.parse(candidate);
+  if (!Number.isFinite(epoch)) {
+    return trimmed;
+  }
+  return new Date(epoch).toISOString();
+}
+
 function normalizeTimestamp(value: string | null | undefined): string | null {
   const normalized = normalizeNullable(value);
   if (!normalized) return null;
-  const epoch = Date.parse(normalized);
+  const candidate = SQLITE_UTC_TIMESTAMP_RE.test(normalized)
+    ? `${normalized.replace(' ', 'T')}Z`
+    : normalized;
+  const epoch = Date.parse(candidate);
   if (!Number.isFinite(epoch)) {
     promotionError('PROMOTION_TARGET_INVALID', 'Promotion dates must be valid timestamps');
   }
@@ -214,7 +252,7 @@ export function isPromotionScheduledAt(
   const end = rule.scheduleEndTime;
   if ((!days || days.length === 0) && !start && !end) return true;
 
-  const date = new Date(nowIso);
+  const date = new Date(normalizeToUtcIso(nowIso));
   if (!Number.isFinite(date.getTime())) return false;
 
   let resolvedTz = timezone;
@@ -297,6 +335,7 @@ function normalizedRule(input: PromotionRuleInput) {
     siteId: normalizeNullable(input.siteId),
     productId: normalizeNullable(input.productId),
     categoryId: normalizeNullable(input.categoryId),
+    combineCategoryProducts: Boolean(input.combineCategoryProducts),
     customerId: normalizeNullable(input.customerId),
     minQuantity:
       ruleKind === 'nxm' && buyQuantity
@@ -356,6 +395,12 @@ function assertRuleShape(input: ReturnType<typeof normalizedRule>): void {
     promotionError(
       'PROMOTION_TARGET_INVALID',
       'A promotion may target a product or a category, not both'
+    );
+  }
+  if (input.combineCategoryProducts && !input.categoryId) {
+    promotionError(
+      'PROMOTION_TARGET_INVALID',
+      'Combining distinct products requires a category target'
     );
   }
   if (input.startsAt && input.endsAt && input.startsAt >= input.endsAt) {
@@ -944,6 +989,83 @@ function fingerprintQuote(
   return createHash('sha256').update(JSON.stringify(stable)).digest('hex');
 }
 
+function isRuleActiveAt(rule: PromotionRow, instantIso: string, timezone: string): boolean {
+  const epoch = Date.parse(instantIso);
+  if (!Number.isFinite(epoch)) return false;
+  if (rule.startsAt) {
+    const startEpoch = Date.parse(normalizeToUtcIso(rule.startsAt));
+    if (!Number.isFinite(startEpoch) || startEpoch > epoch) return false;
+  }
+  if (rule.endsAt) {
+    const endEpoch = Date.parse(normalizeToUtcIso(rule.endsAt));
+    if (!Number.isFinite(endEpoch) || endEpoch <= epoch) return false;
+  }
+  return isPromotionScheduledAt(rule, instantIso, timezone);
+}
+
+function poolKeyFor(rule: PromotionRow, line: PromotionPricingLine): string {
+  if (rule.categoryId && rule.combineCategoryProducts) {
+    return `cat:${rule.categoryId}`;
+  }
+  const unitEquiv =
+    line.quantity > 0 ? Math.round((line.normalizedQuantity / line.quantity) * 1e6) / 1e6 : 1;
+  return `prod:${line.productId}:eq:${unitEquiv}`;
+}
+
+function scaleLineToTargetTotal(
+  components: readonly TaxComponentDefinition[],
+  targetTotal: number
+): {
+  lineBase: number;
+  lineTax: number;
+  lineTotal: number;
+  components: TaxComponentSnapshot[];
+} {
+  const safeTotal = roundMoney(Math.max(0, targetTotal));
+  const totalRate = components.reduce((sum, component) => sum + component.taxRate, 0);
+  const lineBase = totalRate > 0 ? roundMoney(safeTotal / (1 + totalRate / 100)) : safeTotal;
+  const lineTax = roundMoney(safeTotal - lineBase);
+  const snapshots = distributeTaxComponentRemainder(
+    components.map(component => ({
+      ...component,
+      taxableAmount: lineBase,
+      taxAmount: totalRate > 0 ? roundMoney(lineBase * (component.taxRate / 100)) : 0,
+    })),
+    lineTax
+  );
+  return {
+    lineBase,
+    lineTax,
+    lineTotal: safeTotal,
+    components: snapshots,
+  };
+}
+
+function allocateProportional(budget: number, weights: readonly number[]): number[] {
+  const safeBudget = roundMoney(Math.max(0, budget));
+  const weightTotal = weights.reduce((sum, weight) => sum + Math.max(0, weight), 0);
+  if (safeBudget <= 0 || weightTotal <= 0) {
+    return weights.map(() => 0);
+  }
+  const effectiveBudget = roundMoney(Math.min(safeBudget, weightTotal));
+  let lastIndex = -1;
+  for (let i = 0; i < weights.length; i += 1) {
+    if (weights[i]! > 0) lastIndex = i;
+  }
+  if (lastIndex === -1) return weights.map(() => 0);
+  let allocated = 0;
+  return weights.map((rawWeight, index) => {
+    const weight = Math.max(0, rawWeight);
+    if (weight <= 0) return 0;
+    const share =
+      index === lastIndex
+        ? roundMoney(effectiveBudget - allocated)
+        : roundMoney((effectiveBudget * weight) / weightTotal);
+    allocated = roundMoney(allocated + share);
+    return Math.min(weight, Math.max(0, share));
+  });
+}
+
 /**
  * Resolve every active rule against a cart and recalculate tax from the
  * effective line discount. No writes. Expiry rules are conservative: FEFO
@@ -964,16 +1086,59 @@ export function quotePromotions(
     timezone?: string;
   }
 ): PromotionCheckoutQuote {
-  const nowIso = args.nowIso ?? new Date().toISOString();
+  const headerDiscount = roundMoney(args.headerDiscountAmount ?? 0);
+  if (args.lines.length === 0) {
+    const total = roundMoney(-headerDiscount);
+    if (total < 0) {
+      promotionError('PROMOTION_STATE_INVALID', 'Discounts exceed the quoted checkout total');
+    }
+    const totals = { subtotal: 0, taxAmount: 0, total, promotionDiscountAmount: 0 };
+    return { ...totals, lines: [], fingerprint: fingerprintQuote([], totals) };
+  }
+
+  const normalizedNow = normalizeToUtcIso(args.nowIso ?? new Date().toISOString());
+  const lineInstants = args.lines.map(line =>
+    line.pricedAt ? normalizeToUtcIso(line.pricedAt) : normalizedNow
+  );
+  const fallbackEpoch = Date.parse(normalizedNow);
+  let minEpoch = fallbackEpoch;
+  let maxEpoch = fallbackEpoch;
+  let hasFiniteEpoch = false;
+  for (const instant of lineInstants) {
+    const epoch = Date.parse(instant);
+    if (!Number.isFinite(epoch)) continue;
+    if (!hasFiniteEpoch) {
+      minEpoch = epoch;
+      maxEpoch = epoch;
+      hasFiniteEpoch = true;
+    } else {
+      if (epoch < minEpoch) minEpoch = epoch;
+      if (epoch > maxEpoch) maxEpoch = epoch;
+    }
+  }
+  const minInstant = Number.isFinite(minEpoch) ? new Date(minEpoch).toISOString() : normalizedNow;
+  const maxInstant = Number.isFinite(maxEpoch) ? new Date(maxEpoch).toISOString() : normalizedNow;
+
   const productIds = [...new Set(args.lines.map(line => line.productId))];
   const categoryIds = [
     ...new Set(args.lines.map(line => line.categoryId).filter((id): id is string => Boolean(id))),
+  ];
+  const distinctCustomerIds = [
+    ...new Set(
+      [args.customerId, ...args.lines.map(line => line.customerId)].filter(
+        (id): id is string => typeof id === 'string' && id.length > 0
+      )
+    ),
   ];
   const targetCondition = or(
     and(isNull(promotions.productId), isNull(promotions.categoryId)),
     ...(productIds.length > 0 ? [inArray(promotions.productId, productIds)] : []),
     ...(categoryIds.length > 0 ? [inArray(promotions.categoryId, categoryIds)] : [])
   );
+  const customerCondition =
+    distinctCustomerIds.length > 0
+      ? or(isNull(promotions.customerId), inArray(promotions.customerId, distinctCustomerIds))
+      : isNull(promotions.customerId);
   const tenant = db
     .select({ settings: tenants.settings })
     .from(tenants)
@@ -992,23 +1157,24 @@ export function quotePromotions(
       and(
         eq(promotions.tenantId, args.tenantId),
         eq(promotions.status, 'active'),
-        or(isNull(promotions.startsAt), lte(promotions.startsAt, nowIso)),
-        or(isNull(promotions.endsAt), gt(promotions.endsAt, nowIso)),
+        or(isNull(promotions.startsAt), lte(promotions.startsAt, maxInstant)),
+        or(isNull(promotions.endsAt), gt(promotions.endsAt, minInstant)),
         or(isNull(promotions.siteId), eq(promotions.siteId, args.siteId)),
-        args.customerId
-          ? or(isNull(promotions.customerId), eq(promotions.customerId, args.customerId))
-          : isNull(promotions.customerId),
+        customerCondition,
         targetCondition
       )
     )
     .orderBy(desc(promotions.priority), asc(promotions.createdAt), asc(promotions.id))
-    .all()
-    .filter(rule => isPromotionScheduledAt(rule, nowIso, timezone));
+    .all();
+  const sortedRules = [...rules].sort(candidateSort);
+  const ruleById = new Map(sortedRules.map(rule => [rule.id, rule]));
+  const loadedRuleIds = new Set(sortedRules.map(rule => rule.id));
+
   const businessType = tenantSettings.businessType;
   const pharmacyProductIds =
     businessType === 'pharmacy'
       ? new Set(productIds)
-      : productIds.length > 0 && rules.some(rule => rule.source === 'expiry')
+      : productIds.length > 0 && sortedRules.some(rule => rule.source === 'expiry')
         ? new Set(
             db
               .select({ productId: pharmacyProductProfiles.productId })
@@ -1027,23 +1193,49 @@ export function quotePromotions(
   const lotRemainders = new Map<string, number>();
   const lotsByProduct = new Map<string, ReturnType<typeof listLotsForProduct>>();
   for (const line of args.lines) {
-    if (!line.tracksLots || line.lotAllocations || lotsByProduct.has(line.productId)) continue;
+    if (
+      line.settled ||
+      !line.tracksLots ||
+      line.lotAllocations ||
+      lotsByProduct.has(line.productId)
+    )
+      continue;
     const lots = listLotsForProduct(db, {
       tenantId: args.tenantId,
       siteId: args.siteId,
       productId: line.productId,
       activeOnly: true,
-    }).filter(lot => !isLotExpiredAt(lot.expiresAt, nowIso, args.businessDate));
+    }).filter(lot => !isLotExpiredAt(lot.expiresAt, normalizedNow, args.businessDate));
     lotsByProduct.set(line.productId, lots);
     for (const lot of lots) lotRemainders.set(lot.id, lot.onHand);
   }
 
-  let subtotal = 0;
-  let taxAmount = 0;
-  let promotionDiscountAmount = 0;
-  const pricedLines: PromotionPricedLine[] = [];
-  const selections: Array<{ line: (typeof args.lines)[number]; selected: PromotionRow[] }> = [];
-  for (const line of args.lines) {
+  const settledGrantByLine: Array<Map<string, SettledLinePromotionGrant>> = args.lines.map(line => {
+    const map = new Map<string, SettledLinePromotionGrant>();
+    if (line.settled) {
+      for (const grant of line.settledPromotions ?? []) {
+        map.set(grant.promotionId, grant);
+      }
+    }
+    return map;
+  });
+
+  const computedBaselines = args.lines.map(line =>
+    calculateTaxComponentSnapshots({
+      components: line.taxComponents,
+      unitPrice: line.unitPrice,
+      quantity: line.quantity,
+      discountPercent: normalizeRate(line.manualDiscountRate),
+      priceIncludesTax: args.priceIncludesTax,
+    })
+  );
+
+  const baseCandidates: PromotionRow[][] = args.lines.map(() => []);
+  for (let i = 0; i < args.lines.length; i += 1) {
+    const line = args.lines[i]!;
+    if (line.settled) continue;
+    const lineInstant = lineInstants[i]!;
+    const lineCustomerId = line.customerId !== undefined ? line.customerId : args.customerId;
     const frozenLot =
       line.lotAllocations?.length === 1 &&
       line.lotAllocations[0]!.sellable &&
@@ -1057,28 +1249,42 @@ export function quotePromotions(
       frozenLot !== null ||
       (firstFefoLot !== null &&
         (lotRemainders.get(firstFefoLot.id) ?? 0) + 1e-9 >= line.normalizedQuantity);
-    const eligible = rules.filter(rule => {
-      if (rule.productId && rule.productId !== line.productId) return false;
-      if (rule.categoryId && rule.categoryId !== line.categoryId) return false;
-      if (line.quantity + 1e-9 < rule.minQuantity) return false;
-      if (rule.ruleKind === 'nxm') {
-        if (!rule.buyQuantity || !rule.payQuantity || rule.buyQuantity <= rule.payQuantity) {
-          return false;
-        }
-        if (Math.floor(line.quantity + 1e-9) < rule.buyQuantity) return false;
-      }
-      if (rule.ruleKind === 'fixed_amount' && !(rule.discountAmount && rule.discountAmount > 0)) {
-        return false;
-      }
-      if (rule.source === 'expiry') {
-        if (pharmacyProductIds.has(line.productId)) return false;
-        if (!line.tracksLots || !rule.sourceLotId) return false;
-        if (!firstLotCoversLine || qualifyingLotId !== rule.sourceLotId) return false;
-      }
-      return true;
-    });
-    const selected = selectCombination(eligible);
-    selections.push({ line, selected });
+
+    const manualRate = normalizeRate(line.manualDiscountRate);
+    const payableBase =
+      line.frozenDraftTotals !== undefined
+        ? line.frozenDraftTotals.lineTotal
+        : computedBaselines[i]!.lineTotal;
+    const isPayableLine =
+      line.quantity > 0 && line.unitPrice > 0 && manualRate < 100 && payableBase > 0;
+
+    // Exclude complimentary/zero-payable lines from promotion pools so they
+    // neither steal cheapest-unit NxM slots nor satisfy minQuantity thresholds.
+    baseCandidates[i] = isPayableLine
+      ? sortedRules.filter(rule => {
+          if (!isRuleActiveAt(rule, lineInstant, timezone)) return false;
+          if (rule.customerId && rule.customerId !== lineCustomerId) return false;
+          if (rule.productId && rule.productId !== line.productId) return false;
+          if (rule.categoryId && rule.categoryId !== line.categoryId) return false;
+          if (rule.ruleKind === 'nxm') {
+            if (!rule.buyQuantity || !rule.payQuantity || rule.buyQuantity <= rule.payQuantity) {
+              return false;
+            }
+          }
+          if (
+            rule.ruleKind === 'fixed_amount' &&
+            !(rule.discountAmount && rule.discountAmount > 0)
+          ) {
+            return false;
+          }
+          if (rule.source === 'expiry') {
+            if (pharmacyProductIds.has(line.productId)) return false;
+            if (!line.tracksLots || !rule.sourceLotId) return false;
+            if (!firstLotCoversLine || qualifyingLotId !== rule.sourceLotId) return false;
+          }
+          return true;
+        })
+      : [];
 
     // Advance the same virtual FEFO cursor the sale transaction will use so a
     // second line cannot reuse one lot's promotional stock.
@@ -1094,108 +1300,383 @@ export function quotePromotions(
     }
   }
 
-  // A fixed amount is granted once per sale, split across its lines by their pre-promotion total.
-  const fixedShares = new Map<string, number[]>();
-  for (const rule of rules) {
-    if (rule.ruleKind !== 'fixed_amount' || !rule.discountAmount) continue;
-    const weights = selections.map(({ line, selected }) =>
-      selected.some(candidate => candidate.id === rule.id)
-        ? Math.max(
-            0,
-            calculateTaxComponentSnapshots({
-              components: line.taxComponents,
-              unitPrice: line.unitPrice,
-              quantity: line.quantity,
-              discountPercent: normalizeRate(line.manualDiscountRate),
-              priceIncludesTax: args.priceIncludesTax,
-            }).lineTotal
-          )
-        : 0
+  const rulePoolMeetsThreshold = (rule: PromotionRow, qty: number): boolean => {
+    if (qty + 1e-9 < rule.minQuantity) return false;
+    if (rule.ruleKind === 'nxm') {
+      if (!rule.buyQuantity || Math.floor(qty + 1e-9) < rule.buyQuantity) return false;
+    }
+    return true;
+  };
+
+  // Fixed-point selection: disqualify one highest-ranked failing (rule, poolKey)
+  // per iteration so a failing higher-priority rule never drops a valid fallback.
+  const disqualified = new Set<string>();
+  const selectedByLine: PromotionRow[][] = args.lines.map(() => []);
+  const maxIterations = Math.max(2, sortedRules.length * args.lines.length + 2);
+  for (let iteration = 0; iteration < maxIterations; iteration += 1) {
+    const candidatePoolQty = new Map<string, number>();
+    for (let i = 0; i < args.lines.length; i += 1) {
+      const line = args.lines[i]!;
+      if (line.settled) {
+        const grants = settledGrantByLine[i]!;
+        for (const rule of sortedRules) {
+          if (!grants.has(rule.id)) continue;
+          const key = `${rule.id}::${poolKeyFor(rule, line)}`;
+          if (!disqualified.has(key)) {
+            candidatePoolQty.set(key, (candidatePoolQty.get(key) ?? 0) + line.quantity);
+          }
+        }
+      } else {
+        for (const rule of baseCandidates[i]!) {
+          const key = `${rule.id}::${poolKeyFor(rule, line)}`;
+          if (!disqualified.has(key)) {
+            candidatePoolQty.set(key, (candidatePoolQty.get(key) ?? 0) + line.quantity);
+          }
+        }
+      }
+    }
+    for (const [key, qty] of candidatePoolQty.entries()) {
+      const ruleId = key.slice(0, key.indexOf('::'));
+      const rule = ruleById.get(ruleId);
+      if (rule && !rulePoolMeetsThreshold(rule, qty)) {
+        disqualified.add(key);
+      }
+    }
+
+    for (let i = 0; i < args.lines.length; i += 1) {
+      const line = args.lines[i]!;
+      if (line.settled) {
+        selectedByLine[i] = [];
+        continue;
+      }
+      const eligible = baseCandidates[i]!.filter(
+        rule => !disqualified.has(`${rule.id}::${poolKeyFor(rule, line)}`)
+      );
+      selectedByLine[i] = selectCombination(eligible);
+    }
+
+    const selectedPoolQty = new Map<string, number>();
+    const openSelectedKeys = new Set<string>();
+    for (let i = 0; i < args.lines.length; i += 1) {
+      const line = args.lines[i]!;
+      if (line.settled) {
+        const grants = settledGrantByLine[i]!;
+        for (const rule of sortedRules) {
+          if (!grants.has(rule.id)) continue;
+          const key = `${rule.id}::${poolKeyFor(rule, line)}`;
+          selectedPoolQty.set(key, (selectedPoolQty.get(key) ?? 0) + line.quantity);
+        }
+      } else {
+        for (const rule of selectedByLine[i]!) {
+          const key = `${rule.id}::${poolKeyFor(rule, line)}`;
+          openSelectedKeys.add(key);
+          selectedPoolQty.set(key, (selectedPoolQty.get(key) ?? 0) + line.quantity);
+        }
+      }
+    }
+
+    const failing: Array<{ key: string; rule: PromotionRow; poolKey: string }> = [];
+    for (const key of openSelectedKeys) {
+      const sep = key.indexOf('::');
+      const ruleId = key.slice(0, sep);
+      const poolKey = key.slice(sep + 2);
+      const rule = ruleById.get(ruleId);
+      if (!rule) continue;
+      if (!rulePoolMeetsThreshold(rule, selectedPoolQty.get(key) ?? 0)) {
+        failing.push({ key, rule, poolKey });
+      }
+    }
+    if (failing.length === 0) break;
+    failing.sort(
+      (a, b) =>
+        candidateSort(a.rule, b.rule) ||
+        (a.poolKey < b.poolKey ? -1 : a.poolKey > b.poolKey ? 1 : 0)
     );
-    const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
-    if (weightTotal <= 0) continue;
-    const amount = roundMoney(rule.discountAmount);
-    let lastIndex = -1;
-    weights.forEach((weight, index) => {
-      if (weight > 0) lastIndex = index;
-    });
-    let allocated = 0;
-    fixedShares.set(
-      rule.id,
-      weights.map((weight, index) => {
-        if (weight <= 0) return 0;
-        const share =
-          index === lastIndex
-            ? roundMoney(amount - allocated)
-            : roundMoney((amount * weight) / weightTotal);
-        allocated = roundMoney(allocated + share);
-        return share;
-      })
-    );
+    disqualified.add(failing[0]!.key);
   }
 
-  for (const [lineIndex, { line, selected }] of selections.entries()) {
-    let effectiveDiscountRate = normalizeRate(line.manualDiscountRate);
-    let before =
-      selected.length === 0 && line.frozenDraftTotals
-        ? line.frozenDraftTotals
-        : calculateTaxComponentSnapshots({
-            components: line.taxComponents,
-            unitPrice: line.unitPrice,
-            quantity: line.quantity,
-            discountPercent: effectiveDiscountRate,
-            priceIncludesTax: args.priceIncludesTax,
-          });
-    const applications: AppliedPromotionSnapshot[] = [];
-    for (const [position, rule] of selected.entries()) {
-      let ruleRatePct = rule.discountPct;
-      if (rule.ruleKind === 'nxm' && rule.buyQuantity && rule.payQuantity) {
-        const cycles = Math.floor((line.quantity + 1e-9) / rule.buyQuantity);
-        const freeUnits = cycles * (rule.buyQuantity - rule.payQuantity);
-        if (freeUnits <= 0 || line.quantity <= 0) continue;
-        ruleRatePct = (freeUnits / line.quantity) * 100;
-      } else if (rule.ruleKind === 'fixed_amount' && rule.discountAmount) {
-        if (before.lineTotal <= 0) continue;
-        const share = fixedShares.get(rule.id)?.[lineIndex] ?? 0;
-        const targetOff = Math.min(before.lineTotal, share);
-        if (targetOff <= 0) continue;
-        ruleRatePct = (targetOff / before.lineTotal) * 100;
+  type OpenLineState = {
+    settled: false;
+    selectedIds: Set<string>;
+    usesExactTargetTotal: boolean;
+    effectiveDiscountRate: number;
+    before: {
+      lineBase: number;
+      lineTax: number;
+      lineTotal: number;
+      components: TaxComponentSnapshot[];
+    };
+    applications: AppliedPromotionSnapshot[];
+  };
+  type SettledLineState = {
+    settled: true;
+    effectiveDiscountRate: number;
+    beforeTotal: number;
+  };
+  type LineState = OpenLineState | SettledLineState;
+
+  const lineStates: LineState[] = args.lines.map((line, idx) => {
+    const manualRate = normalizeRate(line.manualDiscountRate);
+    const computedBaseline = computedBaselines[idx]!;
+    if (line.settled) {
+      let virtualTotal =
+        line.settledPrePromoTotal !== undefined
+          ? roundMoney(line.settledPrePromoTotal)
+          : computedBaseline.lineTotal;
+      let effectiveDiscountRate = manualRate;
+      for (const grant of line.settledPromotions ?? []) {
+        if (!loadedRuleIds.has(grant.promotionId)) {
+          const prevTotal = virtualTotal;
+          virtualTotal = roundMoney(Math.max(0, prevTotal - grant.discountAmount));
+          if (prevTotal > 0 && grant.discountAmount > 0) {
+            const impliedPct = Math.min(100, (grant.discountAmount / prevTotal) * 100);
+            effectiveDiscountRate = normalizeRate(
+              100 - ((100 - effectiveDiscountRate) * (100 - impliedPct)) / 100
+            );
+          }
+        }
       }
-      const nextRate = normalizeRate(
-        100 - ((100 - effectiveDiscountRate) * (100 - ruleRatePct)) / 100
-      );
-      const after = calculateTaxComponentSnapshots({
-        components: line.taxComponents,
-        unitPrice: line.unitPrice,
-        quantity: line.quantity,
-        discountPercent: nextRate,
-        priceIncludesTax: args.priceIncludesTax,
-      });
-      const discountAmount = roundMoney(Math.max(0, before.lineTotal - after.lineTotal));
-      if (discountAmount > 0) {
-        const snapshotPct =
-          rule.ruleKind === 'percentage'
-            ? rule.discountPct
-            : Math.min(100, Math.max(0.01, roundMoney(ruleRatePct)));
-        applications.push({
-          promotionId: rule.id,
-          promotionVersion: rule.version,
-          name: rule.name,
-          discountPct: snapshotPct,
-          discountAmount,
-          priority: rule.priority,
-          combinable: rule.combinable,
-          position,
-          source: rule.source,
-          sourceLotId: rule.sourceLotId,
-        });
-      }
-      effectiveDiscountRate = nextRate;
-      before = after;
+      return {
+        settled: true,
+        effectiveDiscountRate,
+        beforeTotal: virtualTotal,
+      };
     }
-    subtotal = roundMoney(subtotal + before.lineBase);
-    taxAmount = roundMoney(taxAmount + before.lineTax);
-    const linePromotionDiscount = applications.reduce(
+
+    const selected = selectedByLine[idx]!;
+    const hasSplitResidue = Boolean(
+      line.frozenDraftTotals && line.frozenDraftTotals.lineTotal !== computedBaseline.lineTotal
+    );
+    const before =
+      (selected.length === 0 || hasSplitResidue) && line.frozenDraftTotals
+        ? line.frozenDraftTotals
+        : computedBaseline;
+    return {
+      settled: false,
+      selectedIds: new Set(selected.map(rule => rule.id)),
+      usesExactTargetTotal: hasSplitResidue,
+      effectiveDiscountRate: manualRate,
+      before,
+      applications: [],
+    };
+  });
+
+  const allocatePoolShares = (
+    rawBudget: number,
+    memberIndices: readonly number[],
+    ruleId: string
+  ): Map<number, number> => {
+    const shares = new Map<number, number>();
+    const allWeights = memberIndices.map(idx => {
+      const state = lineStates[idx]!;
+      return Math.max(0, state.settled ? state.beforeTotal : state.before.lineTotal);
+    });
+    const canonical = allocateProportional(rawBudget, allWeights);
+    let alreadyGranted = 0;
+    let settledCanonical = 0;
+    const openIndices: number[] = [];
+    const openWeights: number[] = [];
+    for (let m = 0; m < memberIndices.length; m += 1) {
+      const idx = memberIndices[m]!;
+      const state = lineStates[idx]!;
+      if (state.settled) {
+        const grant = settledGrantByLine[idx]!.get(ruleId);
+        alreadyGranted = roundMoney(alreadyGranted + (grant?.discountAmount ?? 0));
+        settledCanonical = roundMoney(settledCanonical + canonical[m]!);
+      } else {
+        openIndices.push(idx);
+        openWeights.push(allWeights[m]!);
+      }
+    }
+    if (openIndices.length === 0) return shares;
+    if (roundMoney(alreadyGranted - settledCanonical) === 0) {
+      for (let m = 0; m < memberIndices.length; m += 1) {
+        const idx = memberIndices[m]!;
+        if (!lineStates[idx]!.settled) {
+          shares.set(idx, canonical[m]!);
+        }
+      }
+      return shares;
+    }
+    const remainingBudget = roundMoney(Math.max(0, rawBudget - alreadyGranted));
+    const openAllocated = allocateProportional(remainingBudget, openWeights);
+    for (let k = 0; k < openIndices.length; k += 1) {
+      shares.set(openIndices[k]!, openAllocated[k]!);
+    }
+    return shares;
+  };
+
+  const applyRuleToOpenLine = (
+    idx: number,
+    rule: PromotionRow,
+    ruleRatePct: number,
+    exactTargetOff?: number
+  ) => {
+    const line = args.lines[idx]!;
+    const state = lineStates[idx]!;
+    if (state.settled) return;
+    const nextRate = normalizeRate(
+      100 - ((100 - state.effectiveDiscountRate) * (100 - ruleRatePct)) / 100
+    );
+    const useExactTarget = state.usesExactTargetTotal || exactTargetOff !== undefined;
+    const after = useExactTarget
+      ? scaleLineToTargetTotal(
+          line.taxComponents,
+          exactTargetOff !== undefined
+            ? roundMoney(Math.max(0, state.before.lineTotal - exactTargetOff))
+            : roundMoney((state.before.lineTotal * (100 - ruleRatePct)) / 100)
+        )
+      : calculateTaxComponentSnapshots({
+          components: line.taxComponents,
+          unitPrice: line.unitPrice,
+          quantity: line.quantity,
+          discountPercent: nextRate,
+          priceIncludesTax: args.priceIncludesTax,
+        });
+    if (exactTargetOff !== undefined) {
+      state.usesExactTargetTotal = true;
+    }
+    const discountAmount = roundMoney(Math.max(0, state.before.lineTotal - after.lineTotal));
+    if (discountAmount > 0) {
+      const snapshotPct =
+        rule.ruleKind === 'percentage'
+          ? rule.discountPct
+          : Math.min(100, Math.max(0.01, roundMoney(ruleRatePct)));
+      state.applications.push({
+        promotionId: rule.id,
+        promotionVersion: rule.version,
+        name: rule.name,
+        discountPct: snapshotPct,
+        discountAmount,
+        priority: rule.priority,
+        combinable: rule.combinable,
+        position: state.applications.length,
+        source: rule.source,
+        sourceLotId: rule.sourceLotId,
+      });
+    }
+    state.effectiveDiscountRate = nextRate;
+    state.before = after;
+  };
+
+  for (const rule of sortedRules) {
+    const memberIndices: number[] = [];
+    for (let idx = 0; idx < args.lines.length; idx += 1) {
+      const state = lineStates[idx]!;
+      if (state.settled) {
+        if (settledGrantByLine[idx]!.has(rule.id)) memberIndices.push(idx);
+      } else if (state.selectedIds.has(rule.id)) {
+        memberIndices.push(idx);
+      }
+    }
+    if (memberIndices.length === 0) continue;
+
+    if (rule.ruleKind === 'percentage') {
+      for (const idx of memberIndices) {
+        if (!lineStates[idx]!.settled) {
+          applyRuleToOpenLine(idx, rule, rule.discountPct);
+        }
+      }
+    } else if (rule.ruleKind === 'fixed_amount' && rule.discountAmount) {
+      const shares = allocatePoolShares(roundMoney(rule.discountAmount), memberIndices, rule.id);
+      for (const idx of memberIndices) {
+        const state = lineStates[idx]!;
+        if (state.settled || state.before.lineTotal <= 0) continue;
+        const share = shares.get(idx) ?? 0;
+        const targetOff = Math.min(state.before.lineTotal, share);
+        if (targetOff <= 0) continue;
+        const ruleRatePct = (targetOff / state.before.lineTotal) * 100;
+        applyRuleToOpenLine(idx, rule, ruleRatePct, targetOff);
+      }
+    } else if (rule.ruleKind === 'nxm' && rule.buyQuantity && rule.payQuantity) {
+      const groups = new Map<string, number[]>();
+      for (const idx of memberIndices) {
+        const pk = poolKeyFor(rule, args.lines[idx]!);
+        const list = groups.get(pk) ?? [];
+        list.push(idx);
+        groups.set(pk, list);
+      }
+      for (const groupIndices of groups.values()) {
+        const poolQty = groupIndices.reduce((sum, idx) => sum + args.lines[idx]!.quantity, 0);
+        const cycles = Math.floor((poolQty + 1e-9) / rule.buyQuantity);
+        const freeUnits = cycles * (rule.buyQuantity - rule.payQuantity);
+        if (freeUnits <= 0) continue;
+
+        if (groupIndices.length === 1 && !lineStates[groupIndices[0]!]!.settled) {
+          const idx = groupIndices[0]!;
+          const line = args.lines[idx]!;
+          if (line.quantity <= 0) continue;
+          const ruleRatePct = (freeUnits / line.quantity) * 100;
+          applyRuleToOpenLine(idx, rule, ruleRatePct);
+          continue;
+        }
+
+        const unitEntries = groupIndices.map(idx => {
+          const line = args.lines[idx]!;
+          const state = lineStates[idx]!;
+          const netUnit = line.unitPrice * (1 - state.effectiveDiscountRate / 100);
+          const totalTaxRate = args.priceIncludesTax
+            ? 0
+            : line.taxComponents.reduce((sum, component) => sum + component.taxRate, 0);
+          return {
+            idx,
+            qty: line.quantity,
+            unitPrice: netUnit * (1 + totalTaxRate / 100),
+          };
+        });
+        unitEntries.sort((a, b) => a.unitPrice - b.unitPrice || a.idx - b.idx);
+        let remainingFree = freeUnits;
+        let rawPoolDiscount = 0;
+        for (const entry of unitEntries) {
+          if (remainingFree <= 1e-9) break;
+          const take = Math.min(remainingFree, entry.qty);
+          rawPoolDiscount += take * entry.unitPrice;
+          remainingFree -= take;
+        }
+        const totalPoolDiscount = roundMoney(rawPoolDiscount);
+        if (totalPoolDiscount <= 0) continue;
+
+        const shares = allocatePoolShares(totalPoolDiscount, groupIndices, rule.id);
+        for (const idx of groupIndices) {
+          const state = lineStates[idx]!;
+          if (state.settled || state.before.lineTotal <= 0) continue;
+          const share = shares.get(idx) ?? 0;
+          const targetOff = Math.min(state.before.lineTotal, share);
+          if (targetOff <= 0) continue;
+          const ruleRatePct = (targetOff / state.before.lineTotal) * 100;
+          applyRuleToOpenLine(idx, rule, ruleRatePct, targetOff);
+        }
+      }
+    }
+
+    // Advance settled lines' virtual totals so downstream combinable rules see exact bases.
+    for (const idx of memberIndices) {
+      const state = lineStates[idx]!;
+      if (!state.settled) continue;
+      const grant = settledGrantByLine[idx]!.get(rule.id);
+      if (!grant) continue;
+      const prevTotal = state.beforeTotal;
+      state.beforeTotal = roundMoney(Math.max(0, prevTotal - grant.discountAmount));
+      if (prevTotal > 0 && grant.discountAmount > 0) {
+        const impliedPct = Math.min(100, (grant.discountAmount / prevTotal) * 100);
+        state.effectiveDiscountRate = normalizeRate(
+          100 - ((100 - state.effectiveDiscountRate) * (100 - impliedPct)) / 100
+        );
+      }
+    }
+  }
+
+  let subtotal = 0;
+  let taxAmount = 0;
+  let promotionDiscountAmount = 0;
+  const pricedLines: PromotionPricedLine[] = [];
+  for (let idx = 0; idx < args.lines.length; idx += 1) {
+    const line = args.lines[idx]!;
+    const state = lineStates[idx]!;
+    if (state.settled || line.includeInOutput === false) continue;
+    subtotal = roundMoney(subtotal + state.before.lineBase);
+    taxAmount = roundMoney(taxAmount + state.before.lineTax);
+    const linePromotionDiscount = state.applications.reduce(
       (sum, promotion) => roundMoney(sum + promotion.discountAmount),
       0
     );
@@ -1204,16 +1685,15 @@ export function quotePromotions(
       lineKey: line.lineKey,
       productId: line.productId,
       manualDiscountRate: normalizeRate(line.manualDiscountRate),
-      effectiveDiscountRate,
-      lineBase: before.lineBase,
-      lineTax: before.lineTax,
-      lineTotal: before.lineTotal,
-      taxComponents: before.components,
+      effectiveDiscountRate: state.effectiveDiscountRate,
+      lineBase: state.before.lineBase,
+      lineTax: state.before.lineTax,
+      lineTotal: state.before.lineTotal,
+      taxComponents: state.before.components,
       promotionDiscountAmount: linePromotionDiscount,
-      promotions: applications,
+      promotions: state.applications,
     });
   }
-  const headerDiscount = roundMoney(args.headerDiscountAmount ?? 0);
   const total = roundMoney(subtotal + taxAmount - headerDiscount);
   if (total < 0) {
     promotionError('PROMOTION_STATE_INVALID', 'Discounts exceed the quoted checkout total');

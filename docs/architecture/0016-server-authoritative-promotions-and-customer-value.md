@@ -35,6 +35,35 @@ same ticket.
   targets combine with AND semantics. Product and category are mutually
   exclusive. Priority descends first, specificity breaks ties, and an exclusive
   rule stops further combination.
+- Promotion rules support percentage, fixed-amount (once per sale or restaurant
+  service), and NxM (such as 2-for-1 or 3-for-2) discounts, plus optional
+  recurring weekday/time-of-day windows evaluated in the business time zone.
+- Quantity thresholds (`minQuantity`) and NxM cycles pool across matching lines
+  by product and sale-unit equivalence (`prod:<productId>:eq:<equiv>`), so
+  multiple restaurant rounds or duplicate POS lines accumulate together without
+  mixing distinct packaging units (such as a six-pack and a single bottle). When
+  a category-targeted rule enables `combineCategoryProducts`, distinct products
+  in that category share one pool (`cat:<categoryId>`) and NxM discounts the
+  cheapest unit(s) free.
+- Restaurant draft lines evaluate date windows and recurring schedules at each
+  line's round submission instant (`restaurant_rounds.submitted_at`, falling
+  back to `restaurant_check_lines.created_at`) normalized to canonical UTC,
+  rather than at payment time; lot-expiry safety checks still use checkout time.
+  Rules with `startsAt = null` carry no lower time bound and apply to all open
+  orders; operators who want a timed launch or Happy Hour set `startsAt` or a
+  recurring schedule.
+- Restaurant checks belonging to the same table service quote across all open
+  and settled checks of that service so splitting a check never drops pooled
+  benefits or duplicates a fixed-amount discount. Canonical allocation keeps
+  per-check totals and fingerprints invariant to settlement order. Settled
+  sibling checks remain frozen at their persisted `sale_item_promotions`
+  snapshots (no retroactive subsidy from checks settled at full price); fully
+  refunded settled checks (`return_state = 'refunded'`) leave the pool while
+  partially refunded checks remain frozen.
+- Restaurant prechecks (`getPrecheck`, `printPrecheck`) run the same server
+  promotion quote over open table checks, compute the voluntary suggested tip on
+  the post-promotion base, and present promotion savings as an informational
+  already-included line.
 - Manual discount applies first and remains the manager-approval input.
   Promotions apply sequentially to the remaining line value. The existing
   effective discount stays readable for returns and legacy clients, while the
@@ -94,9 +123,10 @@ same ticket.
 - Customer-value sale, return, and void effects are traceable and replay-safe,
   while provider-side card refunds remain external evidence rather than a
   claimed transfer.
-- Percentage rules are the current explicit promotion vocabulary. This
-  decision does not imply coupons, buy-X-get-Y, vendor-funded settlement, or
-  regulated pharmacy discount policy.
+- Percentage, fixed-amount, and NxM rules with recurring schedules and optional
+  category pooling form the explicit promotion vocabulary. This decision does
+  not imply coupons, vendor-funded settlement, or regulated pharmacy discount
+  policy.
 - Local sync intent and manual-conflict classification do not by themselves
   prove causal multi-device apply or remote convergence.
 
@@ -116,9 +146,11 @@ same ticket.
 
 ## Verification evidence
 
-- `packages/server/src/__tests__/promotions.test.ts` pins lifecycle, targeting,
-  ordering, fingerprints, compatibility, lot and pharmacy boundaries, frozen
-  snapshots, tenant isolation, and concurrency.
+- `packages/server/src/__tests__/promotions.test.ts`, `promotions-v2.test.ts`,
+  and `restaurant-promotions.test.ts` pin lifecycle, targeting, ordering,
+  fingerprints, compatibility, lot and pharmacy boundaries, per-round timestamps,
+  cross-line and category pooling, split-check settlement-order invariance,
+  precheck parity, frozen snapshots, tenant isolation, and concurrency.
 - `packages/server/src/__tests__/customer-value-tenders.test.ts` pins mixed
   tenders, final-balance races, draft completion, partial/final returns, void,
   replay, ledger parity, privacy, accounting, and sync evidence.

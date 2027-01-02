@@ -44,6 +44,9 @@ export const promotions = sqliteTable(
     siteId: text('site_id').references(() => sites.id, { onDelete: 'restrict' }),
     productId: text('product_id').references(() => products.id, { onDelete: 'restrict' }),
     categoryId: text('category_id').references(() => categories.id, { onDelete: 'restrict' }),
+    combineCategoryProducts: integer('combine_category_products', { mode: 'boolean' })
+      .notNull()
+      .default(false),
     customerId: text('customer_id').references(() => customers.id, { onDelete: 'restrict' }),
     minQuantity: real('min_quantity').notNull().default(1),
     startsAt: text('starts_at'),

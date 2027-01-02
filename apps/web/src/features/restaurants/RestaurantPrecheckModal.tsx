@@ -35,6 +35,12 @@ interface PrecheckPrintDoc {
     productName: string;
     quantity: number;
     total: number;
+    promotionDiscountAmount?: number;
+    promotions?: Array<{
+      promotionId?: string;
+      name: string;
+      discountAmount: number;
+    }>;
     modifiers: Array<{
       name: string;
       quantity: number;
@@ -43,6 +49,7 @@ interface PrecheckPrintDoc {
   }>;
   subtotal: number;
   taxAmount: number;
+  promotionDiscountAmount?: number;
   discountAmount: number;
   serviceChargeAmount: number;
   baseTotal: number;
@@ -70,12 +77,28 @@ function buildPrecheckPrintHtml(
               })
               .join(' · ')}</div>`
           : '';
-      return `<div class="row"><div><div><strong>${escapeHtml(String(item.quantity))} × ${escapeHtml(item.productName)}</strong></div>${modsHtml}</div><div>${escapeHtml(formatCurrency(item.total))}</div></div>`;
+      const promosHtml =
+        (item.promotions ?? []).length > 0
+          ? (item.promotions ?? [])
+              .map(promo => {
+                const text = options.isEnglish
+                  ? `Promo: ${promo.name} (-${formatCurrency(promo.discountAmount)} included)`
+                  : `Promo: ${promo.name} (-${formatCurrency(promo.discountAmount)} incluido)`;
+                return `<div class="mods">${escapeHtml(text)}</div>`;
+              })
+              .join('')
+          : '';
+      return `<div class="row"><div><div><strong>${escapeHtml(String(item.quantity))} × ${escapeHtml(item.productName)}</strong></div>${modsHtml}${promosHtml}</div><div>${escapeHtml(formatCurrency(item.total))}</div></div>`;
     })
     .join('');
+  const promoSavings = doc.promotionDiscountAmount ?? 0;
+  const promoSavingsHtml =
+    promoSavings > 0
+      ? `<div class="hr"></div><div class="row"><span>${escapeHtml(options.labels.promotionSavings ?? '')}</span><span>${escapeHtml(formatCurrency(promoSavings))}</span></div>`
+      : '';
   const notice = options.isEnglish ? doc.voluntaryTipNoticeEn : doc.voluntaryTipNoticeEs;
   const script = options.autoPrint ? '<script>window.onload=()=>window.print();</script>' : '';
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(doc.tableName)}</title><style>body{font-family:ui-monospace,monospace;max-width:300px;margin:0 auto;padding:12px;color:#111;font-size:12px}.c{text-align:center}.b{font-weight:700}.hr{border-top:1px dashed #666;margin:8px 0}.row{display:flex;justify-content:space-between;gap:8px;margin:4px 0}.mods{font-size:11px;color:#444}</style></head><body><div class="c b">${escapeHtml(doc.tenantName)}</div><div class="c">${escapeHtml(doc.siteName)}</div><div class="hr"></div><div class="c b">${escapeHtml(options.labels.badge ?? '')}</div><div>${escapeHtml(doc.tableName)} · ${escapeHtml(doc.saleNumbers.join(', '))}</div><div class="hr"></div>${rowsHtml}<div class="hr"></div><div class="row"><span>${escapeHtml(options.labels.subtotal ?? '')}</span><span>${escapeHtml(formatCurrency(doc.subtotal))}</span></div>${doc.taxAmount > 0 ? `<div class="row"><span>${escapeHtml(options.labels.taxes ?? '')}</span><span>${escapeHtml(formatCurrency(doc.taxAmount))}</span></div>` : ''}${doc.discountAmount > 0 ? `<div class="row"><span>${escapeHtml(options.labels.discount ?? '')}</span><span>-${escapeHtml(formatCurrency(doc.discountAmount))}</span></div>` : ''}${doc.serviceChargeAmount > 0 ? `<div class="row"><span>${escapeHtml(options.labels.serviceCharge ?? '')}</span><span>${escapeHtml(formatCurrency(doc.serviceChargeAmount))}</span></div>` : ''}<div class="row b"><span>${escapeHtml(options.labels.baseTotal ?? '')}</span><span>${escapeHtml(formatCurrency(doc.baseTotal))}</span></div><div class="row"><span>${escapeHtml(options.labels.tip ?? '')}</span><span>${escapeHtml(formatCurrency(doc.suggestedTipAmount))}</span></div><div class="row b"><span>${escapeHtml(options.labels.totalWithTip ?? '')}</span><span>${escapeHtml(formatCurrency(doc.totalWithTip))}</span></div><div class="hr"></div><div class="c" style="font-size:11px">${escapeHtml(notice)}</div>${script}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(doc.tableName)}</title><style>body{font-family:ui-monospace,monospace;max-width:300px;margin:0 auto;padding:12px;color:#111;font-size:12px}.c{text-align:center}.b{font-weight:700}.hr{border-top:1px dashed #666;margin:8px 0}.row{display:flex;justify-content:space-between;gap:8px;margin:4px 0}.mods{font-size:11px;color:#444}</style></head><body><div class="c b">${escapeHtml(doc.tenantName)}</div><div class="c">${escapeHtml(doc.siteName)}</div><div class="hr"></div><div class="c b">${escapeHtml(options.labels.badge ?? '')}</div><div>${escapeHtml(doc.tableName)} · ${escapeHtml(doc.saleNumbers.join(', '))}</div><div class="hr"></div>${rowsHtml}<div class="hr"></div><div class="row"><span>${escapeHtml(options.labels.subtotal ?? '')}</span><span>${escapeHtml(formatCurrency(doc.subtotal))}</span></div>${doc.taxAmount > 0 ? `<div class="row"><span>${escapeHtml(options.labels.taxes ?? '')}</span><span>${escapeHtml(formatCurrency(doc.taxAmount))}</span></div>` : ''}${doc.discountAmount > 0 ? `<div class="row"><span>${escapeHtml(options.labels.discount ?? '')}</span><span>-${escapeHtml(formatCurrency(doc.discountAmount))}</span></div>` : ''}${doc.serviceChargeAmount > 0 ? `<div class="row"><span>${escapeHtml(options.labels.serviceCharge ?? '')}</span><span>${escapeHtml(formatCurrency(doc.serviceChargeAmount))}</span></div>` : ''}<div class="row b"><span>${escapeHtml(options.labels.baseTotal ?? '')}</span><span>${escapeHtml(formatCurrency(doc.baseTotal))}</span></div><div class="row"><span>${escapeHtml(options.labels.tip ?? '')}</span><span>${escapeHtml(formatCurrency(doc.suggestedTipAmount))}</span></div><div class="row b"><span>${escapeHtml(options.labels.totalWithTip ?? '')}</span><span>${escapeHtml(formatCurrency(doc.totalWithTip))}</span></div>${promoSavingsHtml}<div class="hr"></div><div class="c" style="font-size:11px">${escapeHtml(notice)}</div>${script}</body></html>`;
 }
 
 interface RestaurantPrecheckModalProps {
@@ -112,6 +135,7 @@ export function RestaurantPrecheckModal({
           badge: t('restaurants:precheck.nonFiscalBadge'),
           subtotal: t('restaurants:precheck.subtotal'),
           taxes: t('restaurants:precheck.taxes'),
+          promotionSavings: t('restaurants:precheck.promotionSavings'),
           discount: t('restaurants:precheck.discount'),
           serviceCharge: t('restaurants:precheck.serviceCharge'),
           baseTotal: t('restaurants:precheck.baseTotal'),
@@ -237,6 +261,14 @@ export function RestaurantPrecheckModal({
                           .join(' · ')}
                       </p>
                     )}
+                    {(item.promotions ?? []).map(promo => (
+                      <p key={promo.promotionId} className="text-xs font-medium text-success-700">
+                        {t('restaurants:precheck.itemPromo', {
+                          name: promo.name,
+                          amount: formatCurrency(promo.discountAmount),
+                        })}
+                      </p>
+                    ))}
                   </div>
                   <span className="shrink-0 font-semibold tabular-nums text-fg1">
                     {formatCurrency(item.total)}
@@ -289,6 +321,18 @@ export function RestaurantPrecheckModal({
                 </dd>
               </div>
             </dl>
+
+            {(data.promotionDiscountAmount ?? 0) > 0 && (
+              <div
+                className="flex items-center justify-between rounded-lg border border-success-200 bg-success-50 px-3 py-2 text-xs font-medium text-success-800"
+                data-testid="precheck-promotion-savings"
+              >
+                <span>{t('restaurants:precheck.promotionSavings')}</span>
+                <span className="font-semibold tabular-nums">
+                  {formatCurrency(data.promotionDiscountAmount ?? 0)}
+                </span>
+              </div>
+            )}
 
             <p
               className="rounded-lg border border-line bg-surface p-3 text-xs text-fg2"

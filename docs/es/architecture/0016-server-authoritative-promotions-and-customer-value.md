@@ -28,6 +28,33 @@ final. Devolver/anular distingue valor usado y puntos ganados por el mismo ticke
 - Destinos nullable de producto/categoría, sede, cliente, tiempo y mínimo combinan
   con AND. Producto/categoría son excluyentes. Prioridad descendente, luego
   especificidad; una regla exclusiva detiene combinación.
+- Las reglas admiten porcentaje, monto fijo (una vez por venta o servicio de
+  mesa) y NxM (como 2×1 o 3×2), además de horarios recurrentes por día y hora
+  evaluados en la zona horaria del negocio.
+- Los mínimos (`minQuantity`) y ciclos NxM agrupan líneas equivalentes por
+  producto y equivalencia de unidad (`prod:<productId>:eq:<equiv>`), de modo que
+  varias rondas de mesa o líneas repetidas en caja suman juntas sin mezclar
+  empaques distintos. Si una regla por categoría activa
+  `combineCategoryProducts`, los distintos productos de esa categoría comparten
+  bolsa (`cat:<categoryId>`) y NxM descuenta las unidades más económicas.
+- En mesas de restaurante, las ventanas de fechas y horarios recurrentes se
+  evalúan con la hora de envío de cada ronda (`restaurant_rounds.submitted_at` o
+  `restaurant_check_lines.created_at`) normalizada a UTC, no con la hora de
+  pago; el vencimiento de lotes sigue verificándose al cobrar. Las reglas con
+  `startsAt = null` no tienen límite inferior y cubren pedidos abiertos; para
+  lanzamientos con hora de inicio o Happy Hour se configura `startsAt` o un
+  horario recurrente.
+- Las cuentas abiertas y cobradas de un mismo servicio de mesa se cotizan juntas
+  para que dividir la cuenta no pierda beneficios agrupados ni duplique montos
+  fijos. El reparto canónico mantiene totales y fingerprints invariantes al orden
+  de cobro. Las cuentas hermanas ya cobradas permanecen congeladas en sus
+  instantáneas `sale_item_promotions` (sin subsidiar retroactivamente pedidos
+  posteriores si se cobraron a precio pleno); las reembolsadas por completo
+  (`return_state = 'refunded'`) salen de la bolsa mientras las reembolsadas
+  parcialmente siguen congeladas.
+- La precuenta (`getPrecheck`, `printPrecheck`) ejecuta la misma cotización de
+  promociones del servidor, calcula la propina voluntaria sobre la base
+  promocionada y muestra el ahorro como línea informativa ya incluida.
 - Descuento manual primero, todavía sujeto a aprobación. Promociones reducen
   secuencialmente el remanente. Descuento efectivo sigue legible para retornos/
   clientes antiguos; tasa manual y cada aplicación se congelan separadamente.
@@ -72,7 +99,8 @@ final. Devolver/anular distingue valor usado y puntos ganados por el mismo ticke
 - Venta conserva intención manual y regla/versión exacta por línea.
 - Venta, retorno y anulación de valor son trazables y seguros al repetir;
   reembolso de tarjeta sigue evidencia externa, no transferencia afirmada.
-- Solo se declaran reglas porcentuales. No implica cupones, compra-X-lleva-Y,
+- El vocabulario explícito abarca reglas de porcentaje, monto fijo y NxM con
+  horarios recurrentes y combinación opcional por categoría. No implica cupones,
   liquidación financiada por proveedor ni descuentos farmacéuticos regulados.
 - Intención sync y clasificación manual no prueban aplicación causal ni convergencia remota.
 
@@ -89,8 +117,11 @@ final. Devolver/anular distingue valor usado y puntos ganados por el mismo ticke
 
 ## Evidencia de verificación
 
-- `packages/server/src/__tests__/promotions.test.ts` fija ciclo, destinos,
-  orden, fingerprint, compatibilidad, lotes/farmacia, instantáneas, negocio y concurrencia.
+- `packages/server/src/__tests__/promotions.test.ts`, `promotions-v2.test.ts` y
+  `restaurant-promotions.test.ts` fijan ciclo, destinos, orden, fingerprint,
+  compatibilidad, lotes/farmacia, hora por ronda, agrupación entre rondas y
+  categorías, invarianza en cuentas divididas, paridad de precuenta,
+  instantáneas, negocio y concurrencia.
 - `packages/server/src/__tests__/customer-value-tenders.test.ts` fija mezcla,
   saldo final concurrente, borradores, retornos parciales/finales, anulación,
   replay, libro, privacidad, contabilidad y sync.

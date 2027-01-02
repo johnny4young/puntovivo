@@ -257,6 +257,8 @@
     "nonFiscalBadge": "Not a fiscal invoice",
     "subtotal": "Subtotal",
     "taxes": "Taxes",
+    "promotionSavings": "Promotion savings (included)",
+    "itemPromo": "Promo: {{name}} (-{{amount}} included)",
     "discount": "Discount",
     "serviceCharge": "Service charge",
     "baseTotal": "Subtotal due",

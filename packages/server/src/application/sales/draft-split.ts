@@ -172,6 +172,7 @@ export function insertSuspendedChildDraft(
       saleNumber,
       customerId: source.customerId ?? null,
       priceTier: source.priceTier,
+      priceIncludesTax: source.priceIncludesTax,
       tableId: args.tableId,
       subtotal: 0,
       taxAmount: 0,

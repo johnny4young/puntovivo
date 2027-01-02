@@ -22,6 +22,7 @@ import {
   saleReturnItemTaxComponents,
   saleReturns,
   saleItems,
+  saleItemPromotions,
   saleItemTaxComponents,
   salePayments,
   sales,
@@ -35,6 +36,7 @@ import type { FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
 import type { ResolvedBuyer, ResolvedLine } from './types.js';
 import type { FiscalDocumentSource } from '../../../db/schema.js';
 import { abbrToDianCode } from './helpers.js';
+import { inferHistoricalPriceIncludesTax, resolveFiscalLineDiscountAmount } from './tax-lines.js';
 import { throwServerError } from '../../../lib/errorCodes.js';
 
 /** The customer form stores the catalog code and older rows the id, so a lookup accepts both. */
@@ -321,12 +323,65 @@ export async function resolveLines(
     componentsByLine.set(component.saleItemId, group);
   }
 
+  const promotionRows =
+    rows.length === 0
+      ? []
+      : tx
+          .select({
+            saleItemId: saleItemPromotions.saleItemId,
+            discountAmount: saleItemPromotions.discountAmount,
+          })
+          .from(saleItemPromotions)
+          .where(
+            and(
+              eq(saleItemPromotions.tenantId, tenantId),
+              inArray(
+                saleItemPromotions.saleItemId,
+                rows.map(row => row.id)
+              )
+            )
+          )
+          .all();
+  const promoDiscountByLine = new Map<string, number>();
+  for (const promoRow of promotionRows) {
+    promoDiscountByLine.set(
+      promoRow.saleItemId,
+      roundMoney((promoDiscountByLine.get(promoRow.saleItemId) ?? 0) + promoRow.discountAmount)
+    );
+  }
+  const salePricingRow = tx
+    .select({ priceIncludesTax: sales.priceIncludesTax })
+    .from(sales)
+    .where(and(eq(sales.id, saleId), eq(sales.tenantId, tenantId)))
+    .get();
+  const priceIncludesTax =
+    salePricingRow?.priceIncludesTax ??
+    inferHistoricalPriceIncludesTax(
+      rows.map(row => ({
+        unitPrice: row.unitPrice,
+        quantity: row.quantity,
+        discountPercent: row.discount ?? 0,
+        lineTotal: row.total,
+        taxAmount: row.taxAmount ?? 0,
+        hasPromotions: promoDiscountByLine.has(row.id),
+        promotionDiscountAmount: promoDiscountByLine.get(row.id),
+      }))
+    );
+
   return rows.map((row, index) => {
     // Same gross-first rounding order as splitLineTax, so the frozen
     // document discount reconciles with the line total AND satisfies the
     // 2-decimal CHECK on fiscal_document_items - a raw float here would
     // abort the whole enqueue transaction for any non-cent-clean percent.
-    const gross = roundMoney(row.unitPrice * row.quantity);
+    const discountAmount = resolveFiscalLineDiscountAmount({
+      unitPrice: row.unitPrice,
+      quantity: row.quantity,
+      discountPercent: row.discount ?? 0,
+      lineTotal: row.total,
+      taxAmount: row.taxAmount ?? 0,
+      priceIncludesTax,
+      hasPromotions: promoDiscountByLine.has(row.id),
+    });
     return {
       lineNumber: index + 1,
       productId: row.productId,
@@ -340,7 +395,7 @@ export async function resolveLines(
       productSku: row.productSkuSnapshot,
       quantity: row.quantity,
       unitPrice: row.unitPrice,
-      discountAmount: roundMoney((gross * (row.discount ?? 0)) / 100),
+      discountAmount,
       taxRate: row.taxRate ?? 0,
       taxKind: row.taxKind,
       taxAmount: row.taxAmount ?? 0,

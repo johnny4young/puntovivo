@@ -17,6 +17,7 @@ const promotionRuleShape = {
   siteId: z.string().min(1).nullable().optional(),
   productId: z.string().min(1).nullable().optional(),
   categoryId: z.string().min(1).nullable().optional(),
+  combineCategoryProducts: z.boolean().default(false),
   customerId: z.string().min(1).nullable().optional(),
   minQuantity: z.number().finite().positive().max(1_000_000).default(1),
   startsAt: z.string().datetime({ offset: true }).nullable().optional(),
@@ -37,6 +38,7 @@ function validatePromotionRule(
     payQuantity?: number | null | undefined;
     productId?: string | null | undefined;
     categoryId?: string | null | undefined;
+    combineCategoryProducts?: boolean | undefined;
     startsAt?: string | null | undefined;
     endsAt?: string | null | undefined;
     scheduleStartTime?: string | null | undefined;
@@ -81,6 +83,13 @@ function validatePromotionRule(
       code: 'custom',
       path: ['categoryId'],
       message: 'Choose a product or a category, not both',
+    });
+  }
+  if (value.combineCategoryProducts && !value.categoryId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['combineCategoryProducts'],
+      message: 'Combining category products requires a category target',
     });
   }
   if (value.startsAt && value.endsAt) {
