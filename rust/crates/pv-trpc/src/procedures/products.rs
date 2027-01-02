@@ -2,8 +2,12 @@
 //! `products.getById`, `products.lookupByBarcode`, `products.create`,
 //! `products.update`, and `products.delete`.
 
+use std::collections::HashSet;
+
+use pv_db::companies::is_url_scheme_blocked;
 use pv_db::ensure_tenant_site;
 use pv_db::js_string_len;
+use pv_db::pharmacy::is_valid_calendar_day;
 use pv_db::product_variants::{
     BundleComponentEntry, ProductVariantAxis, ProductVariantError, create_variant_matrix_tx,
     get_bundle_components, get_variant_matrix, set_bundle_components_tx,
@@ -13,9 +17,9 @@ use pv_db::products::{
     lookup_product_by_barcode, search_products,
 };
 use pv_db::products_write::{
-    CreateProductInput, ProductWriteError, UpdateProductInput, create_product_fast_path_tx,
-    delete_product_tx, is_create_product_fast_path, is_update_product_fast_path_input,
-    update_product_fast_path_tx,
+    CreateProductInput, PharmacyProductProfileInput, ProductMutationMeta,
+    ProductProviderAssignmentInput, ProductTaxComponentInput, ProductUnitAssignmentInput,
+    ProductWriteError, UpdateProductInput, create_product_tx, delete_product_tx, update_product_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -573,7 +577,6 @@ pub async fn lookup_by_barcode(
 
 fn map_product_write_error(err: ProductWriteError) -> ProcedureOutcome {
     let trpc = match err {
-        ProductWriteError::FallbackToFastify => return ProcedureOutcome::FallbackToFastify,
         ProductWriteError::NotFound => TrpcError::new(TrpcCode::NotFound, "Product not found"),
         ProductWriteError::StaleVersion { expected } => TrpcError::new(
             TrpcCode::Conflict,
@@ -656,9 +659,507 @@ fn map_product_write_error(err: ProductWriteError) -> ProcedureOutcome {
             "The catalog cost basis changed while this edit was being prepared",
         )
         .with_error_code("INVENTORY_VALUE_CHANGED"),
+        ProductWriteError::BadRequest {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::BadRequest, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
+        ProductWriteError::Conflict {
+            error_code,
+            message,
+            details,
+        } => {
+            let mut e = TrpcError::new(TrpcCode::Conflict, message);
+            if let Some(code) = error_code {
+                e = e.with_error_code(code);
+            }
+            if let Some(d) = details {
+                e = e.with_details(d);
+            }
+            e
+        }
         ProductWriteError::Db(e) => TrpcError::from(e),
     };
     ProcedureOutcome::Handled(Err(trpc))
+}
+
+const NULLABLE_PRODUCT_FIELDS: &[&str] = &[
+    "description",
+    "categoryId",
+    "vatRateId",
+    "providerId",
+    "locationId",
+    "fractionStep",
+    "fractionMinimum",
+    "barcode",
+    "imageUrl",
+    "pharmacy",
+];
+
+fn bad_field(field: &str, msg: &str) -> TrpcError {
+    TrpcError::new(TrpcCode::BadRequest, msg).with_zod_field_error(field, msg)
+}
+
+fn check_non_nullable_raw_product_fields(raw: &Value) -> Result<(), TrpcError> {
+    let Some(obj) = raw.as_object() else {
+        return Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Product input must be an object",
+        ));
+    };
+    for (key, val) in obj {
+        if val.is_null() && !NULLABLE_PRODUCT_FIELDS.contains(&key.as_str()) {
+            return Err(bad_field(key, &format!("{key} cannot be null")));
+        }
+    }
+    if let Some(Value::Object(pharm)) = obj.get("pharmacy") {
+        for key in ["classification", "requiresColdChain"] {
+            if pharm.get(key).is_some_and(Value::is_null) {
+                return Err(bad_field("pharmacy", &format!("{key} cannot be null")));
+            }
+        }
+    }
+    if let Some(Value::Array(units)) = obj.get("unitAssignments") {
+        for u in units {
+            if let Some(uobj) = u.as_object() {
+                for key in [
+                    "unitId",
+                    "equivalence",
+                    "price",
+                    "price2",
+                    "price3",
+                    "isBase",
+                ] {
+                    if uobj.get(key).is_some_and(Value::is_null) {
+                        return Err(bad_field(
+                            "unitAssignments",
+                            &format!("{key} cannot be null"),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_non_negative(field: &str, val: f64, msg: &str) -> Result<(), TrpcError> {
+    if !val.is_finite() || val < 0.0 {
+        return Err(bad_field(field, msg));
+    }
+    Ok(())
+}
+
+fn validate_tax_components(comps: &[ProductTaxComponentInput]) -> Result<(), TrpcError> {
+    if comps.is_empty() {
+        return Err(bad_field(
+            "taxComponents",
+            "At least one tax component is required",
+        ));
+    }
+    if comps.len() > 4 {
+        return Err(bad_field(
+            "taxComponents",
+            "At most four tax components are allowed",
+        ));
+    }
+    let mut seen = HashSet::with_capacity(comps.len());
+    for c in comps {
+        if c.vat_rate_id.is_empty() {
+            return Err(bad_field("taxComponents", "Tax rate is required"));
+        }
+        if !seen.insert(c.vat_rate_id.as_str()) {
+            return Err(bad_field("taxComponents", "Tax components must be unique"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_unit_assignments_input(
+    units: &mut [ProductUnitAssignmentInput],
+) -> Result<(), TrpcError> {
+    if units.is_empty() {
+        return Err(bad_field(
+            "unitAssignments",
+            "At least one unit assignment is required",
+        ));
+    }
+    for u in units.iter_mut() {
+        if u.unit_id.is_empty() {
+            return Err(bad_field("unitAssignments", "Unit is required"));
+        }
+        if !u.equivalence.is_finite() || u.equivalence <= 0.0 {
+            return Err(bad_field(
+                "unitAssignments",
+                "Equivalence must be greater than zero",
+            ));
+        }
+        if !u.price.is_finite() || u.price < 0.0 {
+            return Err(bad_field(
+                "unitAssignments",
+                "Unit price must be non-negative",
+            ));
+        }
+        if !u.price2.is_finite() || u.price2 < 0.0 {
+            return Err(bad_field(
+                "unitAssignments",
+                "Unit price 2 must be non-negative",
+            ));
+        }
+        if !u.price3.is_finite() || u.price3 < 0.0 {
+            return Err(bad_field(
+                "unitAssignments",
+                "Unit price 3 must be non-negative",
+            ));
+        }
+        if let Some(ref mut bc) = u.barcode {
+            let trimmed = bc.trim();
+            let len = js_string_len(trimmed);
+            if !(1..=64).contains(&len) {
+                return Err(bad_field(
+                    "unitAssignments",
+                    "Packaging barcode must be between 1 and 64 characters",
+                ));
+            }
+            *bc = trimmed.to_string();
+        }
+    }
+    Ok(())
+}
+
+fn validate_provider_assignments_input(
+    provs: &[ProductProviderAssignmentInput],
+) -> Result<(), TrpcError> {
+    if provs.len() > 100 {
+        return Err(bad_field(
+            "providerAssignments",
+            "At most 100 provider assignments are allowed",
+        ));
+    }
+    let mut seen = HashSet::with_capacity(provs.len());
+    for p in provs {
+        if p.provider_id.is_empty() {
+            return Err(bad_field("providerAssignments", "Provider is required"));
+        }
+        if !seen.insert(p.provider_id.as_str()) {
+            return Err(bad_field(
+                "providerAssignments",
+                "Each provider can only be assigned once per product",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_optional_pharmacy_text(
+    val: &mut Option<String>,
+    field_name: &str,
+    max_len: usize,
+) -> Result<(), TrpcError> {
+    if let Some(ref mut s) = *val {
+        let trimmed = s.trim();
+        let len = js_string_len(trimmed);
+        if !(1..=max_len).contains(&len) {
+            return Err(bad_field(
+                "pharmacy",
+                &format!("{field_name} must be between 1 and {max_len} characters"),
+            ));
+        }
+        *s = trimmed.to_string();
+    }
+    Ok(())
+}
+
+fn validate_pharmacy_profile_input(
+    profile: &mut PharmacyProductProfileInput,
+) -> Result<(), TrpcError> {
+    validate_optional_pharmacy_text(&mut profile.active_ingredient, "activeIngredient", 255)?;
+    validate_optional_pharmacy_text(&mut profile.generic_name, "genericName", 255)?;
+    validate_optional_pharmacy_text(&mut profile.concentration, "concentration", 120)?;
+    validate_optional_pharmacy_text(&mut profile.dosage_form, "dosageForm", 120)?;
+    validate_optional_pharmacy_text(
+        &mut profile.administration_route,
+        "administrationRoute",
+        120,
+    )?;
+    validate_optional_pharmacy_text(&mut profile.presentation, "presentation", 255)?;
+    if let Some(doses) = profile.doses_per_pack
+        && !(1..=10_000).contains(&doses)
+    {
+        return Err(bad_field(
+            "pharmacy",
+            "dosesPerPack must be an integer between 1 and 10000",
+        ));
+    }
+    validate_optional_pharmacy_text(&mut profile.cum_code, "cumCode", 80)?;
+    validate_optional_pharmacy_text(&mut profile.manufacturer, "manufacturer", 255)?;
+    validate_optional_pharmacy_text(
+        &mut profile.authorization_holder,
+        "authorizationHolder",
+        255,
+    )?;
+    validate_optional_pharmacy_text(
+        &mut profile.sanitary_registration,
+        "sanitaryRegistration",
+        160,
+    )?;
+    if let Some(ref date_str) = profile.registration_expires_at
+        && !is_valid_calendar_day(date_str)
+    {
+        return Err(bad_field(
+            "pharmacy",
+            "registrationExpiresAt must be a valid YYYY-MM-DD date",
+        ));
+    }
+    if !matches!(
+        profile.classification.as_str(),
+        "otc" | "prescription" | "controlled"
+    ) {
+        return Err(bad_field(
+            "pharmacy",
+            "classification must be otc, prescription, or controlled",
+        ));
+    }
+    validate_optional_pharmacy_text(&mut profile.storage_conditions, "storageConditions", 500)?;
+    Ok(())
+}
+
+fn validate_create_product_input(input: &mut CreateProductInput) -> Result<(), TrpcError> {
+    let name_len = js_string_len(&input.name);
+    if name_len == 0 {
+        return Err(bad_field("name", "Name is required"));
+    }
+    if name_len > 255 {
+        return Err(bad_field("name", "Name must be at most 255 characters"));
+    }
+    let sku_len = js_string_len(&input.sku);
+    if sku_len == 0 {
+        return Err(bad_field("sku", "SKU is required"));
+    }
+    if sku_len > 100 {
+        return Err(bad_field("sku", "SKU must be at most 100 characters"));
+    }
+    check_non_negative("price", input.price, "Price must be non-negative")?;
+    check_non_negative("price2", input.price2, "Price 2 must be non-negative")?;
+    check_non_negative("price3", input.price3, "Price 3 must be non-negative")?;
+    check_non_negative("cost", input.cost, "Cost must be non-negative")?;
+    check_non_negative(
+        "marginPercent1",
+        input.margin_percent1,
+        "marginPercent1 must be non-negative",
+    )?;
+    check_non_negative(
+        "marginPercent2",
+        input.margin_percent2,
+        "marginPercent2 must be non-negative",
+    )?;
+    check_non_negative(
+        "marginPercent3",
+        input.margin_percent3,
+        "marginPercent3 must be non-negative",
+    )?;
+    check_non_negative(
+        "marginAmount1",
+        input.margin_amount1,
+        "marginAmount1 must be non-negative",
+    )?;
+    check_non_negative(
+        "marginAmount2",
+        input.margin_amount2,
+        "marginAmount2 must be non-negative",
+    )?;
+    check_non_negative(
+        "marginAmount3",
+        input.margin_amount3,
+        "marginAmount3 must be non-negative",
+    )?;
+    if !input.tax_rate.is_finite() || !(0.0..=100.0).contains(&input.tax_rate) {
+        return Err(bad_field("taxRate", "taxRate must be between 0 and 100"));
+    }
+    check_non_negative(
+        "initialCost",
+        input.initial_cost,
+        "Initial cost must be non-negative",
+    )?;
+    check_non_negative("stock", input.stock, "stock must be non-negative")?;
+    if input.site_id.as_deref() == Some("") {
+        return Err(bad_field("siteId", "siteId cannot be empty"));
+    }
+    check_non_negative("minStock", input.min_stock, "minStock must be non-negative")?;
+    if let Some(step) = input.fraction_step
+        && (!step.is_finite() || step <= 0.0)
+    {
+        return Err(bad_field(
+            "fractionStep",
+            "Fraction step must be greater than zero",
+        ));
+    }
+    if let Some(min) = input.fraction_minimum
+        && (!min.is_finite() || min <= 0.0)
+    {
+        return Err(bad_field(
+            "fractionMinimum",
+            "Fraction minimum must be greater than zero",
+        ));
+    }
+    check_non_negative(
+        "returnableDepositAmount",
+        input.returnable_deposit_amount,
+        "Returnable deposit must be non-negative",
+    )?;
+    if input
+        .image_url
+        .as_deref()
+        .is_some_and(is_url_scheme_blocked)
+    {
+        return Err(bad_field("imageUrl", "URL scheme not permitted"));
+    }
+    if let Some(ref comps) = input.tax_components {
+        validate_tax_components(comps)?;
+    }
+    if let Some(ref mut units) = input.unit_assignments {
+        validate_unit_assignments_input(units)?;
+    }
+    if let Some(ref provs) = input.provider_assignments {
+        validate_provider_assignments_input(provs)?;
+    }
+    if let Some(ref mut pharm) = input.pharmacy {
+        validate_pharmacy_profile_input(pharm)?;
+    }
+    if !input.tracks_stock && (input.tracks_lots || input.tracks_serials) {
+        return Err(bad_field(
+            "tracksStock",
+            "A service item cannot track lots or serial numbers",
+        ));
+    }
+    if !input.tracks_stock && input.stock > 0.0 {
+        return Err(bad_field(
+            "stock",
+            "A service item cannot carry an opening stock quantity",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_update_product_input(input: &mut UpdateProductInput) -> Result<(), TrpcError> {
+    if input.id.is_empty() {
+        return Err(bad_field("id", "ID is required"));
+    }
+    if input.version < 0 {
+        return Err(bad_field("version", "Version must be non-negative"));
+    }
+    if let Some(ref name) = input.name {
+        let len = js_string_len(name);
+        if len == 0 || len > 255 {
+            return Err(bad_field(
+                "name",
+                "Name must be between 1 and 255 characters",
+            ));
+        }
+    }
+    if let Some(ref sku) = input.sku {
+        let len = js_string_len(sku);
+        if len == 0 || len > 100 {
+            return Err(bad_field("sku", "SKU must be between 1 and 100 characters"));
+        }
+    }
+    if let Some(v) = input.price {
+        check_non_negative("price", v, "Price must be non-negative")?;
+    }
+    if let Some(v) = input.price2 {
+        check_non_negative("price2", v, "Price 2 must be non-negative")?;
+    }
+    if let Some(v) = input.price3 {
+        check_non_negative("price3", v, "Price 3 must be non-negative")?;
+    }
+    if let Some(v) = input.cost {
+        check_non_negative("cost", v, "Cost must be non-negative")?;
+    }
+    if let Some(v) = input.margin_percent1 {
+        check_non_negative("marginPercent1", v, "marginPercent1 must be non-negative")?;
+    }
+    if let Some(v) = input.margin_percent2 {
+        check_non_negative("marginPercent2", v, "marginPercent2 must be non-negative")?;
+    }
+    if let Some(v) = input.margin_percent3 {
+        check_non_negative("marginPercent3", v, "marginPercent3 must be non-negative")?;
+    }
+    if let Some(v) = input.margin_amount1 {
+        check_non_negative("marginAmount1", v, "marginAmount1 must be non-negative")?;
+    }
+    if let Some(v) = input.margin_amount2 {
+        check_non_negative("marginAmount2", v, "marginAmount2 must be non-negative")?;
+    }
+    if let Some(v) = input.margin_amount3 {
+        check_non_negative("marginAmount3", v, "marginAmount3 must be non-negative")?;
+    }
+    if let Some(v) = input.tax_rate
+        && (!v.is_finite() || !(0.0..=100.0).contains(&v))
+    {
+        return Err(bad_field("taxRate", "taxRate must be between 0 and 100"));
+    }
+    if let Some(v) = input.initial_cost {
+        check_non_negative("initialCost", v, "Initial cost must be non-negative")?;
+    }
+    if let Some(v) = input.stock {
+        check_non_negative("stock", v, "stock must be non-negative")?;
+    }
+    if let Some(v) = input.min_stock {
+        check_non_negative("minStock", v, "minStock must be non-negative")?;
+    }
+    if let Some(Some(step)) = input.fraction_step
+        && (!step.is_finite() || step <= 0.0)
+    {
+        return Err(bad_field(
+            "fractionStep",
+            "Fraction step must be greater than zero",
+        ));
+    }
+    if let Some(Some(min)) = input.fraction_minimum
+        && (!min.is_finite() || min <= 0.0)
+    {
+        return Err(bad_field(
+            "fractionMinimum",
+            "Fraction minimum must be greater than zero",
+        ));
+    }
+    if let Some(v) = input.returnable_deposit_amount {
+        check_non_negative(
+            "returnableDepositAmount",
+            v,
+            "Returnable deposit must be non-negative",
+        )?;
+    }
+    if input
+        .image_url
+        .as_ref()
+        .and_then(|opt| opt.as_deref())
+        .is_some_and(is_url_scheme_blocked)
+    {
+        return Err(bad_field("imageUrl", "URL scheme not permitted"));
+    }
+    if let Some(ref comps) = input.tax_components {
+        validate_tax_components(comps)?;
+    }
+    if let Some(ref mut units) = input.unit_assignments {
+        validate_unit_assignments_input(units)?;
+    }
+    if let Some(ref provs) = input.provider_assignments {
+        validate_provider_assignments_input(provs)?;
+    }
+    if let Some(Some(ref mut pharm)) = input.pharmacy {
+        validate_pharmacy_profile_input(pharm)?;
+    }
+    Ok(())
 }
 
 pub async fn create(
@@ -678,65 +1179,53 @@ pub async fn create(
     }
 
     let Some(raw_val) = raw_input else {
-        return ProcedureOutcome::FallbackToFastify;
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Product input is required",
+        )));
     };
-    let parsed: CreateProductInput = match serde_json::from_value(raw_val.clone()) {
-        Ok(i) => i,
-        Err(_) => return ProcedureOutcome::FallbackToFastify,
-    };
-    if !is_create_product_fast_path(&parsed) {
-        return ProcedureOutcome::FallbackToFastify;
+    if let Err(err) = check_non_nullable_raw_product_fields(&raw_val) {
+        return ProcedureOutcome::Handled(Err(err));
     }
-    if parsed.name.trim().is_empty()
-        || parsed.name.chars().count() > 255
-        || parsed.sku.trim().is_empty()
-        || parsed.sku.chars().count() > 100
-        || !parsed.price.is_finite()
-        || parsed.price < 0.0
-        || !parsed.price2.is_finite()
-        || parsed.price2 < 0.0
-        || !parsed.price3.is_finite()
-        || parsed.price3 < 0.0
-        || !parsed.cost.is_finite()
-        || parsed.cost < 0.0
-        || !parsed.initial_cost.is_finite()
-        || parsed.initial_cost < 0.0
-        || !parsed.margin_percent1.is_finite()
-        || parsed.margin_percent1 < 0.0
-        || !parsed.margin_percent2.is_finite()
-        || parsed.margin_percent2 < 0.0
-        || !parsed.margin_percent3.is_finite()
-        || parsed.margin_percent3 < 0.0
-        || !parsed.margin_amount1.is_finite()
-        || parsed.margin_amount1 < 0.0
-        || !parsed.margin_amount2.is_finite()
-        || parsed.margin_amount2 < 0.0
-        || !parsed.margin_amount3.is_finite()
-        || parsed.margin_amount3 < 0.0
-        || !parsed.returnable_deposit_amount.is_finite()
-        || parsed.returnable_deposit_amount < 0.0
-        || !parsed.stock.is_finite()
-        || parsed.stock < 0.0
-        || !parsed.min_stock.is_finite()
-        || parsed.min_stock < 0.0
-        || !parsed.tax_rate.is_finite()
-        || !(0.0..=100.0).contains(&parsed.tax_rate)
-    {
-        return ProcedureOutcome::FallbackToFastify;
+    let mut parsed: CreateProductInput = match serde_json::from_value(raw_val.clone()) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid product create input: {err}"),
+            )));
+        }
+    };
+    if let Err(err) = validate_create_product_input(&mut parsed) {
+        return ProcedureOutcome::Handled(Err(err));
     }
 
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
     let ctx_site_id = ctx.site_id.clone();
+    let device_id = ctx
+        .bound_device_id
+        .clone()
+        .or_else(|| ctx.request_device_id.clone());
+    let opt_env = ctx
+        .command_envelope_header
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<crate::envelope::CommandEnvelope>(s).ok());
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let meta = ProductMutationMeta {
+            device_id: device_id.as_deref(),
+            operation_id: opt_env.as_ref().map(|e| e.operation_id.as_str()),
+            idempotency_key: opt_env.as_ref().map(|e| e.idempotency_key.as_str()),
+        };
         let out = db.with_conn(|conn| {
-            create_product_fast_path_tx(
+            create_product_tx(
                 conn,
                 anchor.as_ref(),
                 &tenant_id,
                 &user.id,
                 ctx_site_id.as_deref(),
+                &meta,
                 &parsed,
                 &raw_val,
             )
@@ -780,41 +1269,46 @@ pub async fn update(
     }
 
     let Some(raw_val) = raw_input else {
-        return ProcedureOutcome::FallbackToFastify;
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Product update input is required",
+        )));
     };
-    let parsed: UpdateProductInput = match serde_json::from_value(raw_val) {
-        Ok(i) => i,
-        Err(_) => return ProcedureOutcome::FallbackToFastify,
-    };
-    if !is_update_product_fast_path_input(&parsed) {
-        return ProcedureOutcome::FallbackToFastify;
+    if let Err(err) = check_non_nullable_raw_product_fields(&raw_val) {
+        return ProcedureOutcome::Handled(Err(err));
     }
-    if parsed.id.is_empty()
-        || parsed.version < 0
-        || parsed
-            .name
-            .as_ref()
-            .is_some_and(|n| n.trim().is_empty() || n.chars().count() > 255)
-        || parsed
-            .sku
-            .as_ref()
-            .is_some_and(|s| s.trim().is_empty() || s.chars().count() > 100)
-        || parsed.price.is_some_and(|p| !p.is_finite() || p < 0.0)
-        || parsed.price2.is_some_and(|p| !p.is_finite() || p < 0.0)
-        || parsed.price3.is_some_and(|p| !p.is_finite() || p < 0.0)
-        || parsed.min_stock.is_some_and(|m| !m.is_finite() || m < 0.0)
-        || parsed
-            .tax_rate
-            .is_some_and(|r| !r.is_finite() || !(0.0..=100.0).contains(&r))
-    {
-        return ProcedureOutcome::FallbackToFastify;
+    let mut parsed: UpdateProductInput = match serde_json::from_value(raw_val) {
+        Ok(i) => i,
+        Err(err) => {
+            return ProcedureOutcome::Handled(Err(TrpcError::new(
+                TrpcCode::BadRequest,
+                format!("Invalid product update input: {err}"),
+            )));
+        }
+    };
+    if let Err(err) = validate_update_product_input(&mut parsed) {
+        return ProcedureOutcome::Handled(Err(err));
     }
 
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
+    let device_id = ctx
+        .bound_device_id
+        .clone()
+        .or_else(|| ctx.request_device_id.clone());
+    let opt_env = ctx
+        .command_envelope_header
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<crate::envelope::CommandEnvelope>(s).ok());
+
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
+        let meta = ProductMutationMeta {
+            device_id: device_id.as_deref(),
+            operation_id: opt_env.as_ref().map(|e| e.operation_id.as_str()),
+            idempotency_key: opt_env.as_ref().map(|e| e.idempotency_key.as_str()),
+        };
         let out = db.with_conn(|conn| {
-            update_product_fast_path_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &parsed)
+            update_product_tx(conn, anchor.as_ref(), &tenant_id, &user.id, &meta, &parsed)
         });
         match out {
             Ok(updated) => match serde_json::to_value(updated) {

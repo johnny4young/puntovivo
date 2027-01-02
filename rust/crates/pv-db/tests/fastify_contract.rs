@@ -20,8 +20,8 @@ use pv_db::password_policy::{
 };
 use pv_db::products::{ProductSearchInput, search_products};
 use pv_db::products_write::{
-    CreateProductInput, ProductWriteError, UpdateProductInput, is_create_product_fast_path,
-    update_product_fast_path_tx,
+    CreateProductInput, ProductMutationMeta, ProductWriteError, UpdateProductInput,
+    create_product_tx, update_product_tx,
 };
 use pv_db::register_incidents::{
     RegisterIncidentError, ReportRegisterIncidentInput, report_register_incident_tx,
@@ -307,7 +307,15 @@ fn update_product(conn: &mut Connection, extra: Value) -> Result<(), ProductWrit
         input[key] = value.clone();
     }
     let input: UpdateProductInput = serde_json::from_value(input).unwrap();
-    update_product_fast_path_tx(conn, None, "t", "u", &input).map(|_| ())
+    update_product_tx(
+        conn,
+        None,
+        "t",
+        "u",
+        &ProductMutationMeta::default(),
+        &input,
+    )
+    .map(|_| ())
 }
 
 #[test]
@@ -334,7 +342,7 @@ fn a_product_edit_syncs_every_column_it_changed() {
 }
 
 #[test]
-fn product_input_fastify_rejects_is_left_to_it() {
+fn product_input_fastify_rejects_is_rejected_natively() {
     let mut conn = seeded_shop();
     conn.execute_batch(
         "INSERT INTO units (id, tenant_id, name, abbreviation) VALUES ('box', 't', 'Box', 'b');
@@ -342,24 +350,38 @@ fn product_input_fastify_rejects_is_left_to_it() {
            VALUES ('uy', 'p', 'box', 12, 9000, 0, 'BOX-1');",
     )
     .unwrap();
+    assert!(matches!(
+        update_product(&mut conn, json!({ "barcode": "BOX-1" })),
+        Err(ProductWriteError::Conflict { .. })
+    ));
     for input in [
-        json!({ "barcode": "BOX-1" }),
         json!({ "imageUrl": " JavaScript:alert(1)" }),
         json!({ "marginPercent1": -1 }),
     ] {
         assert!(
             matches!(
                 update_product(&mut conn, input.clone()),
-                Err(ProductWriteError::FallbackToFastify)
+                Err(ProductWriteError::BadRequest { .. })
             ),
             "{input}"
         );
     }
-    let create: CreateProductInput = serde_json::from_value(
-        json!({ "name": "X", "sku": "X", "price": 1, "imageUrl": "javascript:alert(1)" }),
-    )
-    .unwrap();
-    assert!(!is_create_product_fast_path(&create));
+    let raw_create =
+        json!({ "name": "X", "sku": "X", "price": 1, "imageUrl": "javascript:alert(1)" });
+    let create: CreateProductInput = serde_json::from_value(raw_create.clone()).unwrap();
+    assert!(matches!(
+        create_product_tx(
+            &mut conn,
+            None,
+            "t",
+            "u",
+            None,
+            &ProductMutationMeta::default(),
+            &create,
+            &raw_create
+        ),
+        Err(ProductWriteError::BadRequest { .. })
+    ));
 }
 
 #[test]
