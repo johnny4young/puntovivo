@@ -1,7 +1,8 @@
-import { fireEvent, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@/test/utils';
 import i18n from '@/i18n';
+import { __localeStoreForTests } from '@/features/locale/LocaleProvider';
 import { RestaurantPrecheckModal } from '../RestaurantPrecheckModal';
 
 const h = vi.hoisted(() => ({
@@ -42,12 +43,29 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 describe('RestaurantPrecheckModal', () => {
+  const setTestCountry = (countryCode: string) => {
+    const current = __localeStoreForTests.getState().resolved;
+    __localeStoreForTests.getState().setResolved({
+      ...current,
+      countryCode,
+      isFallback: false,
+    });
+  };
+
+  afterEach(() => {
+    cleanup();
+    __localeStoreForTests.getState().reset();
+  });
+
   beforeEach(async () => {
     vi.clearAllMocks();
+    setTestCountry('CO');
     await i18n.changeLanguage('es');
     await i18n.loadNamespaces('restaurants');
     h.getPrecheck.mockImplementation((input: { tipPercent?: number }) => {
       const tipPercent = input?.tipPercent ?? 10;
+      const countryCode = __localeStoreForTests.getState().resolved.countryCode;
+      const isColombia = countryCode === 'CO';
       const baseTotal = 50000;
       const suggestedTipAmount = (baseTotal * tipPercent) / 100;
       return {
@@ -55,6 +73,8 @@ describe('RestaurantPrecheckModal', () => {
         isError: false,
         data: {
           isFiscalDocument: false,
+          countryCode,
+          maxSuggestedTipPercent: isColombia ? 10 : 100,
           tenantName: 'Restaurante Demo',
           siteName: 'Sede Norte',
           tableId: 't-1',
@@ -85,22 +105,63 @@ describe('RestaurantPrecheckModal', () => {
           tipPercent,
           suggestedTipAmount,
           totalWithTip: baseTotal + suggestedTipAmount,
-          voluntaryTipNoticeEs:
-            'PROPINA VOLUNTARIA (Ley 1935 de 2018): Usted puede aceptarla, modificarla o rechazarla.',
-          voluntaryTipNoticeEn:
-            'VOLUNTARY TIP (Law 1935 of 2018): You may accept, adjust, or decline it.',
+          voluntaryTipNoticeEs: isColombia
+            ? `PROPINA VOLUNTARIA (Ley 1935 de 2018): Se sugiere una propina voluntaria del ${tipPercent}%. Usted puede aceptarla, modificarla o rechazarla.`
+            : `PROPINA VOLUNTARIA: Se sugiere una propina voluntaria del ${tipPercent}%. Usted puede aceptarla, modificarla o rechazarla.`,
+          voluntaryTipNoticeEn: isColombia
+            ? `VOLUNTARY TIP (Law 1935 of 2018): A suggested voluntary tip of ${tipPercent}% is shown. You may accept, adjust, or decline it.`
+            : `VOLUNTARY TIP: A suggested voluntary tip of ${tipPercent}% is shown. You may accept, adjust, or decline it.`,
           escposDocument: { lines: [] },
         },
       };
     });
   });
 
-  it('renders non-fiscal precheck with Law 1935/2018 notice, editable tip presets, and print trigger', () => {
+  it('limita en Colombia los presets a 0 % y 10 %, topa el campo en 10 y cita la Ley 1935 de 2018', () => {
     render(<RestaurantPrecheckModal tableId="t-1" tableName="Mesa 1" onClose={vi.fn()} />);
 
     expect(screen.getByTestId('precheck-modal')).toHaveTextContent('No es factura de venta');
     expect(screen.getByTestId('precheck-legal-notice')).toHaveTextContent('Ley 1935 de 2018');
-    expect(screen.getByTestId('precheck-tip-input')).toHaveValue(10);
+    expect(screen.getByTestId('precheck-tip-preset-0')).toBeInTheDocument();
+    expect(screen.getByTestId('precheck-tip-preset-10')).toBeInTheDocument();
+    expect(screen.queryByTestId('precheck-tip-preset-15')).not.toBeInTheDocument();
+
+    const tipInput = screen.getByTestId('precheck-tip-input');
+    expect(tipInput).toHaveValue(10);
+    expect(tipInput).toHaveAttribute('max', '10');
+
+    fireEvent.change(tipInput, { target: { value: '15' } });
+    expect(tipInput).toHaveValue(10);
+
+    fireEvent.change(tipInput, { target: { value: '40' } });
+    expect(tipInput).toHaveValue(10);
+
+    fireEvent.click(screen.getByTestId('precheck-print-cta'));
+    expect(h.printMutate).toHaveBeenCalledWith({
+      tableId: 't-1',
+      tipPercent: 10,
+      markBillRequested: true,
+    });
+
+    fireEvent.click(screen.getByTestId('precheck-tip-preset-0'));
+    expect(tipInput).toHaveValue(0);
+    fireEvent.click(screen.getByTestId('precheck-print-cta'));
+    expect(h.printMutate).toHaveBeenLastCalledWith({
+      tableId: 't-1',
+      tipPercent: 0,
+      markBillRequested: true,
+    });
+  });
+
+  it('mantiene 0 %, 10 % y 15 % con tope del 100 % y sin cita a la Ley 1935 fuera de Colombia', () => {
+    setTestCountry('CL');
+    render(<RestaurantPrecheckModal tableId="t-1" tableName="Mesa 1" onClose={vi.fn()} />);
+
+    expect(screen.getByTestId('precheck-tip-preset-0')).toBeInTheDocument();
+    expect(screen.getByTestId('precheck-tip-preset-10')).toBeInTheDocument();
+    expect(screen.getByTestId('precheck-tip-preset-15')).toBeInTheDocument();
+    expect(screen.getByTestId('precheck-tip-input')).toHaveAttribute('max', '100');
+    expect(screen.getByTestId('precheck-legal-notice')).not.toHaveTextContent('1935');
 
     fireEvent.click(screen.getByTestId('precheck-tip-preset-15'));
     expect(screen.getByTestId('precheck-tip-input')).toHaveValue(15);

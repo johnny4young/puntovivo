@@ -333,8 +333,8 @@
       "heading": "Voluntary tip",
       "presetZero": "No tip",
       "presetPercentage": "{{percentage}}%",
-      "custom": "Other amount",
-      "customLabel": "Tip amount"
+      "custom": "Customer-specified",
+      "customLabel": "Customer-specified tip"
     },
     "consumption": "Consumption {{amount}}",
     "consumptionTaxIncluded": "Consumption tax included {{amount}}",

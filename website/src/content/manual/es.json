@@ -1295,6 +1295,11 @@
           "id": "restaurante-faq-propinas",
           "q": "¿Las propinas y el cargo por servicio inflan mi ganancia de productos en Rentabilidad?",
           "a": "No. El reporte de Rentabilidad y la tarjeta Rentabilidad por medio de pago excluyen impuestos, propinas y cargos por servicio para reflejar únicamente el margen real de los platos y bebidas vendidos."
+        },
+        {
+          "id": "restaurante-faq-propina-precuenta",
+          "q": "¿Cuál es el límite de propina sugerida en la precuenta?",
+          "a": "En Colombia, la precuenta y los accesos rápidos de cobro sugieren como máximo el 10 % (Ley 1935 de 2018). Si el cliente desea dejar un valor voluntario mayor al pagar, use la opción Indicado por el cliente en el cobro."
         }
       ],
       "check": "Al iniciar sesión, los cajeros en el perfil Restaurante entran directamente a POS Táctil mientras el módulo siga activo. Configure el impuesto aplicable (INC o IVA) según el régimen real de su restaurante.",

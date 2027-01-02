@@ -1,11 +1,13 @@
-/** Tip chips that show the amount each preset adds; «Otro valor» opens a free amount. */
+/** Tip chips showing country-allowed suggested percentages plus a free customer-specified amount. */
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { UseFormReturn } from 'react-hook-form';
+import { getRestaurantTipPolicy } from '@puntovivo/shared';
 
+import { useResolvedLocale } from '@/features/locale/LocaleProvider';
 import { formatCurrency } from '@/lib/utils';
 import type { SalePaymentValues } from './salePaymentModal.types';
-import { TIP_PRESETS, coerceTipAmount } from './salePaymentModal.constants';
+import { coerceTipAmount } from './salePaymentModal.constants';
 import { percentOf } from './cashTender';
 
 interface SalePaymentTipSectionProps {
@@ -27,8 +29,10 @@ export function SalePaymentTipSection({
   syncPaymentInputsForTip,
 }: SalePaymentTipSectionProps) {
   const { t } = useTranslation('sales');
+  const { countryCode } = useResolvedLocale();
+  const { presets: tipPresets } = getRestaurantTipPolicy(countryCode);
   const customInputRef = useRef<HTMLInputElement | null>(null);
-  const isPresetTip = TIP_PRESETS.some(preset => presetActive(preset));
+  const isPresetTip = tipPresets.some(preset => presetActive(preset));
   const [customOpen, setCustomOpen] = useState(false);
   const customActive = customOpen || (tipAmount > 0 && !isPresetTip);
   const { ref: registerRef, ...tipField } = form.register('tipAmount', {
@@ -64,7 +68,7 @@ export function SalePaymentTipSection({
         role="group"
         aria-labelledby="sale-payment-tip-heading"
       >
-        {TIP_PRESETS.map(preset => {
+        {tipPresets.map(preset => {
           const active = !customActive && presetActive(preset);
           return (
             <button

@@ -149,8 +149,12 @@ test.describe('Band 6A — Restaurant rounds, station printer, precheck, equal s
     await expect(precheckModal.getByTestId('precheck-legal-notice')).toContainText(
       'Ley 1935 de 2018'
     );
-    await precheckModal.getByTestId('precheck-tip-preset-15').click();
-    await expect(precheckModal.getByTestId('precheck-tip-input')).toHaveValue('15');
+    await expect(precheckModal.getByTestId('precheck-tip-preset-15')).toHaveCount(0);
+    await expect(precheckModal.getByTestId('precheck-tip-input')).toHaveAttribute('max', '10');
+    await precheckModal.getByTestId('precheck-tip-preset-0').click();
+    await expect(precheckModal.getByTestId('precheck-tip-input')).toHaveValue('0');
+    await precheckModal.getByTestId('precheck-tip-preset-10').click();
+    await expect(precheckModal.getByTestId('precheck-tip-input')).toHaveValue('10');
     await page.keyboard.press('Escape');
     await expect(precheckModal).toBeHidden();
 

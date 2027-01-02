@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { render } from '@/test/utils';
 import { formatCurrency } from '@/lib/utils';
+import { __localeStoreForTests } from '@/features/locale/LocaleProvider';
 import type { Customer } from '@/types';
 import { SalePaymentModal, type SalePaymentValues } from './SalePaymentModal';
 import { useCartWorkspaceStore } from './useCartWorkspaceStore';
@@ -513,6 +514,12 @@ describe('SalePaymentModal — tip / propina', () => {
     await i18next.changeLanguage('en');
   });
 
+  afterEach(async () => {
+    cleanup();
+    __localeStoreForTests.getState().reset();
+    await i18next.changeLanguage('en');
+  });
+
   it('defaults to zero tip and submits tipMethod=null', async () => {
     const onSubmit = vi.fn(async () => undefined);
     render(<SalePaymentModal {...createProps({ onSubmit })} />);
@@ -559,15 +566,15 @@ describe('SalePaymentModal — tip / propina', () => {
     render(<SalePaymentModal {...createProps({ onSubmit, total: 80 })} />);
 
     const user = userEvent.setup();
-    expect(screen.queryByLabelText('Tip amount')).not.toBeInTheDocument();
-    await user.click(await screen.findByRole('button', { name: 'Other amount' }));
-    const customInput = screen.getByLabelText('Tip amount') as HTMLInputElement;
+    expect(screen.queryByLabelText('Customer-specified tip')).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Customer-specified' }));
+    const customInput = screen.getByLabelText('Customer-specified tip') as HTMLInputElement;
     fireEvent.change(customInput, { target: { value: '7' } });
 
     await waitFor(() => {
       expect(screen.getByRole('status', { name: 'Sale total' })).toHaveTextContent('$87.00');
     });
-    expect(screen.getByRole('button', { name: 'Other amount' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Customer-specified' })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -581,6 +588,58 @@ describe('SalePaymentModal — tip / propina', () => {
     expect(submittedValues.tipMethod).toBe('fixed');
   });
 
+  it('oculta el chip de 15 % en Colombia y permite ingresar más del 10 % en Indicado por el cliente', async () => {
+    const current = __localeStoreForTests.getState().resolved;
+    __localeStoreForTests.getState().setResolved({
+      ...current,
+      countryCode: 'CO',
+      isFallback: false,
+    });
+    await i18next.changeLanguage('es');
+
+    const onSubmit = vi.fn(async () => undefined);
+    render(<SalePaymentModal {...createProps({ onSubmit, total: 100 })} />);
+
+    const user = userEvent.setup();
+    expect(await screen.findByTestId('sale-payment-tip-preset-0')).toBeInTheDocument();
+    expect(screen.getByTestId('sale-payment-tip-preset-10')).toBeInTheDocument();
+    expect(screen.queryByTestId('sale-payment-tip-preset-15')).not.toBeInTheDocument();
+
+    const customButton = screen.getByRole('button', { name: 'Indicado por el cliente' });
+    await user.click(customButton);
+    const customInput = screen.getByLabelText(
+      'Propina indicada por el cliente'
+    ) as HTMLInputElement;
+    fireEvent.change(customInput, { target: { value: '25' } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('status', { name: 'Total de la venta' })).toHaveTextContent(
+        formatCurrency(125).replace(/\s+/g, ' ')
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: /Confirmar venta/i }));
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const submittedValues = onSubmit.mock.calls.at(0)?.at(0) as unknown as SalePaymentValues;
+    expect(submittedValues.tipAmount).toBeCloseTo(25, 2);
+    expect(submittedValues.tipMethod).toBe('fixed');
+  });
+
+  it('mantiene el chip de 15 % fuera de Colombia (por ejemplo Chile)', async () => {
+    const current = __localeStoreForTests.getState().resolved;
+    __localeStoreForTests.getState().setResolved({
+      ...current,
+      countryCode: 'CL',
+      isFallback: false,
+    });
+
+    render(<SalePaymentModal {...createProps({ total: 100 })} />);
+    expect(await screen.findByTestId('sale-payment-tip-preset-0')).toBeInTheDocument();
+    expect(screen.getByTestId('sale-payment-tip-preset-10')).toBeInTheDocument();
+    expect(screen.getByTestId('sale-payment-tip-preset-15')).toBeInTheDocument();
+  });
+
   it('keeps the custom tip field while its amount is cleared and retyped', async () => {
     const user = userEvent.setup();
     const props = createProps({ total: 100 });
@@ -588,10 +647,10 @@ describe('SalePaymentModal — tip / propina', () => {
     await user.click(await screen.findByRole('button', { name: /^10%/ }));
     // The base moves under the chosen preset, so the same tip now reads as a custom amount.
     rerender(<SalePaymentModal {...props} total={80} />);
-    const field = await screen.findByLabelText('Tip amount');
+    const field = await screen.findByLabelText('Customer-specified tip');
     await user.clear(field);
-    expect(screen.getByLabelText('Tip amount')).toBeInTheDocument();
-    await user.type(screen.getByLabelText('Tip amount'), '4');
+    expect(screen.getByLabelText('Customer-specified tip')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Customer-specified tip'), '4');
     expect(screen.getByRole('status', { name: 'Sale total' })).toHaveTextContent('$84.00');
   });
 
