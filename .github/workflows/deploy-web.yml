@@ -64,6 +64,8 @@ jobs:
         with:
           node-version-file: .nvmrc
           check-latest: true
+          cache: pnpm
+          cache-dependency-path: website/pnpm-lock.yaml
 
       # Standalone install: the site lives outside the apps/* + packages/*
       # workspace globs, and website/pnpm-workspace.yaml makes it its own
