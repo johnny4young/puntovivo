@@ -18,7 +18,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
-use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, normalize_js_json, write_audit_log_in_tx};
+use crate::modules::is_module_active_for_tenant;
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 pub const PUBLIC_EVENTS_VERSION: i64 = 1;
@@ -926,4 +927,261 @@ pub fn peek_webhook_outbox(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+#[derive(Debug, Clone)]
+pub struct PublishPublicEventArgs<'a> {
+    pub tenant_id: &'a str,
+    pub event_type: &'a str,
+    pub operation_event_id: Option<&'a str>,
+    pub payload: &'a Value,
+    pub idempotency_key: Option<&'a str>,
+    pub now_iso: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnqueueWebhookResult {
+    pub id: String,
+    pub deduped: bool,
+}
+
+/// Enqueues a public event row into `webhook_outbox` inside the caller's transaction,
+/// matching `services/events/enqueue-webhook.ts`. Duplicate `(tenant_id, event_type,
+/// idempotency_key)` tuples return the existing row id with `deduped = true`.
+pub fn enqueue_webhook_in_tx(
+    tx: &Transaction<'_>,
+    args: &PublishPublicEventArgs<'_>,
+) -> Result<EnqueueWebhookResult, DbError> {
+    let normalized_key = args.idempotency_key.filter(|k| !k.is_empty());
+    let id = nanoid_21();
+    let now = args
+        .now_iso
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(now_iso_utc);
+    let payload_json = serde_json::to_string(&normalize_js_json(args.payload))
+        .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
+
+    let inserted = tx.execute(
+        "INSERT INTO webhook_outbox (
+            id, tenant_id, event_type, event_version, operation_event_id,
+            payload, payload_version, status, attempts, next_retry_at,
+            last_error, priority, claim_token, locked_at, idempotency_key,
+            created_at, updated_at
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5,
+            ?6, 1, 'queued', 0, NULL,
+            NULL, 0, NULL, NULL, ?7,
+            ?8, ?8
+         )
+         ON CONFLICT(tenant_id, event_type, idempotency_key)
+            WHERE idempotency_key IS NOT NULL DO NOTHING",
+        params![
+            id,
+            args.tenant_id,
+            args.event_type,
+            PUBLIC_EVENTS_VERSION,
+            args.operation_event_id,
+            payload_json,
+            normalized_key,
+            now,
+        ],
+    )?;
+    if inserted == 1 {
+        return Ok(EnqueueWebhookResult { id, deduped: false });
+    }
+
+    let existing = tx.query_row(
+        "SELECT id FROM webhook_outbox
+         WHERE tenant_id = ?1 AND event_type = ?2 AND idempotency_key = ?3",
+        params![args.tenant_id, args.event_type, normalized_key],
+        |r| r.get(0),
+    )?;
+    Ok(EnqueueWebhookResult {
+        id: existing,
+        deduped: true,
+    })
+}
+
+/// Enqueues a public event into `webhook_outbox` inside the caller's transaction
+/// iff the tenant has the `events-api` module enabled.
+///
+/// A webhook failure never fails the business write: it is undone alone, logged and returned as
+/// `None`. `Err` means SQLite lost the transaction itself.
+pub fn publish_public_event_in_tx(
+    tx: &Transaction<'_>,
+    args: &PublishPublicEventArgs<'_>,
+) -> Result<Option<EnqueueWebhookResult>, DbError> {
+    tx.execute_batch("SAVEPOINT public_event")?;
+    let published = enqueue_if_subscribed(tx, args);
+    if let Err(error) = &published {
+        tx.execute_batch("ROLLBACK TO SAVEPOINT public_event")?;
+        tracing::warn!(
+            %error,
+            tenant_id = args.tenant_id,
+            event_type = args.event_type,
+            "public event not enqueued"
+        );
+    }
+    tx.execute_batch("RELEASE SAVEPOINT public_event")?;
+    Ok(published.unwrap_or_default())
+}
+
+fn enqueue_if_subscribed(
+    tx: &Transaction<'_>,
+    args: &PublishPublicEventArgs<'_>,
+) -> Result<Option<EnqueueWebhookResult>, DbError> {
+    if !is_public_event_type(args.event_type)
+        || !is_module_active_for_tenant(tx, args.tenant_id, "events-api")?
+    {
+        return Ok(None);
+    }
+    enqueue_webhook_in_tx(tx, args).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup_events_db(events_api_enabled: bool) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tenants (
+                id TEXT PRIMARY KEY NOT NULL,
+                settings TEXT
+            );
+            CREATE TABLE operation_events (
+                id TEXT PRIMARY KEY NOT NULL
+            );
+            CREATE TABLE webhook_outbox (
+                id TEXT PRIMARY KEY NOT NULL,
+                tenant_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                event_version INTEGER DEFAULT 1 NOT NULL,
+                operation_event_id TEXT,
+                payload TEXT NOT NULL,
+                payload_version INTEGER DEFAULT 1 NOT NULL,
+                status TEXT DEFAULT 'queued' NOT NULL,
+                attempts INTEGER DEFAULT 0 NOT NULL,
+                next_retry_at TEXT,
+                last_error TEXT,
+                priority REAL DEFAULT 0 NOT NULL,
+                claim_token TEXT,
+                locked_at TEXT,
+                idempotency_key TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX idx_webhook_outbox_idempotent
+                ON webhook_outbox (tenant_id, event_type, idempotency_key)
+                WHERE idempotency_key IS NOT NULL;",
+        )
+        .unwrap();
+        let settings = if events_api_enabled {
+            r#"{"modules":{"events-api":true}}"#
+        } else {
+            r#"{"modules":{"events-api":false}}"#
+        };
+        conn.execute(
+            "INSERT INTO tenants (id, settings) VALUES ('t1', ?1)",
+            params![settings],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO operation_events (id) VALUES ('op-ev-1')", [])
+            .unwrap();
+        conn
+    }
+
+    #[test]
+    fn publish_skips_when_events_api_disabled() {
+        let mut conn = setup_events_db(false);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let res = publish_public_event_in_tx(
+            &tx,
+            &PublishPublicEventArgs {
+                tenant_id: "t1",
+                event_type: "inventory.adjusted",
+                operation_event_id: Some("op-ev-1"),
+                payload: &json!({ "productId": "p1" }),
+                idempotency_key: Some("op-1"),
+                now_iso: Some("2026-01-01T00:00:00.000Z"),
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(res, None);
+        assert!(peek_webhook_outbox(&conn, "t1", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn publish_enqueues_and_deduplicates_by_idempotency_key() {
+        let mut conn = setup_events_db(true);
+        let payload = json!({
+            "productId": "p1",
+            "siteId": "s1",
+            "locationId": Value::Null,
+            "quantityBefore": 10.0,
+            "quantityAfter": 15.0,
+            "delta": 5.0,
+            "reasonCode": "count",
+            "adjustedByUserId": "u1",
+            "adjustedAt": "2026-01-01T00:00:00.000Z",
+        });
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let first = publish_public_event_in_tx(
+            &tx,
+            &PublishPublicEventArgs {
+                tenant_id: "t1",
+                event_type: "inventory.adjusted",
+                operation_event_id: Some("op-ev-1"),
+                payload: &payload,
+                idempotency_key: Some("op-1"),
+                now_iso: Some("2026-01-01T00:00:00.000Z"),
+            },
+        )
+        .unwrap()
+        .expect("enqueued");
+        assert!(!first.deduped);
+
+        let second = publish_public_event_in_tx(
+            &tx,
+            &PublishPublicEventArgs {
+                tenant_id: "t1",
+                event_type: "inventory.adjusted",
+                operation_event_id: Some("op-ev-1"),
+                payload: &payload,
+                idempotency_key: Some("op-1"),
+                now_iso: Some("2026-01-01T00:00:00.000Z"),
+            },
+        )
+        .unwrap()
+        .expect("deduped");
+        assert!(second.deduped);
+        assert_eq!(second.id, first.id);
+        tx.commit().unwrap();
+
+        let rows = peek_webhook_outbox(&conn, "t1", 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_type, "inventory.adjusted");
+        assert_eq!(rows[0].status, "queued");
+        assert_eq!(rows[0].operation_event_id.as_deref(), Some("op-ev-1"));
+        assert_eq!(rows[0].idempotency_key.as_deref(), Some("op-1"));
+
+        let stored_payload: String = conn
+            .query_row(
+                "SELECT payload FROM webhook_outbox WHERE id = ?1",
+                params![first.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&stored_payload).unwrap();
+        assert_eq!(parsed["quantityBefore"], json!(10));
+        assert_eq!(parsed["quantityAfter"], json!(15));
+        assert_eq!(parsed["delta"], json!(5));
+        assert!(parsed["locationId"].is_null());
+    }
 }

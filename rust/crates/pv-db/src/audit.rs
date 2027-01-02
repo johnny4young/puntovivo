@@ -10,7 +10,7 @@ use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params,
     types::Value as SqlValue,
 };
-use serde::Serialize;
+use serde::{Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -553,8 +553,328 @@ pub fn write_audit_log_in_tx(
 }
 
 // ============================================================================
-// Audit Chain Verification, Listing, and Sensitive-Event Review Summary
+// Audit Chain Verification, Redaction, Listing, and Sensitive-Event Review Summary
 // ============================================================================
+
+/// Canonical `auditLogActionEnum` values mirrored from `packages/server/src/db/schema/base.ts`.
+pub const AUDIT_LOG_ACTIONS: &[&str] = &[
+    "installation.owner_created",
+    "data_migration.finished",
+    "employment_contract.changed",
+    "payroll_profile.changed",
+    "payroll_period.changed",
+    "payroll_policy.annual_override.updated",
+    "payroll_run.changed",
+    "payroll_provider_job.changed",
+    "time_off.changed",
+    "availability.changed",
+    "schedule_plan.changed",
+    "shift_swap.changed",
+    "attendance_reconciliation.changed",
+    "external_order.connector",
+    "external_order.update",
+    "reservation.create",
+    "reservation.update",
+    "delivery.create",
+    "delivery.transition",
+    "transfer.create",
+    "transfer.receive",
+    "transfer.void",
+    "inventory.transformation.recipe.create",
+    "inventory.transformation.recipe.update",
+    "inventory.transformation.execute",
+    "inventory.transformation.void",
+    "quotation.delete",
+    "quotation.convert",
+    "provider_payable.invoice.create",
+    "provider_payable.opening.create",
+    "provider_payable.payment.create",
+    "provider_payable.credit.create",
+    "sale.void",
+    "sale.return",
+    "cash_session.close",
+    "cash_session.open",
+    "cash_session.movement",
+    "cash_session.handoff",
+    "cash_session.handoff_receive",
+    "cash_session.handoff_superseded",
+    "cash_session.explain_difference",
+    "cash_session.cashier_closing_note",
+    "inventory.adjust_stock",
+    "inventory.revalue",
+    "inventory_lot.adjust_unit_cost",
+    "inventory.count.create",
+    "inventory.count.save",
+    "inventory.count.submit",
+    "inventory.count.approve",
+    "inventory.count.reject",
+    "purchase.receive",
+    "purchase.return",
+    "purchase.document_updated",
+    "purchase.document_attached",
+    "order.create",
+    "order.submit",
+    "order.void",
+    "purchase.void",
+    "user.create",
+    "user.update",
+    "user.pin.update",
+    "auth.staff_switch",
+    "auth.recovery_code.generated",
+    "auth.recovery_code.confirmed",
+    "auth.emergency_recovery_issued",
+    "auth.emergency_recovery_acknowledged",
+    "auth.recovered_with_code",
+    "auth.owner_recovered_locally",
+    "auth.owner_recovered_via_os_auth",
+    "account_recovery.policy_update",
+    "employee_shift.clock_in",
+    "employee_shift.clock_out",
+    "employee_shift.correct",
+    "employee_shift_break.start",
+    "employee_shift_break.end",
+    "scheduled_shift.create",
+    "scheduled_shift.update",
+    "scheduled_shift.cancel",
+    "manager_approval.request",
+    "manager_approval.approve",
+    "manager_approval.reject",
+    "manager_approval.cancel",
+    "manager_approval.consume",
+    "loss_prevention.settings.updated",
+    "loss_prevention.triggered",
+    "loss_prevention.alert.acknowledged",
+    "cash_drawer.open",
+    "data_import.products",
+    "data_import.customers",
+    "data_import.providers",
+    "data_import.customer_balances",
+    "data_import.opening_cash",
+    "data_import.fiscal_profile",
+    "sale.price_override",
+    "sale.park",
+    "sale.resume",
+    "sale.discard",
+    "sale.carry_over",
+    "sale.reprint",
+    "sale.complete",
+    "ai.anomaly.detected",
+    "module.toggle",
+    "module.preset_applied",
+    "register_zone.toggle",
+    "device.revoke",
+    "device.pairing.claimed",
+    "payment.retry",
+    "payment.mark_settled",
+    "payment.proposal_approved",
+    "payment.proposal_rejected",
+    "sale_payment.transfer_customer_reported",
+    "sale_payment.transfer_manual_confirmed",
+    "sale_payment.transfer_reconciliation_resolved",
+    "sale_payment.transfer_rejected",
+    "sale_payment.transfer_needs_reconciliation",
+    "sale_payment.transfer_cancelled",
+    "payment.provider_response",
+    "payment.presentation_started",
+    "payment.presentation_linked",
+    "payment.presentation_closed_admin",
+    "restaurant_table.create",
+    "restaurant_table.update",
+    "restaurant_table.archive",
+    "sale.changeTable",
+    "sale.splitDraft",
+    "ai.invoice_ocr.extract",
+    "ai.invoice_ocr.confirm",
+    "ai.copilot.query",
+    "ai.copilot.response_mode.updated",
+    "ai.budget_hold.reconciled",
+    "ai.anomaly.silenced",
+    "ai.semantic_search.regenerate_embeddings",
+    "kds.order.ready",
+    "kds.order.recalled",
+    "kds.order.preparing",
+    "kds.order.resent",
+    "kds.order.relocated",
+    "kds.order.voided",
+    "kds.station.saved",
+    "restaurant_modifier.save",
+    "restaurant_modifier.bom_updated",
+    "restaurant_modifier_group.save",
+    "restaurant_service.bill_requested",
+    "restaurant_service.bill_request_cleared",
+    "restaurant_check.round_added",
+    "restaurant_check.precheck_printed",
+    "restaurant_check.split_equal",
+    "restaurant_check.split_shared_line",
+    "restaurant.checks.regrouped",
+    "kds.routing.saved",
+    "kds.routing.removed",
+    "customer.credit_limit.update",
+    "customer.credit_term.update",
+    "customer.name.update",
+    "customer.price_tier.update",
+    "customer.personal_data.export",
+    "customer.personal_data.delete",
+    "customer.personal_data.anonymize",
+    "sale.credit_override",
+    "fiscal.xml.downloaded",
+    "fiscal.intent.rearmed",
+    "telemetry.opt_in.updated",
+    "pricing.tax_mode.updated",
+    "data_retention.policy.updated",
+    "data_retention.sweep.run",
+    "inventory.lot.discount_suggested",
+    "inventory.lot.discount_suggestion_dismissed",
+    "inventory.lot.discount_promotion_activated",
+    "promotion.create",
+    "promotion.update",
+    "promotion.status_changed",
+    "pharmacy.authorization.create",
+    "pharmacy.authorization.revoke",
+    "pharmacy.product.profile.update",
+    "pharmacy.evidence.record",
+    "pharmacy.evidence.approve",
+    "pharmacy.evidence.revoke",
+    "pharmacy.evidence.dispense",
+    "pharmacy.recall.create",
+    "pharmacy.recall.close",
+    "pharmacy.lot.transition",
+    "pharmacy.lot.destroy",
+    "pharmacy.lot.fractionate",
+    "pharmacy.environmental_log.record",
+    "pharmacy.invima.import",
+    "pharmacy.fne_authorization.create",
+    "pharmacy.fne_authorization.revoke",
+    "pharmacy.fne.dispense",
+    "pharmacy.customer_allergy.create",
+    "pharmacy.customer_allergy.delete",
+    "backup.restore_drill",
+    "backup.encryption_key_reveal",
+    "security.db_key_rotation",
+    "day_close.sign_off",
+    "webhook_subscription.create",
+    "webhook_subscription.disable",
+    "webhook_subscription.revoke",
+    "webhook_delivery.retry",
+    "operational_alert.acknowledged",
+    "operational_alert.delivery.retry",
+    "fiscal_numbering.create",
+    "fiscal_numbering.activate",
+    "fiscal_numbering.retire",
+    "fiscal_numbering.delete",
+    "fiscal_numbering.relieve",
+    "transfer_destination.create",
+    "transfer_destination.update",
+    "transfer_destination.delete",
+    "transfer_destination.reorder",
+    "sequential.create",
+    "sequential.adjust",
+    "sequential.delete",
+    "product.create",
+    "product.update",
+    "category.create",
+    "category.update",
+    "category.delete",
+    "unit.create",
+    "unit.update",
+    "unit.delete",
+    "vat_rate.create",
+    "vat_rate.update",
+    "vat_rate.delete",
+    "customer.ledger.adjust",
+    "fiscal.settings.update",
+    "cash_close.settings.update",
+    "password_policy.update",
+    "product.delete",
+    "product.variant_matrix.create",
+    "inventory.serial.receive",
+    "sync.conflict.resolve",
+];
+
+/// Canonical `auditLogResourceTypeEnum` values mirrored from `packages/server/src/db/schema/base.ts`.
+pub const AUDIT_LOG_RESOURCE_TYPES: &[&str] = &[
+    "employment_contract",
+    "payroll_profile",
+    "payroll_period",
+    "payroll_run",
+    "payroll_provider_job",
+    "time_off",
+    "availability",
+    "schedule_plan",
+    "shift_swap",
+    "attendance_reconciliation",
+    "external_order",
+    "external_order_connector",
+    "restaurant_reservation",
+    "delivery_order",
+    "transfer_order",
+    "inventory_transformation_recipe",
+    "inventory_transformation",
+    "quotation",
+    "provider_payable",
+    "sale",
+    "sale_return",
+    "cash_session",
+    "cash_movement",
+    "cash_session_handoff",
+    "product",
+    "inventory_count_session",
+    "purchase",
+    "order",
+    "user",
+    "employee_shift",
+    "employee_shift_break",
+    "scheduled_shift",
+    "manager_approval",
+    "loss_prevention_rule",
+    "loss_prevention_alert",
+    "site",
+    "cashier",
+    "tenant_module",
+    "tenant_register_zone",
+    "device",
+    "payment_outbox",
+    "payment_reconciliation_proposal",
+    "webhook_subscription",
+    "webhook_outbox",
+    "operational_alert",
+    "operational_alert_delivery",
+    "restaurant_table",
+    "ai_feature",
+    "kds_order",
+    "restaurant_modifier",
+    "restaurant_modifier_group",
+    "restaurant_service",
+    "restaurant_check",
+    "kds_configuration",
+    "customer",
+    "fiscal_document",
+    "fiscal_emission_intent",
+    "tenant",
+    "price_suggestion",
+    "promotion",
+    "pharmacy_authorization",
+    "pharmacy_product_profile",
+    "pharmacy_prescription_evidence",
+    "pharmacy_recall",
+    "pharmacy_lot_fractionation",
+    "pharmacy_environmental_log",
+    "pharmacy_invima_catalog",
+    "pharmacy_fne_authorization",
+    "pharmacy_fne_ledger",
+    "pharmacy_customer_allergy",
+    "inventory_lot",
+    "backup_snapshot",
+    "backup_key",
+    "data_import",
+    "day_close_signoff",
+    "fiscal_numbering_range",
+    "transfer_destination",
+    "sequential",
+    "category",
+    "unit",
+    "vat_rate",
+];
 
 pub const AUDIT_REVIEW_CATEGORIES: &[&str] = &["privacy", "access", "money", "inventory", "ai"];
 
@@ -743,14 +1063,111 @@ struct RawAuditChainRow {
     redacted_at: Option<String>,
 }
 
+/// Parses JSON that JavaScript stored, reading half a surrogate pair as U+FFFD. Only to read or
+/// match a value: a hash must cover the stored text.
+pub(crate) fn parse_js_json(raw: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str(raw).or_else(|_| serde_json::from_str(&replace_lone_surrogates(raw)))
+}
+
+fn replace_lone_surrogates(raw: &str) -> String {
+    let unit = |at: usize| {
+        let hex = raw.get(at..)?.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    while let Some(offset) = raw[at..].find('\\') {
+        out.push_str(&raw[at..at + offset]);
+        at += offset;
+        let low_follows = matches!(unit(at + 6), Some(0xDC00..=0xDFFF));
+        let len = match unit(at) {
+            Some(0xD800..=0xDBFF) if low_follows => 12,
+            Some(0xD800..=0xDFFF) => {
+                out.push('\u{fffd}');
+                at += 6;
+                continue;
+            }
+            // The escaped character too, so an escaped backslash does not start an escape.
+            _ => 1 + raw[at + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(&raw[at..at + len]);
+        at += len;
+    }
+    out.push_str(&raw[at..]);
+    out
+}
+
 fn minify_valid_json(raw: &str) -> Result<String, ()> {
-    let parsed: Value = serde_json::from_str(raw).map_err(|_| ())?;
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+        // JavaScript can store half a surrogate pair, which a Rust string cannot hold. Its text
+        // is already minified, so it hashes as stored.
+        serde_json::from_str::<IgnoredAny>(raw).map_err(|_| ())?;
+        return Ok(raw.to_string());
+    };
     let mut out = String::with_capacity(raw.len());
     serialize_js_canonical_json(&parsed, &mut out);
     Ok(out)
 }
 
+/// Exact match of `canonicalRedactedAuditPayload` in `services/audit-logs.ts`.
+#[allow(clippy::too_many_arguments)]
+pub fn canonical_redacted_audit_payload(
+    id: &str,
+    tenant_id: &str,
+    actor_id: &str,
+    action: &str,
+    resource_type: &str,
+    resource_id: &str,
+    operation_id: Option<&str>,
+    created_at: &str,
+    redacted_at: &str,
+) -> String {
+    let mut out = String::with_capacity(256);
+    out.push('[');
+    let push_str = |buf: &mut String, s: &str| {
+        buf.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
+    };
+    push_str(&mut out, "redacted-v1");
+    out.push(',');
+    push_str(&mut out, id);
+    out.push(',');
+    push_str(&mut out, tenant_id);
+    out.push(',');
+    push_str(&mut out, actor_id);
+    out.push(',');
+    push_str(&mut out, action);
+    out.push(',');
+    push_str(&mut out, resource_type);
+    out.push(',');
+    push_str(&mut out, resource_id);
+    out.push(',');
+    match operation_id {
+        Some(v) => push_str(&mut out, v),
+        None => out.push_str("null"),
+    }
+    out.push(',');
+    push_str(&mut out, created_at);
+    out.push(',');
+    push_str(&mut out, redacted_at);
+    out.push(']');
+    out
+}
+
 fn canonical_payload_preserving_order(row: &RawAuditChainRow) -> Result<String, ()> {
+    if let Some(ref redacted_at) = row.redacted_at {
+        return Ok(canonical_redacted_audit_payload(
+            &row.id,
+            &row.tenant_id,
+            &row.actor_id,
+            &row.action,
+            &row.resource_type,
+            &row.resource_id,
+            row.operation_id.as_deref(),
+            &row.created_at,
+            redacted_at,
+        ));
+    }
+
     let mut out = String::with_capacity(256);
     out.push('[');
     let push_str = |buf: &mut String, s: &str| {
@@ -760,30 +1177,6 @@ fn canonical_payload_preserving_order(row: &RawAuditChainRow) -> Result<String, 
         Some(v) => buf.push_str(&serde_json::to_string(v).unwrap_or_else(|_| "\"\"".to_string())),
         None => buf.push_str("null"),
     };
-
-    if let Some(ref redacted_at) = row.redacted_at {
-        push_str(&mut out, "redacted-v1");
-        out.push(',');
-        push_str(&mut out, &row.id);
-        out.push(',');
-        push_str(&mut out, &row.tenant_id);
-        out.push(',');
-        push_str(&mut out, &row.actor_id);
-        out.push(',');
-        push_str(&mut out, &row.action);
-        out.push(',');
-        push_str(&mut out, &row.resource_type);
-        out.push(',');
-        push_str(&mut out, &row.resource_id);
-        out.push(',');
-        push_opt_str(&mut out, row.operation_id.as_deref());
-        out.push(',');
-        push_str(&mut out, &row.created_at);
-        out.push(',');
-        push_str(&mut out, redacted_at);
-        out.push(']');
-        return Ok(out);
-    }
 
     push_str(&mut out, &row.id);
     out.push(',');
@@ -819,6 +1212,48 @@ fn canonical_payload_preserving_order(row: &RawAuditChainRow) -> Result<String, 
     Ok(out)
 }
 
+fn read_audit_snapshot_inner(
+    conn: &Connection,
+    tenant_id: &str,
+) -> Result<(Option<AuditSnapshotHead>, AuditChainStats), DbError> {
+    let head = conn
+        .query_row(
+            "SELECT head_hash, head_mac, anchor_counter, version, adopted_at
+             FROM audit_chain_heads
+             WHERE tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id],
+            |r| {
+                Ok(AuditSnapshotHead {
+                    head_hash: r.get(0)?,
+                    head_mac: r.get(1)?,
+                    anchor_counter: r.get(2)?,
+                    version: r.get(3)?,
+                    adopted_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    let adopted_at = head.as_ref().map(|h| h.adopted_at.as_str());
+    let stats = conn.query_row(
+        "SELECT
+           COUNT(*),
+           COUNT(chain_hash),
+           COALESCE(SUM(CASE WHEN chain_hash IS NULL AND ?2 IS NOT NULL AND created_at >= ?2 THEN 1 ELSE 0 END), 0)
+         FROM audit_logs
+         WHERE tenant_id = ?1",
+        params![tenant_id, adopted_at],
+        |r| {
+            Ok(AuditChainStats {
+                total_count: r.get(0)?,
+                chained_count: r.get(1)?,
+                unchained_after_adoption: r.get(2)?,
+            })
+        },
+    )?;
+    Ok((head, stats))
+}
+
 fn read_audit_snapshot(
     conn: &Connection,
     tenant_id: &str,
@@ -826,44 +1261,7 @@ fn read_audit_snapshot(
     // Acquire a single SQLite WAL read snapshot across both queries so concurrent
     // audit writes cannot produce a torn (head, stats) pair.
     conn.execute_batch("SAVEPOINT pv_audit_snapshot;")?;
-    let res = (|| -> Result<(Option<AuditSnapshotHead>, AuditChainStats), DbError> {
-        let head = conn
-            .query_row(
-                "SELECT head_hash, head_mac, anchor_counter, version, adopted_at
-                 FROM audit_chain_heads
-                 WHERE tenant_id = ?1
-                 LIMIT 1",
-                params![tenant_id],
-                |r| {
-                    Ok(AuditSnapshotHead {
-                        head_hash: r.get(0)?,
-                        head_mac: r.get(1)?,
-                        anchor_counter: r.get(2)?,
-                        version: r.get(3)?,
-                        adopted_at: r.get(4)?,
-                    })
-                },
-            )
-            .optional()?;
-        let adopted_at = head.as_ref().map(|h| h.adopted_at.as_str());
-        let stats = conn.query_row(
-            "SELECT
-               COUNT(*),
-               COUNT(chain_hash),
-               COALESCE(SUM(CASE WHEN chain_hash IS NULL AND ?2 IS NOT NULL AND created_at >= ?2 THEN 1 ELSE 0 END), 0)
-             FROM audit_logs
-             WHERE tenant_id = ?1",
-            params![tenant_id, adopted_at],
-            |r| {
-                Ok(AuditChainStats {
-                    total_count: r.get(0)?,
-                    chained_count: r.get(1)?,
-                    unchained_after_adoption: r.get(2)?,
-                })
-            },
-        )?;
-        Ok((head, stats))
-    })();
+    let res = read_audit_snapshot_inner(conn, tenant_id);
     let _ = conn.execute_batch("RELEASE SAVEPOINT pv_audit_snapshot;");
     res
 }
@@ -1185,6 +1583,159 @@ fn verify_audit_chain_attempt(
     ))
 }
 
+/// Scrubs selected audit payloads (`before`, `after`, `metadata` -> `NULL`,
+/// `redacted_at` stamped) and atomically re-hashes and re-anchors the tenant's
+/// chain inside the caller's `BEGIN IMMEDIATE` transaction, matching
+/// `redactAuditLogPayloads` in `packages/server/src/services/audit-logs.ts`.
+pub fn redact_audit_log_payloads_in_tx(
+    tx: &Transaction<'_>,
+    anchor_key: Option<&AuditAnchorKey>,
+    tenant_id: &str,
+    ids: &[String],
+    redacted_at: &str,
+) -> Result<usize, DbError> {
+    let target_ids: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    if target_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let (head_opt, stats) = read_audit_snapshot_inner(tx, tenant_id)?;
+
+    // Verify chain integrity before rewriting so an unauthorized tamper can
+    // never be blessed by a legitimate redaction re-anchor.
+    let mut walk: Vec<(String, String)> = Vec::new();
+    let mut chained_targets_count = 0_usize;
+
+    if stats.chained_count > 0 || head_opt.is_some() {
+        let Some(ref head) = head_opt else {
+            return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:head-missing"));
+        };
+        if let Some(key) = anchor_key {
+            let mac_ok = head.head_mac.as_deref().is_some_and(|mac| {
+                key.verify_head_mac(tenant_id, &head.head_hash, head.anchor_counter, mac)
+            });
+            if !mac_ok {
+                return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:anchor-mismatch"));
+            }
+            if let Some(store) = key.store.as_deref() {
+                let point = AnchorPoint {
+                    counter: head.anchor_counter,
+                    head_hash: head.head_hash.clone(),
+                };
+                if !store.knows(tenant_id, &point) {
+                    return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:anchor-divergence"));
+                }
+            }
+        }
+        if stats.unchained_after_adoption > 0 {
+            return Err(chain_error(
+                "AUDIT_CHAIN_UNTRUSTED:unchained-after-adoption",
+            ));
+        }
+
+        walk.reserve(stats.chained_count.max(0) as usize);
+        let mut cursor = head.head_hash.clone();
+        let mut checked_count = 0_i64;
+        while cursor != AUDIT_CHAIN_GENESIS && checked_count <= stats.chained_count {
+            let rows = read_bounded_audit_page(tx, tenant_id, &cursor, 512)?;
+            if rows.is_empty() {
+                return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:missing-link"));
+            }
+            for row in rows {
+                if row.chain_hash != cursor {
+                    return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:missing-link"));
+                }
+                if row.redacted_at.is_some()
+                    && (row.before.is_some() || row.after.is_some() || row.metadata.is_some())
+                {
+                    return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:redaction-invalid"));
+                }
+                let Ok(canonical) = canonical_payload_preserving_order(&row) else {
+                    return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:content-mismatch"));
+                };
+                if sha256_hex(&canonical) != row.content_hash {
+                    return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:content-mismatch"));
+                }
+                if sha256_hex(&format!("{}\n{}", row.prev_hash, row.content_hash)) != row.chain_hash
+                {
+                    return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:link-mismatch"));
+                }
+
+                let next_content_hash = if target_ids.contains(row.id.as_str()) {
+                    chained_targets_count += 1;
+                    sha256_hex(&canonical_redacted_audit_payload(
+                        &row.id,
+                        &row.tenant_id,
+                        &row.actor_id,
+                        &row.action,
+                        &row.resource_type,
+                        &row.resource_id,
+                        row.operation_id.as_deref(),
+                        &row.created_at,
+                        redacted_at,
+                    ))
+                } else {
+                    row.content_hash
+                };
+                walk.push((row.id, next_content_hash));
+                checked_count += 1;
+                cursor = row.prev_hash;
+            }
+        }
+        if cursor != AUDIT_CHAIN_GENESIS {
+            return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:missing-link"));
+        }
+        if checked_count != stats.chained_count {
+            return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:orphan-rows"));
+        }
+    }
+
+    let unique_ids: Vec<&str> = target_ids.into_iter().collect();
+    let ids_json = serde_json::to_string(&unique_ids).unwrap_or_else(|_| "[]".to_string());
+    let target_count = tx.execute(
+        "UPDATE audit_logs
+         SET before = NULL, after = NULL, metadata = NULL, redacted_at = ?1
+         WHERE tenant_id = ?2 AND id IN (SELECT value FROM json_each(?3))",
+        params![redacted_at, tenant_id, ids_json],
+    )?;
+    if target_count == 0 || stats.chained_count == 0 || chained_targets_count == 0 {
+        return Ok(target_count);
+    }
+
+    let Some(head) = head_opt else {
+        return Err(chain_error("AUDIT_CHAIN_UNTRUSTED:head-missing"));
+    };
+
+    let mut update_stmt = tx.prepare_cached(
+        "UPDATE audit_logs
+         SET content_hash = ?1, prev_hash = ?2, chain_hash = ?3
+         WHERE tenant_id = ?4 AND id = ?5",
+    )?;
+    let mut prev_hash = AUDIT_CHAIN_GENESIS.to_string();
+    for (row_id, content_hash) in walk.into_iter().rev() {
+        let chain_hash = sha256_hex(&format!("{prev_hash}\n{content_hash}"));
+        let updated = update_stmt.execute(params![
+            content_hash,
+            prev_hash,
+            chain_hash,
+            tenant_id,
+            row_id
+        ])?;
+        if updated != 1 {
+            return Err(chain_error("AUDIT_CHAIN_HEAD_CONFLICT_RETRY_REQUIRED"));
+        }
+        prev_hash = chain_hash;
+    }
+
+    let chain = OpenChain(Some(ChainHeadRow {
+        head_hash: head.head_hash,
+        anchor_counter: head.anchor_counter,
+        version: head.version,
+    }));
+    advance_chain(tx, anchor_key, tenant_id, chain, &prev_hash, redacted_at)?;
+    Ok(target_count)
+}
+
 pub fn verify_audit_chain(
     conn: &Connection,
     anchor_key: Option<&AuditAnchorKey>,
@@ -1360,9 +1911,9 @@ pub fn list_audit_logs(
                 resource_type: r.get(5)?,
                 resource_id: r.get(6)?,
                 resource_name: None,
-                before: before_raw.and_then(|s| serde_json::from_str(&s).ok()),
-                after: after_raw.and_then(|s| serde_json::from_str(&s).ok()),
-                metadata: meta_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                before: before_raw.and_then(|s| parse_js_json(&s).ok()),
+                after: after_raw.and_then(|s| parse_js_json(&s).ok()),
+                metadata: meta_raw.and_then(|s| parse_js_json(&s).ok()),
                 created_at: r.get(10)?,
             })
         })?
@@ -1622,5 +2173,345 @@ mod tests {
             sha256_hex(&canonical_payload_preserving_order(&row).unwrap()),
             "bee281c8076a1ad897cd937faa23e5b69578c3c9a3961ed7c2b2e818814f34c6"
         );
+    }
+
+    #[test]
+    fn row_hash_matches_a_node_row_with_awkward_numbers_and_a_lone_surrogate() {
+        // Golden vector: text and hash written by Node's `JSON.stringify`.
+        let metadata = r#"{"notes":"caf\ud83d","delta":0.09090909090909091,"tiny":1e-7,"huge":1e+21,"neg":0,"whole":1,"big":1152921504606847000,"dec":1.5e-10,"long":0.30000000000000004}"#;
+        let row = RawAuditChainRow {
+            id: "a1".to_string(),
+            tenant_id: "t".to_string(),
+            actor_id: "m".to_string(),
+            action: "inventory.adjust_stock".to_string(),
+            resource_type: "product".to_string(),
+            resource_id: "p".to_string(),
+            before: None,
+            after: None,
+            metadata: Some(metadata.to_string()),
+            operation_id: None,
+            created_at: "2026-10-01T00:00:00.000Z".to_string(),
+            content_hash: String::new(),
+            prev_hash: String::new(),
+            chain_hash: String::new(),
+            redacted_at: None,
+        };
+        assert_eq!(
+            canonical_payload_preserving_order(&row).map(|json| sha256_hex(&json)),
+            Ok("56badfe65b4c8fbc165191e1f45a05b68ed9e4e1eb69a059a927cce93f4c59cc".to_string())
+        );
+
+        let readable = metadata.replace(r"\ud83d", "é");
+        assert_eq!(minify_valid_json(&readable), Ok(readable.clone()));
+        assert_eq!(minify_valid_json(r#"{"notes":"caf\ud83d""#), Err(()));
+    }
+
+    #[test]
+    fn parse_js_json_replaces_only_lone_surrogates() {
+        for (raw, text) in [
+            (r#""a\ud83d""#, "a\u{fffd}"),
+            (r#""\ude00\uD83D!""#, "\u{fffd}\u{fffd}!"),
+            (r#""\ud83d\ud83d\ude00""#, "\u{fffd}😀"),
+            (r#""\\ud83d \u00e1 é \ud83d""#, "\\ud83d á é \u{fffd}"),
+        ] {
+            assert_eq!(parse_js_json(raw).unwrap(), json!(text), "{raw}");
+        }
+        for broken in [r#""\ud83d"#, r#""\ud8"#, r#""\"#, r#""\uzzzz""#] {
+            assert!(parse_js_json(broken).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
+    fn canonical_enum_lists_match_the_typescript_schema() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/server/src/db/schema/base.ts");
+        let source = std::fs::read_to_string(path).unwrap();
+        for (name, ours) in [
+            ("auditLogActionEnum", AUDIT_LOG_ACTIONS),
+            ("auditLogResourceTypeEnum", AUDIT_LOG_RESOURCE_TYPES),
+        ] {
+            let (_, body) = source
+                .split_once(&format!("export const {name} = ["))
+                .unwrap();
+            let (body, _) = body.split_once("] as const").unwrap();
+            let mut theirs: Vec<&str> = body
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix('\'')?.split('\'').next())
+                .collect();
+            let mut ours = ours.to_vec();
+            theirs.sort_unstable();
+            ours.sort_unstable();
+            assert_eq!(ours, theirs, "{name}");
+        }
+    }
+
+    #[test]
+    fn redact_audit_log_payloads_rechains_and_reanchors_with_hmac_v2() {
+        let pool = DbPool::open(&DatabaseConfig::new(":memory:")).unwrap();
+        let key = AuditAnchorKey::from_source("fedcba9876543210".repeat(4).as_str());
+
+        pool.with_immediate_tx(|tx| -> Result<(), DbError> {
+            tx.execute_batch(
+                "CREATE TABLE audit_logs (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    before TEXT,
+                    after TEXT,
+                    metadata TEXT,
+                    operation_id TEXT,
+                    content_hash TEXT,
+                    prev_hash TEXT,
+                    chain_hash TEXT,
+                    redacted_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE audit_chain_heads (
+                    tenant_id TEXT PRIMARY KEY,
+                    head_hash TEXT NOT NULL,
+                    head_mac TEXT,
+                    anchor_counter INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    adopted_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX idx_audit_logs_chain_hash ON audit_logs (chain_hash);",
+            )?;
+            let meta1 = json!({"customerName": "Ana"});
+            let id1 = write_audit_log_in_tx(
+                tx,
+                Some(&key),
+                &WriteAuditLogArgs {
+                    tenant_id: "t1",
+                    actor_id: "u1",
+                    action: "customer.credit_limit.update",
+                    resource_type: "customer",
+                    resource_id: "c1",
+                    before: Some(&json!({"creditLimit": 0})),
+                    after: Some(&json!({"creditLimit": 500})),
+                    metadata: Some(&meta1),
+                    operation_id: None,
+                    id: None,
+                    created_at: Some("2025-01-01T00:00:00.000Z"),
+                },
+            )?;
+            let id2 = write_audit_log_in_tx(
+                tx,
+                Some(&key),
+                &WriteAuditLogArgs {
+                    tenant_id: "t1",
+                    actor_id: "u1",
+                    action: "sale.void",
+                    resource_type: "sale",
+                    resource_id: "s1",
+                    before: Some(&json!({"status": "completed"})),
+                    after: Some(&json!({"status": "voided"})),
+                    metadata: None,
+                    operation_id: None,
+                    id: None,
+                    created_at: Some("2026-01-01T00:00:00.000Z"),
+                },
+            )?;
+
+            let redacted = redact_audit_log_payloads_in_tx(
+                tx,
+                Some(&key),
+                "t1",
+                std::slice::from_ref(&id1),
+                "2026-06-01T00:00:00.000Z",
+            )?;
+            assert_eq!(redacted, 1);
+
+            let (before, after, meta, redacted_at): (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ) = tx.query_row(
+                "SELECT before, after, metadata, redacted_at FROM audit_logs WHERE id = ?1",
+                params![id1],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            assert!(before.is_none());
+            assert!(after.is_none());
+            assert!(meta.is_none());
+            assert_eq!(redacted_at.as_deref(), Some("2026-06-01T00:00:00.000Z"));
+
+            // Non-target row keeps its payload while re-chaining cleanly.
+            let after2: Option<String> = tx.query_row(
+                "SELECT after FROM audit_logs WHERE id = ?1",
+                params![id2],
+                |r| r.get(0),
+            )?;
+            assert!(after2.is_some());
+
+            // Subsequent append in the same transaction advances from the re-anchored head.
+            write_audit_log_in_tx(
+                tx,
+                Some(&key),
+                &WriteAuditLogArgs {
+                    tenant_id: "t1",
+                    actor_id: "u1",
+                    action: "customer.personal_data.anonymize",
+                    resource_type: "customer",
+                    resource_id: "c1",
+                    before: None,
+                    after: None,
+                    metadata: Some(&json!({"disposition": "anonymized"})),
+                    operation_id: None,
+                    id: None,
+                    created_at: Some("2026-06-01T00:00:01.000Z"),
+                },
+            )?;
+
+            let verified = verify_audit_chain(tx, Some(&key), "t1")?;
+            assert!(verified.valid, "expected valid chain, got {verified:?}");
+            assert!(verified.anchored);
+            assert_eq!(verified.checked_count, 3);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn redact_audit_log_payloads_fails_closed_on_tampered_chain_and_tracks_anchor_store() {
+        let dir = std::env::temp_dir().join(format!("pv-audit-test-{}", nanoid_21()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("audit.db");
+        let cfg = DatabaseConfig::new(db_path.to_str().unwrap());
+        let pool = DbPool::open(&cfg).unwrap();
+        let anchor_hex = "0123456789abcdef".repeat(4);
+
+        pool.with_immediate_tx(|tx| -> Result<(), DbError> {
+            tx.execute_batch(
+                "CREATE TABLE audit_logs (
+                    id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    resource_type TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    before TEXT,
+                    after TEXT,
+                    metadata TEXT,
+                    operation_id TEXT,
+                    content_hash TEXT,
+                    prev_hash TEXT,
+                    chain_hash TEXT,
+                    redacted_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE audit_chain_heads (
+                    tenant_id TEXT PRIMARY KEY,
+                    head_hash TEXT NOT NULL,
+                    head_mac TEXT,
+                    anchor_counter INTEGER NOT NULL DEFAULT 0,
+                    version INTEGER NOT NULL DEFAULT 0,
+                    adopted_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX idx_audit_logs_chain_hash ON audit_logs (chain_hash);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let store = AuditAnchorStore::new(&dir, &anchor_hex, &cfg).unwrap();
+        let key = AuditAnchorKey::from_source(&anchor_hex).with_store(store);
+
+        let (id1, id2) = pool
+            .with_immediate_tx(|tx| -> Result<(String, String), DbError> {
+                let id1 = write_audit_log_in_tx(
+                    tx,
+                    Some(&key),
+                    &WriteAuditLogArgs {
+                        tenant_id: "t1",
+                        actor_id: "u1",
+                        action: "customer.credit_limit.update",
+                        resource_type: "customer",
+                        resource_id: "c1",
+                        before: Some(&json!({"creditLimit": 0})),
+                        after: Some(&json!({"creditLimit": 100})),
+                        metadata: None,
+                        operation_id: None,
+                        id: None,
+                        created_at: Some("2025-01-01T00:00:00.000Z"),
+                    },
+                )?;
+                let id2 = write_audit_log_in_tx(
+                    tx,
+                    Some(&key),
+                    &WriteAuditLogArgs {
+                        tenant_id: "t1",
+                        actor_id: "u1",
+                        action: "sale.void",
+                        resource_type: "sale",
+                        resource_id: "s1",
+                        before: Some(&json!({"status": "completed"})),
+                        after: Some(&json!({"status": "voided"})),
+                        metadata: None,
+                        operation_id: None,
+                        id: None,
+                        created_at: Some("2025-01-02T00:00:00.000Z"),
+                    },
+                )?;
+                let redacted = redact_audit_log_payloads_in_tx(
+                    tx,
+                    Some(&key),
+                    "t1",
+                    std::slice::from_ref(&id1),
+                    "2026-06-01T00:00:00.000Z",
+                )?;
+                assert_eq!(redacted, 1);
+                let verified = verify_audit_chain(tx, Some(&key), "t1")?;
+                assert!(verified.valid && verified.anchored);
+                Ok((id1, id2))
+            })
+            .unwrap();
+
+        // Tamper with a chained row's payload and confirm redaction fails closed without clearing rows.
+        pool.with_conn(|conn| -> Result<(), DbError> {
+            conn.execute(
+                "UPDATE audit_logs SET after = '{\"status\":\"tampered\"}' WHERE id = ?1",
+                params![id2],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let err = pool
+            .with_immediate_tx(|tx| {
+                redact_audit_log_payloads_in_tx(
+                    tx,
+                    Some(&key),
+                    "t1",
+                    std::slice::from_ref(&id2),
+                    "2026-06-02T00:00:00.000Z",
+                )
+            })
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("AUDIT_CHAIN_UNTRUSTED"),
+            "expected AUDIT_CHAIN_UNTRUSTED, got {err}"
+        );
+        let (after_still_present, redacted_at): (Option<String>, Option<String>) = pool
+            .with_conn(|conn| -> Result<_, DbError> {
+                Ok(conn.query_row(
+                    "SELECT after, redacted_at FROM audit_logs WHERE id = ?1",
+                    params![id2],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            after_still_present.as_deref(),
+            Some("{\"status\":\"tampered\"}")
+        );
+        assert!(redacted_at.is_none());
+        let _ = id1;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -23,10 +23,7 @@ use pv_db::sales_drafts::{
     list_returnable_today, preview_draft_discard, reprint_sale_tx, resume_sale_tx,
     suspend_retail_sale_tx,
 };
-use pv_db::sales_read::{
-    GetSaleRecordOutcome, get_sale_record, resolve_sale_result_ref,
-    sale_record_needs_fastify_fallback,
-};
+use pv_db::sales_read::{GetSaleRecordOutcome, get_sale_record, resolve_sale_result_ref};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -213,10 +210,6 @@ fn hydrate_sale_response(db: &DbPool, tenant_id: &str, sale_id: &str) -> Result<
             Err(TrpcError::new(TrpcCode::NotFound, "Sale not found")
                 .with_error_code("SALE_NOT_FOUND"))
         }
-        GetSaleRecordOutcome::FallbackToFastify => Err(TrpcError::new(
-            TrpcCode::InternalServerError,
-            "Unexpected Fastify fallback after native sale mutation",
-        )),
     }
 }
 
@@ -362,15 +355,6 @@ pub async fn get_for_reprint(
     let ctx_clone = ctx.clone();
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let needs_fallback = db.with_conn(|conn| {
-            sale_record_needs_fastify_fallback(conn, &tenant_id, &parsed.sale_id)
-        });
-        match needs_fallback {
-            Ok(true) => return ProcedureOutcome::FallbackToFastify,
-            Err(err) => return ProcedureOutcome::Handled(Err(TrpcError::from(err))),
-            Ok(false) => {}
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,
@@ -687,15 +671,6 @@ pub async fn resume(
     let ctx_clone = ctx.clone();
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let needs_fallback = db.with_conn(|conn| {
-            sale_record_needs_fastify_fallback(conn, &tenant_id, &parsed.sale_id)
-        });
-        match needs_fallback {
-            Ok(true) => return ProcedureOutcome::FallbackToFastify,
-            Err(err) => return ProcedureOutcome::Handled(Err(TrpcError::from(err))),
-            Ok(false) => {}
-        }
-
         let cmd = match begin_critical_command(
             &db,
             &ctx_clone,

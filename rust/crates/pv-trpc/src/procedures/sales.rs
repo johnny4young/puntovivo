@@ -323,7 +323,7 @@ pub async fn get_by_id(
     let active_site_id = ctx.site_id.clone();
 
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
-        let outcome = db.with_conn(|conn| -> Result<Option<ProcedureOutput>, TrpcError> {
+        let outcome = db.with_conn(|conn| -> Result<ProcedureOutput, TrpcError> {
             if let Some(ref paired) = paired_site_id
                 && let Some(record_site) = site_of_sale(conn, &tenant_id, &sale_id)?
                 && record_site != *paired
@@ -340,7 +340,6 @@ pub async fn get_by_id(
                     Err(TrpcError::new(TrpcCode::NotFound, "Sale not found")
                         .with_error_code("SALE_NOT_FOUND"))
                 }
-                GetSaleRecordOutcome::FallbackToFastify => Ok(None),
                 GetSaleRecordOutcome::Found(sale) => {
                     if let Err(err) = check_can_view_sale_draft(
                         conn,
@@ -363,16 +362,12 @@ pub async fn get_by_id(
                     let val = serde_json::to_value(*sale).map_err(|e| {
                         TrpcError::new(TrpcCode::InternalServerError, e.to_string())
                     })?;
-                    Ok(Some(ProcedureOutput::ok(val)))
+                    Ok(ProcedureOutput::ok(val))
                 }
             }
         });
 
-        match outcome {
-            Ok(Some(out)) => ProcedureOutcome::Handled(Ok(out)),
-            Ok(None) => ProcedureOutcome::FallbackToFastify,
-            Err(err) => ProcedureOutcome::Handled(Err(err)),
-        }
+        ProcedureOutcome::Handled(outcome)
     })
     .await;
 

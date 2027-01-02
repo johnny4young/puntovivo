@@ -2937,7 +2937,7 @@ async fn pos_ops_and_aux_parity_regressions() {
         items[1]["publishedAt"]
     );
 
-    // 7. dataRetention.runNow delegates to Fastify when chained audit rows are expired and deletes zero rows.
+    // 7. dataRetention.runNow fails closed on an untrusted/broken expired audit chain and rolls back all deletes.
     let ret_run = send(
         &app,
         signed(
@@ -2946,7 +2946,10 @@ async fn pos_ops_and_aux_parity_regressions() {
         ),
     )
     .await;
-    assert_eq!(ret_run["error"]["data"]["code"], "NOT_FOUND", "{ret_run}");
+    assert_eq!(
+        ret_run["error"]["data"]["code"], "INTERNAL_SERVER_ERROR",
+        "{ret_run}"
+    );
     {
         let conn = Connection::open(&shop.config.db_path).unwrap();
         let audit_cnt: i64 = conn
@@ -3132,19 +3135,13 @@ async fn a_committed_sale_command_stays_succeeded_when_its_answer_cannot_be_read
 
 #[tokio::test]
 async fn a_committed_sale_command_answers_from_its_stored_result() {
-    // Rust cannot read a sale with a tracked transfer, so Fastify answers for it. Only
-    // sales.void reads carried_over_at back.
-    let needs_fastify = "UPDATE sales SET carried_over_at = x'00';
+    // The sale gains a tracked transfer in the same commit, so the answer reads its deposits.
+    let with_tracked_transfer = "
          INSERT INTO sale_payments (id, tenant_id, sale_id, method, amount, confirmation_status)
          SELECT 'late', 't', json_extract(NEW.result_ref, '$.' || (SELECT key FROM json_each(NEW.result_ref)) || '.saleId'),
                 'transfer', 1, 'confirmed';";
-    for (path, shop, first, retry) in each_sale_command_with(needs_fastify).await {
-        assert!(
-            first["error"]["message"]
-                .as_str()
-                .is_some_and(|m| m.contains("No procedure found")),
-            "{path}: {first}"
-        );
+    for (path, shop, first, retry) in each_sale_command_with(with_tracked_transfer).await {
+        assert!(first["result"]["data"]["id"].is_string(), "{path}: {first}");
         assert_eq!(journal(&shop), ("succeeded".to_string(), 0), "{path}");
         assert!(retry["result"]["data"]["id"].is_string(), "{path}: {retry}");
     }

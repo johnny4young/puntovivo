@@ -25,6 +25,11 @@ use crate::inventory_write::{
 use crate::locale::{
     BusinessClockError, assert_tenant_business_clock_current, resolve_tenant_business_clock,
 };
+use crate::pharmacy::PharmacyError;
+use crate::pharmacy_compliance::{
+    FneLedgerMovement, FneLedgerScope, append_fne_ledger_entries_in_tx,
+    find_effective_fne_authorization,
+};
 use crate::product_serials::normalize_serial_number;
 use crate::sales_create::allocate_inventory_value_cents;
 use crate::sales_read::site_of_sale;
@@ -47,7 +52,16 @@ pub enum InventoryCountError {
         message: String,
         details: Option<Value>,
     },
-    FallbackToFastify,
+    Forbidden {
+        error_code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
+    PreconditionFailed {
+        error_code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
     Db(DbError),
 }
 
@@ -118,6 +132,51 @@ impl From<BusinessClockError> for InventoryCountError {
                     details: None,
                 }
             }
+        }
+    }
+}
+
+impl From<PharmacyError> for InventoryCountError {
+    fn from(value: PharmacyError) -> Self {
+        match value {
+            PharmacyError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            PharmacyError::NotFound { message, .. } => Self::NotFound(message),
+            PharmacyError::Conflict {
+                error_code,
+                message,
+                details,
+            } => Self::Conflict {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::Forbidden {
+                error_code,
+                message,
+                details,
+            } => Self::Forbidden {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::PreconditionFailed {
+                error_code,
+                message,
+                details,
+            } => Self::PreconditionFailed {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::Db(e) => Self::Db(e),
         }
     }
 }
@@ -2212,7 +2271,6 @@ pub fn approve_count_session_tx(
     meta: &CountCommandMeta<'_>,
     session_id: &str,
     expected_version: i64,
-    has_proxy: bool,
 ) -> Result<CountSessionDetailDto, InventoryCountError> {
     let now_utc = Utc::now();
     let clock = resolve_tenant_business_clock(tx, meta.tenant_id, now_utc)?;
@@ -2293,31 +2351,6 @@ pub fn approve_count_session_tx(
             message: "Submitted count is missing a counted quantity".to_string(),
             details: None,
         });
-    }
-
-    // Controlled pharmacy lot counts must always append FNE ledger rows
-    // (even when no active FNE authorization exists).
-    for l in &lines {
-        if l.tracking_mode == "lots" {
-            let classification: Option<String> = tx
-                .query_row(
-                    "SELECT classification FROM pharmacy_product_profiles
-                     WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
-                    params![meta.tenant_id, &l.product_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if classification.as_deref() == Some("controlled") {
-                if has_proxy {
-                    return Err(InventoryCountError::FallbackToFastify);
-                }
-                return Err(InventoryCountError::Conflict {
-                    error_code: "CONTROLLED_PHARMACY_FNE_REQUIRES_UPSTREAM",
-                    message: "Controlled pharmacy lot count approval requires the upstream FNE ledger service".to_string(),
-                    details: Some(json!({ "productId": l.product_id })),
-                });
-            }
-        }
     }
 
     // Validate tracking policy, identities, base unit, balances, and aggregate valuation.
@@ -2431,6 +2464,8 @@ pub fn approve_count_session_tx(
                 &l.product_id,
                 session_id,
                 &now,
+                &clock.business_date,
+                &clock.country_code,
             )?;
             Some((delta_c, delta_c))
         } else {
@@ -2733,6 +2768,8 @@ fn apply_count_identities_in_tx(
     product_id: &str,
     session_id: &str,
     now: &str,
+    business_date: &str,
+    country_code: &str,
 ) -> Result<i64, InventoryCountError> {
     struct ApplyIdent {
         id: String,
@@ -2742,6 +2779,11 @@ fn apply_count_identities_in_tx(
         unit_cost: f64,
         counted_quantity: Option<f64>,
         sync_version: i64,
+    }
+    struct PendingFneCountMovement {
+        lot_id: String,
+        lot_number: String,
+        quantity_delta: f64,
     }
     let mut stmt = tx.prepare(
         "SELECT id, source_id, expected_quantity, expected_custody_version, unit_cost,
@@ -2766,6 +2808,7 @@ fn apply_count_identities_in_tx(
     drop(stmt);
 
     let mut total_delta_cents: i64 = 0;
+    let mut fne_movements: Vec<PendingFneCountMovement> = Vec::new();
     for row in rows {
         let Some(counted) = row.counted_quantity else {
             return Err(InventoryCountError::BadRequest {
@@ -2781,6 +2824,7 @@ fn apply_count_identities_in_tx(
         }
         let (val_before_c, val_delta_c) = if mode == "lots" {
             struct CurLotRow {
+                lot_number: String,
                 on_hand: f64,
                 unit_cost: f64,
                 carrying_value_cents: Option<i64>,
@@ -2790,24 +2834,26 @@ fn apply_count_identities_in_tx(
             }
             let cur: Option<CurLotRow> = tx
                 .query_row(
-                    "SELECT on_hand, unit_cost, carrying_value_cents, valuation_quantity,
-                            status, COALESCE(sync_version, 0)
+                    "SELECT lot_number, on_hand, unit_cost, carrying_value_cents,
+                            valuation_quantity, status, COALESCE(sync_version, 0)
                      FROM inventory_lots
                      WHERE id = ?1 AND tenant_id = ?2 AND site_id = ?3 AND product_id = ?4 LIMIT 1",
                     params![row.source_id, meta.tenant_id, site_id, product_id],
                     |r| {
                         Ok(CurLotRow {
-                            on_hand: r.get(0)?,
-                            unit_cost: r.get(1)?,
-                            carrying_value_cents: r.get(2)?,
-                            valuation_quantity: r.get(3)?,
-                            status: r.get(4)?,
-                            sync_version: r.get(5)?,
+                            lot_number: r.get(0)?,
+                            on_hand: r.get(1)?,
+                            unit_cost: r.get(2)?,
+                            carrying_value_cents: r.get(3)?,
+                            valuation_quantity: r.get(4)?,
+                            status: r.get(5)?,
+                            sync_version: r.get(6)?,
                         })
                     },
                 )
                 .optional()?;
             let Some(CurLotRow {
+                lot_number,
                 on_hand,
                 unit_cost: ucost,
                 carrying_value_cents: carry_c,
@@ -2873,6 +2919,14 @@ fn apply_count_identities_in_tx(
                     error_code: "INVENTORY_COUNT_IDENTITY_CHANGED",
                     message: "Physical custody changed after the count started; reject and start a fresh count".to_string(),
                     details: None,
+                });
+            }
+            let qty_delta = round_quantity(counted - on_hand, 12);
+            if qty_delta != 0.0 {
+                fne_movements.push(PendingFneCountMovement {
+                    lot_id: row.source_id.clone(),
+                    lot_number,
+                    quantity_delta: qty_delta,
                 });
             }
             if next_status == "quarantined" && next_status != cur_status {
@@ -3081,6 +3135,53 @@ fn apply_count_identities_in_tx(
                 device_id: meta.device_id,
             },
         )?;
+    }
+
+    if !fne_movements.is_empty() {
+        let classification: Option<String> = tx
+            .query_row(
+                "SELECT classification FROM pharmacy_product_profiles
+                 WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
+                params![meta.tenant_id, product_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if classification.as_deref() == Some("controlled") {
+            let fne_auth = find_effective_fne_authorization(
+                tx,
+                meta.tenant_id,
+                Some(site_id),
+                &country_code.to_ascii_uppercase(),
+                business_date,
+            )?;
+            let auth_id = fne_auth.as_ref().map(|a| a.id.as_str());
+            let ledger_rows: Vec<FneLedgerMovement<'_>> = fne_movements
+                .iter()
+                .map(|m| FneLedgerMovement {
+                    lot_id: Some(m.lot_id.as_str()),
+                    lot_number: Some(m.lot_number.as_str()),
+                    movement_type: "count_adjustment",
+                    quantity_delta: m.quantity_delta,
+                    fne_authorization_id: auth_id,
+                    sale_id: None,
+                    evidence_id: None,
+                    retained_formula_digest: None,
+                    notes: Some(session_id),
+                })
+                .collect();
+            append_fne_ledger_entries_in_tx(
+                tx,
+                &FneLedgerScope {
+                    tenant_id: meta.tenant_id,
+                    site_id,
+                    product_id,
+                    business_date,
+                    actor_id: meta.actor_id,
+                    occurred_at: now,
+                },
+                &ledger_rows,
+            )?;
+        }
     }
 
     Ok(total_delta_cents)

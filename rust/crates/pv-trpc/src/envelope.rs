@@ -11,7 +11,6 @@ use pv_db::idempotency::{
     record_operation_start, refine_idempotency_result_ref, reserve_idempotency_key,
     validate_and_claim_device,
 };
-use pv_db::modules::is_module_active_for_tenant;
 use pv_db::now_epoch_ms;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -121,12 +120,6 @@ fn parse_command_envelope(raw: Option<&str>) -> Result<CommandEnvelope, TrpcErro
         .with_error_code("MISSING_COMMAND_ENVELOPE"));
     }
     Ok(env)
-}
-
-/// Only Fastify projects a finished command to the webhook outbox, so while the tenant uses
-/// the events API it must run every command that maps to a public event.
-pub fn publishes_public_event(db: &DbPool, tenant_id: &str) -> Result<bool, TrpcError> {
-    Ok(db.with_conn(|conn| is_module_active_for_tenant(conn, tenant_id, "events-api"))?)
 }
 
 /// Whether `begin_critical_command` would find this command already committed. Reserves nothing.

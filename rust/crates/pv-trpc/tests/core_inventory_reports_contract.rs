@@ -1651,11 +1651,8 @@ async fn inventory_like_escape_site_not_found_and_fne_standalone_conflict() {
         Some("op-ctrl-approve-1"),
     )
     .await;
-    assert_eq!(st_app, StatusCode::CONFLICT, "approve ctrl: {body_app}");
-    assert_eq!(
-        body_app["error"]["data"]["errorCode"],
-        json!("CONTROLLED_PHARMACY_FNE_REQUIRES_UPSTREAM")
-    );
+    assert_eq!(st_app, StatusCode::OK, "approve ctrl: {body_app}");
+    assert_eq!(body_app["result"]["data"]["status"], json!("approved"));
 
     // Non-blocked fiscal intent with `adapter_configuration_invalid` fails cleanly in standalone
     let (st_fi, body_fi) = call_mutation(

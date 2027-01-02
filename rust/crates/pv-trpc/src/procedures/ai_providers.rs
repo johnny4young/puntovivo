@@ -1582,6 +1582,11 @@ async fn post_embeddings(
     .await
 }
 
+/// Rejects the whole vector on a bad element: skipping it would shift every later dimension.
+fn parse_embedding_vector(value: &Value) -> Option<Vec<f64>> {
+    value.as_array()?.iter().map(Value::as_f64).collect()
+}
+
 pub async fn call_embeddings_batch(
     provider: AiProviderId,
     model_id: &str,
@@ -1623,16 +1628,13 @@ pub async fn call_embeddings_batch(
                     .and_then(Value::as_u64)
                     .map(|u| u as usize)
                     .unwrap_or(pos);
-                let vec: Vec<f64> = entry
+                let vec = entry
                     .get("embedding")
-                    .and_then(Value::as_array)
+                    .and_then(parse_embedding_vector)
                     .ok_or_else(|| ProviderCallError::UncertainFailure {
                         status: Some(status),
                         message: "OpenAI embedding entry invalid".to_string(),
-                    })?
-                    .iter()
-                    .filter_map(Value::as_f64)
-                    .collect();
+                    })?;
                 indexed.push((idx, vec));
             }
             indexed.sort_by_key(|(idx, _)| *idx);
@@ -1672,15 +1674,12 @@ pub async fn call_embeddings_batch(
                 })?;
             let mut embeddings = Vec::with_capacity(arr.len());
             for row in arr {
-                let vec: Vec<f64> = row
-                    .as_array()
-                    .ok_or_else(|| ProviderCallError::UncertainFailure {
+                let vec = parse_embedding_vector(row).ok_or_else(|| {
+                    ProviderCallError::UncertainFailure {
                         status: Some(status),
                         message: "Ollama embedding row invalid".to_string(),
-                    })?
-                    .iter()
-                    .filter_map(Value::as_f64)
-                    .collect();
+                    }
+                })?;
                 embeddings.push(vec);
             }
             let tokens = parsed
@@ -2340,6 +2339,15 @@ pub async fn call_textract_analyze_expense(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_embedding_with_a_bad_element_is_rejected_whole() {
+        assert_eq!(
+            parse_embedding_vector(&json!([0.5, 1])),
+            Some(vec![0.5, 1.0])
+        );
+        assert_eq!(parse_embedding_vector(&json!([0.5, null, 0.5])), None);
+    }
 
     #[tokio::test]
     async fn a_short_call_gives_up_at_its_own_deadline() {

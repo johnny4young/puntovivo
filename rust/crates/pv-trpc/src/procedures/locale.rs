@@ -131,6 +131,17 @@ pub async fn update(
     ctx: &RequestContext,
     raw_input: Option<Value>,
 ) -> ProcedureOutcome {
+    let (user, tenant_id) = match require_tenant(&state.db, ctx, "tenantLocale.update", None) {
+        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
+        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+    };
+    if user.role != "admin" {
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::Forbidden,
+            "Only administrators can perform this action",
+        )));
+    }
+
     let parsed: RawUpdateTenantLocaleInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
             Ok(i) => i,
@@ -225,22 +236,6 @@ pub async fn update(
             TrpcCode::BadRequest,
             "firstDayOfWeekOverride must be between 0 and 6",
         )));
-    }
-
-    let (user, tenant_id) = match require_tenant(&state.db, ctx, "tenantLocale.update", None) {
-        Ok(pair) => (pair.0.clone(), pair.1.to_string()),
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    };
-    if user.role != "admin" {
-        return ProcedureOutcome::Handled(Err(TrpcError::new(
-            TrpcCode::Forbidden,
-            "Only administrators can perform this action",
-        )));
-    }
-
-    // Fastify stores the name ICU considers canonical, which the time zone database here does not know.
-    if matches!(timezone_override, Some(Some(_))) {
-        return ProcedureOutcome::FallbackToFastify;
     }
 
     let input = UpdateTenantLocaleInput {

@@ -478,14 +478,13 @@ fn an_attempt_that_lost_its_lease_leaves_the_journal_to_the_retry() {
 
 #[tokio::test]
 async fn fastify_learns_the_client_address_only_from_this_process() {
-    let events_on = r#"UPDATE tenants SET settings = '{"modules":{"events-api":true}}'"#;
-    let declined = "inventory.adjustStock";
-    let stock = json!({ "productId": "p", "newStock": 3, "notes": "count" });
+    let declined = "companies.updateTelemetryOptIn";
+    let telemetry = json!({ "optedIn": false });
     for (mode, told) in [
         ("site_hub", json!("192.168.1.50")),
         ("device_local", Value::Null),
     ] {
-        let mut shop = Shop::new(events_on).with_fastify().await;
+        let mut shop = Shop::new("").with_fastify().await;
         shop.config.authority_mode = mode.to_string();
         let app = shop.router();
         let token = login(&app, "m@t.co").await;
@@ -505,7 +504,7 @@ async fn fastify_learns_the_client_address_only_from_this_process() {
                 Value::Null
             };
             // One call is streamed to Fastify as is; the other is rebuilt after Rust declines it.
-            for (path, input) in [("companies.list", &json!({})), (declined, &stock)] {
+            for (path, input) in [("companies.list", &json!({})), (declined, &telemetry)] {
                 let req = signed(&token, proxied(path, input, lines));
                 let seen = send(&app, req).await["result"]["data"]["client"].clone();
                 assert_eq!(seen, expected, "{mode} {path} {lines:?}");
@@ -544,22 +543,11 @@ async fn a_failed_login_that_cannot_be_counted_is_an_error() {
 
 #[tokio::test]
 async fn work_only_fastify_can_finish_is_forwarded() {
-    let events_on = r#"UPDATE tenants SET settings = '{"modules":{"events-api":true}}'"#;
-    let stock = json!({ "productId": "p", "newStock": 3, "notes": "count" });
-    let close = json!({ "actualCount": 500, "denominations": [] });
-    for (path, input) in [
-        ("inventory.adjustStock", stock),
-        ("cashSessions.close", close),
-        (
-            "tenantLocale.update",
-            json!({ "countryCode": "CO", "timezoneOverride": "US/Eastern" }),
-        ),
-        (
-            "companies.updateTelemetryOptIn",
-            json!({ "optedIn": false }),
-        ),
-    ] {
-        let shop = Shop::new(events_on).with_fastify().await;
+    for (path, input) in [(
+        "companies.updateTelemetryOptIn",
+        json!({ "optedIn": false }),
+    )] {
+        let shop = Shop::new("").with_fastify().await;
         let app = shop.router();
         let token = login(&app, "m@t.co").await;
         let res = send(&app, signed(&token, request(path, LOCAL, &input))).await;

@@ -651,40 +651,32 @@ struct DisposeCustomerPersonalDataInput {
     confirmation: String,
 }
 
-fn map_privacy_error(err: CustomerPrivacyError) -> Option<TrpcError> {
+fn map_privacy_error(err: CustomerPrivacyError) -> TrpcError {
     match err {
-        CustomerPrivacyError::RequiresFastifyFallback => None,
-        CustomerPrivacyError::NotFound => {
-            Some(TrpcError::new(TrpcCode::NotFound, "Customer not found"))
+        CustomerPrivacyError::NotFound => TrpcError::new(TrpcCode::NotFound, "Customer not found"),
+        CustomerPrivacyError::AlreadyAnonymized => {
+            TrpcError::new(TrpcCode::Conflict, "Customer is already anonymized")
         }
-        CustomerPrivacyError::AlreadyAnonymized => Some(TrpcError::new(
-            TrpcCode::Conflict,
-            "Customer is already anonymized",
-        )),
-        CustomerPrivacyError::ConfirmationMismatch => Some(TrpcError::new(
+        CustomerPrivacyError::ConfirmationMismatch => TrpcError::new(
             TrpcCode::BadRequest,
             "Confirmation does not match the customer name",
-        )),
-        CustomerPrivacyError::ActiveDeliveriesBlock => Some(
-            TrpcError::new(
-                TrpcCode::Conflict,
-                "Customer has deliveries in progress; deliver or cancel them first",
-            )
-            .with_error_code("DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL"),
         ),
-        CustomerPrivacyError::HasLinkedRecords => Some(TrpcError::new(
+        CustomerPrivacyError::ActiveDeliveriesBlock => TrpcError::new(
+            TrpcCode::Conflict,
+            "Customer has deliveries in progress; deliver or cancel them first",
+        )
+        .with_error_code("DELIVERY_ACTIVE_BLOCKS_PRIVACY_DISPOSAL"),
+        CustomerPrivacyError::HasLinkedRecords => TrpcError::new(
             TrpcCode::Conflict,
             "Customer has linked records and must use the privacy disposition flow",
-        )),
-        CustomerPrivacyError::StaleVersion { expected_version } => Some(
-            TrpcError::new(
-                TrpcCode::Conflict,
-                "The customer record was modified by another session. Reload and try again.",
-            )
-            .with_error_code("STALE_VERSION")
-            .with_details(json!({ "entity": "customer", "expectedVersion": expected_version })),
         ),
-        CustomerPrivacyError::Db(e) => Some(TrpcError::from(e)),
+        CustomerPrivacyError::StaleVersion { expected_version } => TrpcError::new(
+            TrpcCode::Conflict,
+            "The customer record was modified by another session. Reload and try again.",
+        )
+        .with_error_code("STALE_VERSION")
+        .with_details(json!({ "entity": "customer", "expectedVersion": expected_version })),
+        CustomerPrivacyError::Db(e) => TrpcError::from(e),
     }
 }
 
@@ -742,10 +734,7 @@ pub async fn export_personal_data(
 
     match res {
         Ok(Ok(doc)) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(doc))),
-        Ok(Err(err)) => match map_privacy_error(err) {
-            Some(e) => ProcedureOutcome::Handled(Err(e)),
-            None => ProcedureOutcome::FallbackToFastify,
-        },
+        Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_privacy_error(err))),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -814,10 +803,7 @@ pub async fn preview_personal_data_disposition(
                 e.to_string(),
             ))),
         },
-        Ok(Err(err)) => match map_privacy_error(err) {
-            Some(e) => ProcedureOutcome::Handled(Err(e)),
-            None => ProcedureOutcome::FallbackToFastify,
-        },
+        Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_privacy_error(err))),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -908,10 +894,7 @@ pub async fn dispose_personal_data(
                 e.to_string(),
             ))),
         },
-        Ok(Err(err)) => match map_privacy_error(err) {
-            Some(e) => ProcedureOutcome::Handled(Err(e)),
-            None => ProcedureOutcome::FallbackToFastify,
-        },
+        Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_privacy_error(err))),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -978,10 +961,7 @@ pub async fn delete_customer(
                 e.to_string(),
             ))),
         },
-        Ok(Err(err)) => match map_privacy_error(err) {
-            Some(e) => ProcedureOutcome::Handled(Err(e)),
-            None => ProcedureOutcome::FallbackToFastify,
-        },
+        Ok(Err(err)) => ProcedureOutcome::Handled(Err(map_privacy_error(err))),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

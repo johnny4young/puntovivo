@@ -1192,6 +1192,75 @@ fn received_transfer_amount(
     }
 }
 
+pub(crate) struct SaleTenderRef<'a> {
+    pub id: &'a str,
+    pub amount: f64,
+    pub confirmation_status: Option<&'a str>,
+}
+
+pub(crate) struct SaleDepositSummary {
+    pub applied_amount: f64,
+    pub surplus_amount: f64,
+}
+
+/// Mirrors `accumulateSaleDeposits` in `services/payments/transfer-reconciliation.ts`.
+pub(crate) fn accumulate_sale_deposits(
+    conn: &Connection,
+    tenant_id: &str,
+    sale_id: &str,
+    tenders: &[SaleTenderRef<'_>],
+) -> Result<HashMap<String, SaleDepositSummary>, DbError> {
+    let mut out = HashMap::new();
+    if tenders.is_empty() {
+        return Ok(out);
+    }
+
+    let sale_ids = [sale_id.to_string()];
+    let effects = read_resolution_effects(conn, tenant_id, &sale_ids)?;
+    let recorded = read_recorded_deposits(conn, tenant_id, &sale_ids)?;
+    let mut amounts_by_tender: HashMap<String, Vec<f64>> = HashMap::new();
+    for dep in &recorded {
+        if is_active_deposit(dep, &effects.voided_deposit_ids) {
+            amounts_by_tender
+                .entry(dep.sale_payment_id.clone())
+                .or_default()
+                .push(dep.verified_amount);
+        }
+    }
+
+    for tender in tenders {
+        if not_applied_reason_for(tender.confirmation_status).is_some() {
+            continue;
+        }
+        let Some(deposits) = amounts_by_tender.get(tender.id) else {
+            continue;
+        };
+        let acc = summarize_deposits(tender.amount, deposits);
+        if is_transfer_confirmed(tender.confirmation_status) {
+            out.insert(
+                tender.id.to_string(),
+                SaleDepositSummary {
+                    applied_amount: received_transfer_amount(
+                        tender.id,
+                        tender.amount,
+                        &effects.accepted_shortfall_received,
+                    ),
+                    surplus_amount: 0.0,
+                },
+            );
+            continue;
+        }
+        out.insert(
+            tender.id.to_string(),
+            SaleDepositSummary {
+                applied_amount: acc.applied_amount,
+                surplus_amount: acc.surplus_amount,
+            },
+        );
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------------------
 // Pending transfers & transfer reconciliation queries
 // ---------------------------------------------------------------------------

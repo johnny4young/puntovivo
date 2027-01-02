@@ -26,7 +26,7 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
     CriticalCommandGate, JournalEffect, begin_critical_command, finish_critical_command_err,
-    finish_critical_command_ok, publishes_public_event,
+    finish_critical_command_ok,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::{ProcedureOutcome, ProcedureOutput};
@@ -746,20 +746,6 @@ pub async fn start_handoff(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    match publishes_public_event(&state.db, &tenant_id) {
-        Ok(true) => return ProcedureOutcome::FallbackToFastify,
-        Ok(false) => {}
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    }
-    match state
-        .db
-        .with_conn(|conn| has_approval_push_subscriber(conn, &tenant_id, &user.id))
-    {
-        Ok(true) => return ProcedureOutcome::FallbackToFastify,
-        Ok(false) => {}
-        Err(err) => return ProcedureOutcome::Handled(Err(TrpcError::from(err))),
-    }
-
     let raw_for_hash = raw_input.clone().unwrap_or(Value::Null);
     let parsed: StartHandoffInput = match raw_input {
         Some(v) => match serde_json::from_value(v) {
@@ -922,6 +908,7 @@ pub async fn start_handoff(
                         to_cashier_id: to_cashier_id.as_deref(),
                         from_signature: signature,
                         operation_id: Some(&cmd.envelope.operation_id),
+                        operation_event_id: Some(&cmd.operation_event_id),
                     },
                 )
             })
@@ -1047,11 +1034,6 @@ pub async fn receive_handoff(
         Err(err) => return ProcedureOutcome::Handled(Err(err)),
     };
 
-    match publishes_public_event(&state.db, &tenant_id) {
-        Ok(true) => return ProcedureOutcome::FallbackToFastify,
-        Ok(false) => {}
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
-    }
     match state
         .db
         .with_conn(|conn| has_approval_push_subscriber(conn, &tenant_id, &user.id))

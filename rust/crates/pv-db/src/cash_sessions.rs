@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, normalize_js_json, write_audit_log_in_tx};
+use crate::events::{PublishPublicEventArgs, publish_public_event_in_tx};
 use crate::locale::resolve_tenant_locale;
 use crate::money::{cash_movement_signed_amount, round_money, round_payable};
 use crate::{DbError, nanoid_21, now_iso_utc};
@@ -1580,6 +1581,7 @@ pub fn close_cash_session_tx(
     raw_actual_count: f64,
     denominations: &[CashSessionDenomination],
     operation_id: Option<&str>,
+    operation_event_id: Option<&str>,
 ) -> Result<CloseCashSessionOutcome, CloseCashSessionError> {
     close_cash_session_with_hook_tx(
         conn,
@@ -1591,6 +1593,7 @@ pub fn close_cash_session_tx(
         raw_actual_count,
         denominations,
         operation_id,
+        operation_event_id,
         |_tx, _session_id, _site_id, _reg, _actual, _closed_at| Ok::<(), CloseCashSessionError>(()),
     )
 }
@@ -1606,6 +1609,7 @@ pub fn close_cash_session_with_hook_tx<E, F>(
     raw_actual_count: f64,
     denominations: &[CashSessionDenomination],
     operation_id: Option<&str>,
+    operation_event_id: Option<&str>,
     within_tx: F,
 ) -> Result<CloseCashSessionOutcome, E>
 where
@@ -1777,6 +1781,40 @@ where
         &closed_at,
     )?;
 
+    let currency = resolve_tenant_locale(&tx, tenant_id).map(|locale| locale.currency);
+    match &currency {
+        Ok(currency_code) => {
+            publish_public_event_in_tx(
+                &tx,
+                &PublishPublicEventArgs {
+                    tenant_id,
+                    event_type: "cash_session.closed",
+                    operation_event_id,
+                    payload: &json!({
+                        "cashSessionId": active_id,
+                        "siteId": session_site_id,
+                        "cashierId": cashier_id,
+                        "openedAt": opened_at,
+                        "closedAt": closed_at,
+                        "expectedCashBalance": expected_balance_at_close,
+                        "countedCashBalance": actual_count,
+                        "overShortAmount": over_short,
+                        "currencyCode": currency_code,
+                    }),
+                    idempotency_key: operation_id,
+                    now_iso: Some(&closed_at),
+                },
+            )?;
+        }
+        // A subscriber cannot tell a guessed currency from the real one.
+        Err(error) => tracing::warn!(
+            %error,
+            tenant_id,
+            "cash_session.closed not enqueued: the tenant currency is unreadable"
+        ),
+    }
+    let currency_code = currency.unwrap_or_else(|_| "COP".to_string());
+
     tx.commit()?;
 
     let hide_target = hides_open_cash_session_target(conn, tenant_id, role)?;
@@ -1786,9 +1824,6 @@ where
                 session_id: active_id.clone(),
             })
         })?;
-    let currency_code = resolve_tenant_locale(conn, tenant_id)
-        .map(|l| l.currency)
-        .unwrap_or_else(|_| "COP".to_string());
 
     Ok(CloseCashSessionOutcome {
         record,

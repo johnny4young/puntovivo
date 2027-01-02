@@ -2,9 +2,8 @@
 //! (`dataRetention.{get,preview,update,runNow}`).
 
 use pv_db::data_retention::{
-    DATA_RETENTION_LIMITS, DataRetentionPolicy, DataRetentionSweepOutcome,
-    get_data_retention_config, preview_data_retention, run_data_retention_sweep_tx,
-    update_data_retention_policy_tx,
+    DATA_RETENTION_LIMITS, DataRetentionPolicy, get_data_retention_config, preview_data_retention,
+    run_data_retention_sweep_tx, update_data_retention_policy_tx,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -186,28 +185,18 @@ pub async fn run_now(state: &AppState, ctx: &RequestContext) -> ProcedureOutcome
 
     let anchor = state.audit_anchor.clone();
     let db = state.db.clone();
-    let res =
-        tokio::task::spawn_blocking(move || -> Result<DataRetentionSweepOutcome, TrpcError> {
-            Ok(db.with_immediate_tx(|tx| {
-                run_data_retention_sweep_tx(tx, anchor.as_ref(), &tenant_id, &user.id)
-            })?)
-        })
-        .await;
+    let res = tokio::task::spawn_blocking(move || -> Result<ProcedureOutput, TrpcError> {
+        let result = db.with_immediate_tx(|tx| {
+            run_data_retention_sweep_tx(tx, anchor.as_ref(), &tenant_id, &user.id)
+        })?;
+        let val = serde_json::to_value(result)
+            .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, e.to_string()))?;
+        Ok(ProcedureOutput::ok(val))
+    })
+    .await;
 
     match res {
-        Ok(Ok(DataRetentionSweepOutcome::Completed(result))) => {
-            match serde_json::to_value(result) {
-                Ok(val) => ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val))),
-                Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::InternalServerError,
-                    e.to_string(),
-                ))),
-            }
-        }
-        Ok(Ok(DataRetentionSweepOutcome::NeedsFastifyChainRedaction)) => {
-            ProcedureOutcome::FallbackToFastify
-        }
-        Ok(Err(err)) => ProcedureOutcome::Handled(Err(err)),
+        Ok(inner) => ProcedureOutcome::Handled(inner),
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

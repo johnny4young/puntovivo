@@ -33,7 +33,6 @@ use crate::money::{default_cash_rounding_step, payable_decimals, round_money, ro
 use crate::sales_create::{allocate_inventory_value_cents, has_any_loss_prevention_rule_enabled};
 use crate::sales_read::{
     GetSaleRecordOutcome, SaleRecord, create_sale_return_command_result_ref, get_sale_record,
-    sale_record_needs_fastify_fallback,
 };
 use crate::sales_void::{VoidSaleError, credit_inventory_balance_and_valuation_in_tx};
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -438,9 +437,6 @@ pub fn is_return_sale_fast_path_eligible(
     {
         return Ok(false);
     }
-    if sale_record_needs_fastify_fallback(conn, tenant_id, &req.plan.sale_id)? {
-        return Ok(false);
-    }
     if has_complex_return_provenance(
         conn,
         tenant_id,
@@ -485,6 +481,7 @@ pub fn is_return_sale_fast_path_eligible(
         "SELECT 1 FROM loyalty_movements WHERE tenant_id = ?1 AND sale_id = ?2 LIMIT 1",
         "SELECT 1 FROM store_credit_movements WHERE tenant_id = ?1 AND sale_id = ?2 LIMIT 1",
         "SELECT 1 FROM fiscal_documents WHERE tenant_id = ?1 AND source_id = ?2 LIMIT 1",
+        "SELECT 1 FROM sale_payments WHERE tenant_id = ?1 AND sale_id = ?2 AND method = 'transfer' AND confirmation_status IS NOT NULL LIMIT 1",
         "SELECT 1 FROM fiscal_emission_intents WHERE tenant_id = ?1 AND sale_id = ?2 LIMIT 1",
         "SELECT 1 FROM sale_item_bundle_components sbc INNER JOIN sale_items si ON si.id = sbc.sale_item_id WHERE sbc.tenant_id = ?1 AND si.sale_id = ?2 LIMIT 1",
         "SELECT 1 FROM sale_item_modifier_bom_components smb INNER JOIN sale_items si ON si.id = smb.sale_item_id WHERE smb.tenant_id = ?1 AND si.sale_id = ?2 LIMIT 1",
