@@ -5,6 +5,7 @@ import { Button } from '@/components/ui';
 import { trpc } from '@/lib/trpc';
 import { translateServerError } from '@/lib/translateServerError';
 import { useCriticalMutation } from '@/lib/useCriticalMutation';
+import { PayrollHoursBreakdown } from './PayrollHoursBreakdown';
 import type { PayrollPeriod, PayrollRun, PayrollSettlementInput } from './payrollTypes';
 
 const PayrollRecalculationForm = lazy(() =>
@@ -549,37 +550,62 @@ function PayrollRunDetails({ run, onClose }: { run: PayrollRun; onClose: () => v
                 </p>
               )}
               <ul className="space-y-3">
-                {revision.data.employees.map(employee => (
-                  <li key={employee.id} className="rounded-lg border border-line p-3">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <h3 className="font-semibold">{employee.userName}</h3>
-                      <span className="text-xs">
-                        {t(`runs.calculationStatus.${employee.status}`)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-sm">
-                      {money(employee.netAmount, employee.currencyCode)} ·{' '}
-                      {t('runs.conceptsCount', { count: employee.concepts.length })}
-                    </p>
-                    {employee.blockers.length > 0 && (
-                      <p className="mt-1 text-xs text-warning-700">
-                        {employee.blockers
-                          .map(blocker => t(`runs.blockerLabels.${blocker}`))
-                          .join('; ')}
+                {revision.data.employees.map(employee => {
+                  const snapshot = employee.sourceSnapshot;
+                  const overtimeReview = snapshot?.settlementReview?.overtimeReview;
+                  const reviewReasons = snapshot?.attendanceReviewReasons ?? [];
+                  return (
+                    <li key={employee.id} className="rounded-lg border border-line p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h3 className="font-semibold">{employee.userName}</h3>
+                        <span className="text-xs">
+                          {t(`runs.calculationStatus.${employee.status}`)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-sm">
+                        {money(employee.netAmount, employee.currencyCode)} ·{' '}
+                        {t('runs.conceptsCount', { count: employee.concepts.length })}
                       </p>
-                    )}
-                    <details className="mt-2">
-                      <summary>{t('runs.concepts')}</summary>
-                      <ul className="mt-2 space-y-1 text-sm">
-                        {employee.concepts.map(concept => (
-                          <li key={concept.id}>
-                            {concept.label}: {money(concept.amount, employee.currencyCode)}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  </li>
-                ))}
+                      <PayrollHoursBreakdown
+                        classification={snapshot?.attendanceClassification}
+                        className="mt-2"
+                      />
+                      {reviewReasons.length > 0 && (
+                        <p className="mt-2 text-xs text-warning-700">
+                          {t('runs.recalculate.overtimeUnclassifiable')}{' '}
+                          {reviewReasons.map(code => t(`runs.blockerLabels.${code}`)).join('; ')}
+                        </p>
+                      )}
+                      {overtimeReview && overtimeReview.status !== 'not_required' && (
+                        <p className="mt-2 text-xs text-secondary-600">
+                          <span className="font-medium">
+                            {t('runs.recalculate.overtimeReview')}:
+                          </span>{' '}
+                          {t(`runs.recalculate.overtimeReviewChoices.${overtimeReview.status}`)}
+                          {overtimeReview.status === 'not_applicable' &&
+                            ` — ${overtimeReview.reason}`}
+                        </p>
+                      )}
+                      {employee.blockers.length > 0 && (
+                        <p className="mt-1 text-xs text-warning-700">
+                          {employee.blockers
+                            .map(blocker => t(`runs.blockerLabels.${blocker}`))
+                            .join('; ')}
+                        </p>
+                      )}
+                      <details className="mt-2">
+                        <summary>{t('runs.concepts')}</summary>
+                        <ul className="mt-2 space-y-1 text-sm">
+                          {employee.concepts.map(concept => (
+                            <li key={concept.id}>
+                              {concept.label}: {money(concept.amount, employee.currencyCode)}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    </li>
+                  );
+                })}
               </ul>
               <nav className="flex gap-3" aria-label={t('runs.employeePages')}>
                 <Button

@@ -11,6 +11,7 @@ export interface TenantBusinessClock {
   businessDate: string;
   timezone: string;
   countryCode: string;
+  firstDayOfWeek: number;
   localeVersion: number;
 }
 
@@ -40,6 +41,7 @@ export async function resolveTenantBusinessClock(
     businessDate: calendarDayInTimeZone(now, locale.timezone),
     timezone: locale.timezone,
     countryCode: locale.countryCode,
+    firstDayOfWeek: locale.firstDayOfWeek,
     localeVersion: locale.version,
   };
 }

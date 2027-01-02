@@ -34,12 +34,32 @@ missing, ambiguous, cross-site, cross-country, or non-intersecting evidence. An
 inactive employee remains part of a historical period when their effective
 evidence overlaps it.
 
-Hourly attendance is loaded as one bounded transaction snapshot, including
-approved corrections, breaks, and reconciliations. Open, overlapping, or
-oversized evidence blocks the employee or run instead of manufacturing hours.
-Monthly amounts, reviewed contribution bases, withholding, benefit review, and
-manual concepts remain explicit operator inputs. Monetary intermediates use the
-shared two-decimal `roundMoney` contract.
+Regular-run attendance is loaded in bounded transaction snapshots, including
+approved corrections, breaks, reconciliations, and prior-week labor context:
+hourly attendance drives pay authority and surcharge review, while monthly
+attendance is loaded in an isolated snapshot strictly for overtime/night review
+so base pay remains driven by `payrollDays`. Open, overlapping, or oversized
+evidence blocks hourly calculation instead of manufacturing hours, and flags
+monthly employees for explicit manual review. Monthly amounts, reviewed
+contribution bases, withholding, benefit review, and manual concepts remain
+explicit operator inputs. Monetary intermediates use the shared two-decimal
+`roundMoney` contract.
+
+Whenever the shared labor classifier detects overtime or ordinary night hours
+(or unclassifiable monthly attendance), calculation blocks with
+`overtime_review_required` until the administrator adds a nonzero manual
+earning concept or confirms `not_applicable` with a private reason. Each
+revision freezes `attendanceClassification`, `attendanceReviewReasons`, and
+`settlementReview.overtimeReview` (actor, timestamp, and private reason) inside
+`source_snapshot_json` without leaking private reasons to audit logs or sync.
+
+The classifier also reports hours worked on Sundays and national holidays
+(`sundaySeconds` and `holidaySeconds`) next to the rest-day and holiday-calendar
+checkboxes. They are notices: on their own they neither block nor compute
+surcharges, and the administrator's confirmation stays mandatory. Holidays come
+from rules (Ley 51 of 1983 and, from 2026, Ley 2578 of 2026), so a legal change
+requires a code change. A holiday that falls on a Sunday counts only as Sunday
+hours, so the same hours are never counted twice.
 
 Preparation returns a deterministic authority token over the exact run,
 employee, profile, contract, attendance, correction, reconciliation, and policy
