@@ -92,7 +92,7 @@ export function SaleDetailsFiscalBlock({ fiscalDocuments, isAdmin }: SaleDetails
           const identifierLabel = getIdentifierLabel(t, doc);
 
           return (
-            <div key={doc.id} className="rounded-lg border border-border bg-surface-muted p-4">
+            <div key={doc.id} className="rounded-lg border border-border bg-surface-2 p-4">
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-sm font-semibold text-foreground">
                   {t('receipts:fiscal.sectionTitle')}

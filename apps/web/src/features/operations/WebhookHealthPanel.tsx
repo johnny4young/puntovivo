@@ -101,7 +101,7 @@ export function WebhookHealthPanel(): React.ReactElement {
             <div className="min-w-0 flex-1">
               <h3 className="font-semibold text-secondary-950">{t('secret.title')}</h3>
               <p className="mt-1 text-sm text-secondary-700">{t('secret.description')}</p>
-              <code className="mt-3 block overflow-x-auto rounded-xl bg-secondary-950 p-3 text-sm text-secondary-50">
+              <code className="mt-3 block overflow-x-auto rounded-xl bg-rail p-3 text-sm text-rail-foreground">
                 {oneTimeSecret}
               </code>
               <div className="mt-3 flex flex-wrap gap-2">

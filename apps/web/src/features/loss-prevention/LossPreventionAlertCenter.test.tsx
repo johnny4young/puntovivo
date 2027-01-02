@@ -164,4 +164,30 @@ describe('LossPreventionAlertCenter', () => {
       })
     ).toBe(`https://wa.me/573001234567?text=${encodeURIComponent('Alert: refund')}`);
   });
+
+  it('cierra el popover al hacer clic fuera y devuelve el foco al botón disparador al pulsar Escape', async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <button type="button">Fuera</button>
+        <LossPreventionAlertCenter siteId="site-1" />
+      </div>
+    );
+
+    const trigger = screen.getByRole('button', {
+      name: 'Open loss-prevention alerts; pending review: 0',
+    });
+    await user.click(trigger);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    await user.pointer({ keys: '[MouseLeft]', target: screen.getByRole('button', { name: 'Fuera' }) });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(trigger);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  });
 });

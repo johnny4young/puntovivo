@@ -28,6 +28,7 @@
   --color-destructive-foreground: var(--destructive-foreground);
 
   --color-surface: var(--surface);
+  --color-surface-1: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-surface-3: var(--surface-3);
   --color-line: var(--line);

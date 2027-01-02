@@ -584,7 +584,7 @@ export function CompanyCoFiscalCard() {
           </div>
 
           <div
-            className="rounded-lg border border-line bg-surface-subtle p-3 space-y-3"
+            className="rounded-lg border border-line bg-surface-2 p-3 space-y-3"
             data-testid="fiscal-co-clock-skew"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -637,7 +637,7 @@ export function CompanyCoFiscalCard() {
             </SimpleFormField>
           </div>
 
-          <label className="flex items-center gap-3 rounded-lg border border-line bg-surface-subtle p-3 text-sm font-medium text-secondary-800">
+          <label className="flex items-center gap-3 rounded-lg border border-line bg-surface-2 p-3 text-sm font-medium text-secondary-800">
             <input
               name="dianOutageDeclared"
               type="checkbox"

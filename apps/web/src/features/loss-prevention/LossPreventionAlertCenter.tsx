@@ -1,5 +1,5 @@
 import { Bell, Check, MessageCircle, RefreshCw, ShieldAlert, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '@puntovivo/server';
@@ -145,6 +145,8 @@ export function LossPreventionAlertCenter({
   const toast = useToast();
   const utils = trpc.useUtils();
   const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   // Like the approval menu, header alerts must not keep an old operator's
   // request alive after logout unmounts the authenticated shell.
   const alertsQuery = trpc.lossPrevention.listAlerts.useQuery(
@@ -166,10 +168,23 @@ export function LossPreventionAlertCenter({
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && containerRef.current && !containerRef.current.contains(target)) {
+        setOpen(false);
+      }
     };
     document.addEventListener('keydown', closeOnEscape);
-    return () => document.removeEventListener('keydown', closeOnEscape);
+    document.addEventListener('pointerdown', closeOnOutsidePress);
+    return () => {
+      document.removeEventListener('keydown', closeOnEscape);
+      document.removeEventListener('pointerdown', closeOnOutsidePress);
+    };
   }, [open]);
 
   const content = alertsQuery.isLoading ? (
@@ -221,8 +236,9 @@ export function LossPreventionAlertCenter({
   }
 
   return (
-    <div className="relative hidden sm:block">
+    <div ref={containerRef} className="relative hidden sm:block">
       <button
+        ref={triggerRef}
         type="button"
         className="relative inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line/70 bg-surface-2/70 text-secondary-700 transition hover:border-primary-200 hover:bg-primary-50/80 hover:text-primary-700"
         aria-label={t('common:lossPreventionAlerts.openAria', { count: unreadCount })}
@@ -264,7 +280,10 @@ export function LossPreventionAlertCenter({
               type="button"
               className="btn-ghost btn-icon rounded-full"
               aria-label={t('common:lossPreventionAlerts.closeAria')}
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                setOpen(false);
+                triggerRef.current?.focus();
+              }}
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>

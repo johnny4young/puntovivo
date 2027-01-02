@@ -1,8 +1,8 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
-import { Modal, ModalButton } from './Modal';
+import { ConfirmModal, Modal, ModalButton } from './Modal';
 
 describe('Modal', () => {
   beforeEach(async () => {
@@ -154,6 +154,49 @@ describe('Modal', () => {
       });
 
       await waitFor(() => expect(document.activeElement).toBe(opener));
+    });
+  });
+
+  describe('modales apilados', () => {
+    it('al presionar Escape cierra solo el modal superior y mantiene bloqueado el scroll del body hasta cerrar el último', async () => {
+      function StackedModals() {
+        const [parentOpen, setParentOpen] = useState(true);
+        const [confirmOpen, setConfirmOpen] = useState(true);
+        return (
+          <>
+            <Modal isOpen={parentOpen} onClose={() => setParentOpen(false)} title="Modal padre">
+              <p>Contenido principal</p>
+            </Modal>
+            <ConfirmModal
+              isOpen={confirmOpen}
+              onClose={() => setConfirmOpen(false)}
+              onConfirm={vi.fn()}
+              title="Confirmar acción"
+              message="¿Desea continuar?"
+            />
+          </>
+        );
+      }
+
+      render(<StackedModals />);
+      expect(screen.getByRole('dialog', { name: 'Confirmar acción' })).toBeInTheDocument();
+      expect(screen.getByText('Modal padre')).toBeInTheDocument();
+      expect(document.body.style.overflow).toBe('hidden');
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Confirmar acción' })).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole('dialog', { name: 'Modal padre' })).toBeInTheDocument();
+      expect(document.body.style.overflow).toBe('hidden');
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: 'Modal padre' })).not.toBeInTheDocument();
+      });
+      expect(document.body.style.overflow).toBe('');
     });
   });
 });

@@ -28,6 +28,28 @@ interface IsolationState {
   previousInert: boolean;
 }
 
+// Reference-counted body scroll lock so closing stacked dialogs out of order
+// never unlocks page scroll while another dialog remains open.
+let bodyScrollLockCount = 0;
+let savedBodyOverflow: string | null = null;
+
+function acquireBodyScrollLock(): void {
+  if (bodyScrollLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+  }
+  bodyScrollLockCount += 1;
+}
+
+function releaseBodyScrollLock(): void {
+  if (bodyScrollLockCount === 0) return;
+  bodyScrollLockCount -= 1;
+  if (bodyScrollLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow ?? '';
+    savedBodyOverflow = null;
+  }
+}
+
 // several dialogs can be stacked. Reference counts prevent a
 // closing parent/child from exposing the application while another dialog
 // still owns the screen-reader cursor.
@@ -249,13 +271,12 @@ export function useDialogA11y({
     };
   }, [isOpen, containerRef, restoreFocus, initialFocusRef]);
 
-  // Lock body scroll while open.
+  // Lock body scroll while open (reference-counted across stacked dialogs).
   useEffect(() => {
     if (!isOpen) return;
-    const original = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    acquireBodyScrollLock();
     return () => {
-      document.body.style.overflow = original;
+      releaseBodyScrollLock();
     };
   }, [isOpen]);
 }

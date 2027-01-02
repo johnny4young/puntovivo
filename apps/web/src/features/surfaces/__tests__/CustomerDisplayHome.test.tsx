@@ -268,4 +268,14 @@ describe('CustomerDisplayHome', () => {
     await screen.findByText('Su compra');
     await assertNoA11yViolations(container);
   });
+
+  it('usa el token estable bg-rail en el resumen para evitar inversión a blanco en modo oscuro', async () => {
+    mocks.projection = displayProjection();
+    mocks.connection = 'live';
+    renderHome();
+
+    const summary = await screen.findByRole('complementary', { name: 'Totales de la compra' });
+    expect(summary).toHaveClass('bg-rail', 'text-rail-foreground');
+    expect(summary).not.toHaveClass('bg-secondary-950');
+  });
 });
