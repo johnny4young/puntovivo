@@ -38,6 +38,7 @@ function makeScheduler(
     lifecycleEvents?: string[];
     statePath?: () => string;
     getLastSaleAt?: () => number | null;
+    tickIntervalMs?: number;
     publishStatus?: (schedules: Record<string, BackupScheduleRecord>) => Promise<void>;
     replicateSnapshot?: (input: {
       tenantId: string;
@@ -75,7 +76,7 @@ function makeScheduler(
         },
       })),
     ...(options.now ? { now: options.now } : {}),
-    tickIntervalMs: 60 * 60 * 1_000,
+    tickIntervalMs: options.tickIntervalMs ?? 60 * 60 * 1_000,
     log: {
       info: () => {},
       warn: () => {},
@@ -377,5 +378,43 @@ describe('backup scheduler quiet till', () => {
     await scheduler.republishStatus();
     assert.equal(published.length, 1);
     assert.equal(published[0]?.['tenant-a']?.frequency, 'weekly');
+  });
+
+  it('no crea un temporizador huérfano cuando stop() corre mientras start() espera', async () => {
+    let blockPublish = false;
+    let releasePublish!: () => void;
+    const publishStarted = new Promise<void>(resolve => {
+      releasePublish = resolve;
+    });
+    let allowPublishContinue!: () => void;
+    const publishGate = new Promise<void>(resolve => {
+      allowPublishContinue = resolve;
+    });
+    let ticks = 0;
+    const scheduler = makeScheduler({
+      now: () => new Date('2026-07-14T12:00:00.000Z'),
+      tickIntervalMs: 25,
+      publishStatus: async () => {
+        if (!blockPublish) return;
+        releasePublish();
+        await publishGate;
+      },
+      getLastSaleAt: () => {
+        ticks += 1;
+        return null;
+      },
+    });
+    await scheduler.updateSchedule('tenant-a', { frequency: 'daily' });
+
+    blockPublish = true;
+    const startPromise = scheduler.start();
+    await publishStarted;
+    const stopPromise = scheduler.stop();
+    allowPublishContinue();
+    await Promise.all([startPromise, stopPromise]);
+
+    const ticksAfterStop = ticks;
+    await new Promise(resolve => setTimeout(resolve, 90));
+    assert.equal(ticks, ticksAfterStop);
   });
 });

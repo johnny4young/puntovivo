@@ -7,9 +7,11 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  __getProcedureRateLimitBucketCountForTest,
   __resetProcedureRateLimitForTest,
   checkProcedureRateLimit,
   consumeRateLimitBucket,
+  startProcedureRateLimitSweeper,
 } from '../trpc/middleware/procedureRateLimit.js';
 import { AUDIT_VERIFY_RATE_LIMIT } from '../trpc/routers/auditLogs.js';
 
@@ -231,6 +233,43 @@ describe('consumeRateLimitBucket', () => {
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('acota el número de cubetas en memoria ante rotación masiva de claves', () => {
+    for (let i = 0; i < 10_050; i += 1) {
+      checkProcedureRateLimit({
+        name: 'rl.cap',
+        max: 5,
+        windowMs: 60_000,
+        keyBy: ['ip'],
+        ip: `10.0.${Math.floor(i / 256)}.${i % 256}`,
+        now: 10_000,
+        enforceInTest: true,
+      });
+    }
+    expect(__getProcedureRateLimitBucketCountForTest()).toBeLessThanOrEqual(10_000);
+  });
+
+  it('mantiene activo el limpiador periódico mientras quede otra instancia abierta', () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    process.env.NODE_ENV = 'production';
+    try {
+      const stopFirst = startProcedureRateLimitSweeper();
+      const stopSecond = startProcedureRateLimitSweeper();
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      stopFirst();
+      expect(clearIntervalSpy).not.toHaveBeenCalled();
+
+      stopSecond();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv;
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
     }
   });
 });

@@ -125,6 +125,7 @@ export interface ListQuotationsOptions {
   limit?: number | undefined;
   status?: QuotationStatus | undefined;
   customerId?: string | undefined;
+  siteId?: string | undefined;
 }
 
 export interface QuotationDetailLine {

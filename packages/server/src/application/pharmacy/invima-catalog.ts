@@ -382,25 +382,131 @@ export function importPharmacyInvimaCatalog(
       let updated = 0;
       const linkedProductIds = new Set<string>();
 
-      for (const row of parsedRows) {
+      const normalizedRows = parsedRows.map(row => {
         const sanitizedProductName = sanitizeCsvTextField(row.productName, 255);
         const sanitizedIngredient = sanitizeCsvTextField(row.activeIngredient, 255);
         const cumCode = sanitizeCsvTextField(row.cumCode, 80);
         const cumNormalized = normalizeCumCode(cumCode);
         const sanitaryRegistration = sanitizeCsvTextField(row.sanitaryRegistration, 160);
         const sanitaryRegistrationNormalized = normalizeSanitaryRegistration(sanitaryRegistration);
-        const existing = tx
-          .select({ id: pharmacyInvimaCatalog.id })
+        return {
+          row,
+          sanitizedProductName,
+          sanitizedIngredient,
+          cumCode,
+          cumNormalized,
+          sanitaryRegistration,
+          sanitaryRegistrationNormalized,
+        };
+      });
+
+      const existingIdByCum = new Map<string, string>();
+      const uniqueCums = [...new Set(normalizedRows.map(entry => entry.cumNormalized))];
+      for (const chunk of chunkArray(uniqueCums, SQLITE_IN_ARRAY_CHUNK_SIZE)) {
+        const rows = tx
+          .select({
+            id: pharmacyInvimaCatalog.id,
+            cumNormalized: pharmacyInvimaCatalog.cumNormalized,
+          })
           .from(pharmacyInvimaCatalog)
           .where(
             and(
               eq(pharmacyInvimaCatalog.tenantId, ctx.tenantId),
-              eq(pharmacyInvimaCatalog.cumNormalized, cumNormalized)
+              inArray(pharmacyInvimaCatalog.cumNormalized, chunk)
             )
           )
-          .get();
+          .all();
+        for (const row of rows) {
+          existingIdByCum.set(row.cumNormalized, row.id);
+        }
+      }
 
-        if (existing) {
+      type ProfileCandidate = {
+        productId: string;
+        cumCode: string | null;
+        presentation: string | null;
+        dosesPerPack: number | null;
+        registrationExpiresAt: string | null;
+        sanitaryRegistrationNormalized: string | null;
+      };
+      const profilesByCumCode = new Map<string, ProfileCandidate[]>();
+      const profilesByRegNorm = new Map<string, ProfileCandidate[]>();
+      if (input.syncMatchingProducts) {
+        const seenProfileIds = new Set<string>();
+        const indexProfile = (profile: ProfileCandidate) => {
+          if (seenProfileIds.has(profile.productId)) return;
+          seenProfileIds.add(profile.productId);
+          if (profile.cumCode) {
+            const list = profilesByCumCode.get(profile.cumCode) ?? [];
+            list.push(profile);
+            profilesByCumCode.set(profile.cumCode, list);
+          }
+          if (profile.sanitaryRegistrationNormalized) {
+            const list = profilesByRegNorm.get(profile.sanitaryRegistrationNormalized) ?? [];
+            list.push(profile);
+            profilesByRegNorm.set(profile.sanitaryRegistrationNormalized, list);
+          }
+        };
+        const uniqueCumCodes = [...new Set(normalizedRows.map(entry => entry.cumCode))];
+        for (const chunk of chunkArray(uniqueCumCodes, SQLITE_IN_ARRAY_CHUNK_SIZE)) {
+          const rows = tx
+            .select({
+              productId: pharmacyProductProfiles.productId,
+              cumCode: pharmacyProductProfiles.cumCode,
+              presentation: pharmacyProductProfiles.presentation,
+              dosesPerPack: pharmacyProductProfiles.dosesPerPack,
+              registrationExpiresAt: pharmacyProductProfiles.registrationExpiresAt,
+              sanitaryRegistrationNormalized:
+                pharmacyProductProfiles.sanitaryRegistrationNormalized,
+            })
+            .from(pharmacyProductProfiles)
+            .where(
+              and(
+                eq(pharmacyProductProfiles.tenantId, ctx.tenantId),
+                inArray(pharmacyProductProfiles.cumCode, chunk)
+              )
+            )
+            .all();
+          for (const profile of rows) indexProfile(profile);
+        }
+        const uniqueRegNorms = [
+          ...new Set(normalizedRows.map(entry => entry.sanitaryRegistrationNormalized)),
+        ];
+        for (const chunk of chunkArray(uniqueRegNorms, SQLITE_IN_ARRAY_CHUNK_SIZE)) {
+          const rows = tx
+            .select({
+              productId: pharmacyProductProfiles.productId,
+              cumCode: pharmacyProductProfiles.cumCode,
+              presentation: pharmacyProductProfiles.presentation,
+              dosesPerPack: pharmacyProductProfiles.dosesPerPack,
+              registrationExpiresAt: pharmacyProductProfiles.registrationExpiresAt,
+              sanitaryRegistrationNormalized:
+                pharmacyProductProfiles.sanitaryRegistrationNormalized,
+            })
+            .from(pharmacyProductProfiles)
+            .where(
+              and(
+                eq(pharmacyProductProfiles.tenantId, ctx.tenantId),
+                inArray(pharmacyProductProfiles.sanitaryRegistrationNormalized, chunk)
+              )
+            )
+            .all();
+          for (const profile of rows) indexProfile(profile);
+        }
+      }
+
+      for (const {
+        row,
+        sanitizedProductName,
+        sanitizedIngredient,
+        cumCode,
+        cumNormalized,
+        sanitaryRegistration,
+        sanitaryRegistrationNormalized,
+      } of normalizedRows) {
+        const existingId = existingIdByCum.get(cumNormalized);
+
+        if (existingId) {
           tx.update(pharmacyInvimaCatalog)
             .set({
               cumCode,
@@ -422,16 +528,17 @@ export function importPharmacyInvimaCatalog(
             })
             .where(
               and(
-                eq(pharmacyInvimaCatalog.id, existing.id),
+                eq(pharmacyInvimaCatalog.id, existingId),
                 eq(pharmacyInvimaCatalog.tenantId, ctx.tenantId)
               )
             )
             .run();
           updated += 1;
         } else {
+          const id = nanoid();
           tx.insert(pharmacyInvimaCatalog)
             .values({
-              id: nanoid(),
+              id,
               tenantId: ctx.tenantId,
               cumCode,
               cumNormalized,
@@ -453,34 +560,19 @@ export function importPharmacyInvimaCatalog(
               updatedAt: now,
             })
             .run();
+          existingIdByCum.set(cumNormalized, id);
           inserted += 1;
         }
 
         if (input.syncMatchingProducts) {
-          const candidates = tx
-            .select({
-              productId: pharmacyProductProfiles.productId,
-              cumCode: pharmacyProductProfiles.cumCode,
-              presentation: pharmacyProductProfiles.presentation,
-              dosesPerPack: pharmacyProductProfiles.dosesPerPack,
-              registrationExpiresAt: pharmacyProductProfiles.registrationExpiresAt,
-              sanitaryRegistrationNormalized:
-                pharmacyProductProfiles.sanitaryRegistrationNormalized,
-            })
-            .from(pharmacyProductProfiles)
-            .where(
-              and(
-                eq(pharmacyProductProfiles.tenantId, ctx.tenantId),
-                or(
-                  eq(pharmacyProductProfiles.cumCode, cumCode),
-                  eq(
-                    pharmacyProductProfiles.sanitaryRegistrationNormalized,
-                    sanitaryRegistrationNormalized
-                  )
-                )
-              )
-            )
-            .all();
+          const candidateMap = new Map<string, ProfileCandidate>();
+          for (const candidate of profilesByCumCode.get(cumCode) ?? []) {
+            candidateMap.set(candidate.productId, candidate);
+          }
+          for (const candidate of profilesByRegNorm.get(sanitaryRegistrationNormalized) ?? []) {
+            candidateMap.set(candidate.productId, candidate);
+          }
+          const candidates = [...candidateMap.values()];
 
           const sameRegCount = candidates.filter(
             c => c.sanitaryRegistrationNormalized === sanitaryRegistrationNormalized
@@ -533,6 +625,15 @@ export function importPharmacyInvimaCatalog(
                 )
               )
               .run();
+            // Keep preloaded candidate snapshot aligned if later rows match the same product.
+            if (candidate.cumCode !== cumCode) {
+              candidate.cumCode = cumCode;
+              const list = profilesByCumCode.get(cumCode) ?? [];
+              list.push(candidate);
+              profilesByCumCode.set(cumCode, list);
+            }
+            candidate.registrationExpiresAt = nextExpiresAt;
+            candidate.dosesPerPack = nextDosesPerPack;
             // Profile edits ride on the product version, so stale editors must get STALE_VERSION.
             tx.update(products)
               .set({
@@ -578,6 +679,16 @@ export function importPharmacyInvimaCatalog(
   );
 }
 
+const SQLITE_IN_ARRAY_CHUNK_SIZE = 500;
+
+function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
 const INACTIVE_INVIMA_STATUSES = new Set<PharmacyInvimaStatus>([
   'vencido',
   'cancelado',
@@ -610,31 +721,57 @@ export function findInactiveInvimaRegistrationProductIds(
   ];
   if (cums.length === 0 && registrations.length === 0) return new Set();
 
-  const catalogRows = db
-    .select({
-      cumNormalized: pharmacyInvimaCatalog.cumNormalized,
-      sanitaryRegistrationNormalized: pharmacyInvimaCatalog.sanitaryRegistrationNormalized,
-      registrationStatus: pharmacyInvimaCatalog.registrationStatus,
-    })
-    .from(pharmacyInvimaCatalog)
-    .where(
-      and(
-        eq(pharmacyInvimaCatalog.tenantId, tenantId),
-        or(
-          cums.length > 0 ? inArray(pharmacyInvimaCatalog.cumNormalized, cums) : undefined,
-          registrations.length > 0
-            ? inArray(pharmacyInvimaCatalog.sanitaryRegistrationNormalized, registrations)
-            : undefined
-        )
-      )
-    )
-    .all();
-  const statusByCum = new Map(catalogRows.map(row => [row.cumNormalized, row.registrationStatus]));
+  const statusByCum = new Map<string, PharmacyInvimaStatus>();
   const statusesByRegistration = new Map<string, PharmacyInvimaStatus[]>();
-  for (const row of catalogRows) {
+  const seenRowKeys = new Set<string>();
+  const recordCatalogRow = (row: {
+    cumNormalized: string;
+    sanitaryRegistrationNormalized: string;
+    registrationStatus: PharmacyInvimaStatus;
+  }) => {
+    const key = `${row.cumNormalized}\0${row.sanitaryRegistrationNormalized}`;
+    if (seenRowKeys.has(key)) return;
+    seenRowKeys.add(key);
+    statusByCum.set(row.cumNormalized, row.registrationStatus);
     const statuses = statusesByRegistration.get(row.sanitaryRegistrationNormalized) ?? [];
     statuses.push(row.registrationStatus);
     statusesByRegistration.set(row.sanitaryRegistrationNormalized, statuses);
+  };
+
+  for (const chunk of chunkArray(cums, SQLITE_IN_ARRAY_CHUNK_SIZE)) {
+    const rows = db
+      .select({
+        cumNormalized: pharmacyInvimaCatalog.cumNormalized,
+        sanitaryRegistrationNormalized: pharmacyInvimaCatalog.sanitaryRegistrationNormalized,
+        registrationStatus: pharmacyInvimaCatalog.registrationStatus,
+      })
+      .from(pharmacyInvimaCatalog)
+      .where(
+        and(
+          eq(pharmacyInvimaCatalog.tenantId, tenantId),
+          inArray(pharmacyInvimaCatalog.cumNormalized, chunk)
+        )
+      )
+      .all();
+    for (const row of rows) recordCatalogRow(row);
+  }
+
+  for (const chunk of chunkArray(registrations, SQLITE_IN_ARRAY_CHUNK_SIZE)) {
+    const rows = db
+      .select({
+        cumNormalized: pharmacyInvimaCatalog.cumNormalized,
+        sanitaryRegistrationNormalized: pharmacyInvimaCatalog.sanitaryRegistrationNormalized,
+        registrationStatus: pharmacyInvimaCatalog.registrationStatus,
+      })
+      .from(pharmacyInvimaCatalog)
+      .where(
+        and(
+          eq(pharmacyInvimaCatalog.tenantId, tenantId),
+          inArray(pharmacyInvimaCatalog.sanitaryRegistrationNormalized, chunk)
+        )
+      )
+      .all();
+    for (const row of rows) recordCatalogRow(row);
   }
 
   const inactive = new Set<string>();

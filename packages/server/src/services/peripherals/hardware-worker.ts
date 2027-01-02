@@ -551,6 +551,23 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
     }
   }
 
+  let periodicTickInFlight = false;
+
+  function runPeriodicTick(): void {
+    if (periodicTickInFlight) return;
+    periodicTickInFlight = true;
+    const run = activity.tryRun(async () => {
+      try {
+        await periodicTick();
+      } finally {
+        periodicTickInFlight = false;
+      }
+    });
+    if (!run) {
+      periodicTickInFlight = false;
+    }
+  }
+
   function start(): void {
     if (intervalHandle) return;
     activity.reopen();
@@ -558,7 +575,7 @@ export function createHardwareWorker(opts: CreateHardwareWorkerOptions): Hardwar
     log.info({ workerId, intervalMs }, 'hardware worker started');
     void activity.tryRun(sweepStaleClaims);
     intervalHandle = setInterval(() => {
-      void activity.tryRun(periodicTick);
+      runPeriodicTick();
     }, intervalMs);
     staleSweepHandle = setInterval(() => {
       void activity.tryRun(async () => {

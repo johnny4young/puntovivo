@@ -19,6 +19,7 @@ import { resolvePricingSettings } from '../../services/pricing-settings.js';
 import { resolveTenantLocale } from '../../services/tenant-locale.js';
 import { router } from '../init.js';
 import { managerOrAdminProcedureWithModule } from '../middleware/modules.js';
+import { ensureTenantSite } from '../middleware/tenantSite.js';
 
 // every procedure in `quotations.*` is gated behind the
 // `quotations` module. When the module is off, the renderer hides
@@ -81,11 +82,15 @@ export const quotationsRouter = router({
     });
   }),
 
-  list: gatedManagerOrAdmin.input(listQuotationsInput).query(({ ctx, input }) => {
+  list: gatedManagerOrAdmin.input(listQuotationsInput).query(async ({ ctx, input }) => {
+    if (input?.siteId) {
+      await ensureTenantSite(ctx.db, ctx.tenantId, input.siteId);
+    }
     const items = listQuotations(ctx.db, ctx.tenantId, {
       limit: input?.limit,
       status: input?.status,
       customerId: input?.customerId,
+      siteId: input?.siteId,
     });
     return { items };
   }),

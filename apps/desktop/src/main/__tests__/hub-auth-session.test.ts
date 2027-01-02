@@ -1254,6 +1254,64 @@ describe('Store Hub main-process auth custody', () => {
     });
     assert.equal((sent as Headers | null)?.get('x-device-id'), 'device-paired-a');
   });
+
+  it('cancela el cuerpo de la respuesta SSE si se cierra la suscripción durante el handshake', async () => {
+    const statePath = tempStatePath();
+    const pendingFetch = createDeferred<Response>();
+    const fetchStarted = createDeferred<void>();
+    let cancelled = false;
+    const auth = createHubAuthSession({
+      hubUrl: 'https://hub.example.test',
+      getStatePath: () => statePath,
+      safeStorage,
+      fetchImpl: (async input => {
+        if (String(input).includes('auth.login')) return loginResponse(1);
+        fetchStarted.resolve();
+        return pendingFetch.promise;
+      }) as typeof fetch,
+    });
+    await auth.login({ email: 'admin@example.test', password: 'secret' });
+
+    const handle = auth.openRealtime({ collections: 'sales' }, () => {});
+    await fetchStarted.promise;
+    handle.close();
+
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    pendingFetch.resolve(
+      new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    );
+    await handle.opened;
+    assert.equal(cancelled, true);
+  });
+
+  it('aborta la conexión realtime cuando el Hub no responde antes de authTimeoutMs', async () => {
+    const statePath = tempStatePath();
+    const auth = createHubAuthSession({
+      hubUrl: 'https://hub.example.test',
+      getStatePath: () => statePath,
+      safeStorage,
+      authTimeoutMs: 40,
+      fetchImpl: (async (input, init) => {
+        if (String(input).includes('auth.login')) return loginResponse(1);
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          });
+        });
+      }) as typeof fetch,
+    });
+    await auth.login({ email: 'admin@example.test', password: 'secret' });
+
+    const handle = auth.openRealtime({ collections: 'sales' }, () => {});
+    await assert.rejects(handle.opened, /realtime connect timed out/i);
+  });
 });
 
 /** Policy-compliant throwaway credential, unique per test run. */

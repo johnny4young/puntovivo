@@ -2570,7 +2570,7 @@
   {
     "path": "quotations.list",
     "kind": "query",
-    "input": "object{customerId?:string[minLength=1],limit?:integer[max=200,min>0],status?:enum(\"draft\"|\"sent\"|\"accepted\"|\"rejected\"|\"expired\"|\"converted\")}",
+    "input": "object{customerId?:string[minLength=1],limit?:integer[max=200,min>0],siteId?:string[minLength=1],status?:enum(\"draft\"|\"sent\"|\"accepted\"|\"rejected\"|\"expired\"|\"converted\")}",
     "output": "inferred"
   },
   {

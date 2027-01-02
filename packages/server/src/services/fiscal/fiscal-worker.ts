@@ -1302,6 +1302,23 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     }
   }
 
+  let periodicTickInFlight = false;
+
+  function runPeriodicTick(): void {
+    if (periodicTickInFlight) return;
+    periodicTickInFlight = true;
+    const run = activity.tryRun(async () => {
+      try {
+        await periodicTick();
+      } finally {
+        periodicTickInFlight = false;
+      }
+    });
+    if (!run) {
+      periodicTickInFlight = false;
+    }
+  }
+
   function start(): void {
     if (intervalHandle) return;
     activity.reopen();
@@ -1309,10 +1326,10 @@ export function createFiscalWorker(opts: CreateFiscalWorkerOptions): FiscalWorke
     log.info({ workerId, intervalMs }, 'fiscal worker started');
     void activity.tryRun(async () => {
       await sweepStaleClaims();
-      await periodicTick();
+      runPeriodicTick();
     });
     intervalHandle = setInterval(() => {
-      void activity.tryRun(periodicTick);
+      runPeriodicTick();
     }, intervalMs);
     staleSweepHandle = setInterval(() => {
       void activity.tryRun(async () => {

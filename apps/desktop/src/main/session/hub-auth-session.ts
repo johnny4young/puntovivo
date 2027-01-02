@@ -649,7 +649,22 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
         // Best-effort device header pinning on realtime streams.
       }
       if (input.lastEventId) headers.set('last-event-id', input.lastEventId);
-      const response = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
+      let connectTimedOut = false;
+      const connectTimer = setTimeout(() => {
+        connectTimedOut = true;
+        controller.abort();
+      }, authTimeoutMs);
+      let response: Response;
+      try {
+        response = await fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
+      } catch (error) {
+        if (connectTimedOut) {
+          throw new Error('Store Hub realtime connect timed out', { cause: error });
+        }
+        throw error;
+      } finally {
+        clearTimeout(connectTimer);
+      }
       if (response.status === 401 && allowRefresh) {
         await response.body?.cancel().catch(() => {});
         await refresh();
@@ -673,7 +688,10 @@ export function createHubAuthSession(options: CreateHubAuthSessionOptions): HubA
     const opened = (async () => {
       try {
         const response = await connect(true);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) {
+          await response.body?.cancel().catch(() => {});
+          return;
+        }
         const body = response.body;
         if (!body) throw new Error('Store Hub realtime response is not streamable');
         onMessage({ kind: 'open' });
