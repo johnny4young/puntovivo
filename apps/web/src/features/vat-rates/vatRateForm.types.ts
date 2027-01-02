@@ -5,6 +5,8 @@ export interface VatRateFormValues {
   rate: number;
   kind: 'iva' | 'inc';
   isActive: boolean;
+  /** Re-stamp the products that already use this rate with the saved percentage. */
+  applyToProducts: boolean;
 }
 
 const defaultValues: VatRateFormValues = {
@@ -12,6 +14,7 @@ const defaultValues: VatRateFormValues = {
   rate: 0,
   kind: 'iva',
   isActive: true,
+  applyToProducts: false,
 };
 
 export function createVatRateFormValues(vatRate: VatRate | null): VatRateFormValues {
@@ -22,5 +25,6 @@ export function createVatRateFormValues(vatRate: VatRate | null): VatRateFormVal
     rate: vatRate.rate,
     kind: vatRate.kind ?? 'iva',
     isActive: vatRate.isActive,
+    applyToProducts: false,
   };
 }

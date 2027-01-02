@@ -64,10 +64,56 @@
     "updated": "Tarifa de IVA actualizada",
     "updateError": "No se pudo actualizar la tarifa de IVA",
     "deleted": "Tarifa de IVA eliminada",
-    "deleteError": "No se pudo eliminar la tarifa de IVA"
+    "deleteError": "No se pudo eliminar la tarifa de IVA",
+    "productsUpdated_one": "Tarifa actualizada y {{count}} producto cambiado",
+    "productsUpdated_other": "Tarifa actualizada y {{count}} productos cambiados"
   },
   "kinds": {
     "iva": "IVA",
     "inc": "Impuesto al consumo"
+  },
+  "impact": {
+    "change": "{{before}} → {{after}}",
+    "inclusiveNote": "Sus precios ya incluyen el impuesto: el cliente paga lo mismo y cambia lo que le queda a usted. La última columna es el precio con el que conservaría lo que recibe hoy.",
+    "exclusiveNote": "Sus precios no incluyen el impuesto: usted recibe lo mismo y cambia lo que paga el cliente.",
+    "timing": "El cambio se aplica de inmediato y no modifica los precios. Las ventas ya registradas y las que están en espera conservan el impuesto con el que se crearon.",
+    "columns": {
+      "product": "Producto",
+      "tax": "Impuesto",
+      "customer": "Paga el cliente",
+      "net": "Le queda a usted",
+      "priceToKeep": "Precio para conservarlo"
+    }
+  },
+  "productsNotice": {
+    "label": "Productos con esta tarifa",
+    "usage_one": "{{count}} producto usa esta tarifa. No cambia por sí solo: sigue cobrando el porcentaje con el que se guardó.",
+    "usage_other": "{{count}} productos usan esta tarifa. No cambian por sí solos: siguen cobrando el porcentaje con el que se guardaron.",
+    "outdated_one": "{{count}} producto de esta tarifa todavía cobra un porcentaje anterior.",
+    "outdated_other": "{{count}} productos de esta tarifa todavía cobran un porcentaje anterior.",
+    "sample": "Se muestran {{shown}} de {{total}} productos como ejemplo.",
+    "apply_one": "Cambiar también {{count}} producto al {{rate}}%",
+    "apply_other": "Cambiar también los {{count}} productos al {{rate}}%",
+    "someOnly": "Si solo cambian algunos productos, no edite esta tarifa. En la lista de tarifas use «Cambiar productos de tarifa» y elija cuáles."
+  },
+  "move": {
+    "action": "Cambiar productos de tarifa",
+    "title": "Cambiar productos de {{name}}",
+    "target": "Nueva tarifa",
+    "targetPlaceholder": "Seleccione la nueva tarifa",
+    "targetOption": "{{name}} ({{rate}}%)",
+    "search": "Buscar por nombre, SKU o categoría",
+    "selectAll": "Seleccionar todos los productos de la lista",
+    "selectProduct": "Seleccionar {{name}}",
+    "loading": "Cargando productos...",
+    "loadError": "No se pudieron cargar los productos de esta tarifa.",
+    "empty": "Ningún producto usa esta tarifa.",
+    "noMatches": "Ningún producto de esta tarifa coincide con la búsqueda.",
+    "limited": "Se muestran {{shown}} de {{total}} productos. Use la búsqueda para ver los demás.",
+    "submit_one": "Cambiar {{count}} producto",
+    "submit_other": "Cambiar {{count}} productos",
+    "done_one": "{{count}} producto cambió de tarifa",
+    "done_other": "{{count}} productos cambiaron de tarifa",
+    "error": "No se pudieron cambiar los productos de tarifa"
   }
 }

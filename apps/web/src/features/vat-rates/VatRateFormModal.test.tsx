@@ -9,6 +9,7 @@ import { assertNoA11yViolations } from '@/test/a11y';
 import { render } from '@/test/utils';
 import type { VatRate } from '@/types';
 import { VatRateFormModal, type VatRateFormValues } from './VatRateFormModal';
+import type { VatRateUsage } from './VatRateProductsNotice';
 
 beforeAll(async () => {
   await i18next.changeLanguage('en');
@@ -27,11 +28,13 @@ const existingVatRate: VatRate = {
 
 function renderModal({
   vatRate = null,
+  usage,
   onClose = vi.fn(),
   onSubmit = vi.fn<(values: VatRateFormValues) => Promise<void>>().mockResolvedValue(undefined),
   controller = createNavigationGuardController(),
 }: {
   vatRate?: VatRate | null;
+  usage?: VatRateUsage;
   onClose?: () => void;
   onSubmit?: (values: VatRateFormValues) => Promise<void>;
   controller?: ReturnType<typeof createNavigationGuardController>;
@@ -41,6 +44,7 @@ function renderModal({
       <VatRateFormModal
         isOpen
         vatRate={vatRate}
+        usage={usage}
         isSaving={false}
         error={null}
         onClose={onClose}
@@ -218,5 +222,67 @@ describe('VatRateFormModal', () => {
 
     expect(await screen.findByText('VAT rate name is required')).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  describe('products on the edited rate', () => {
+    const usage: VatRateUsage = {
+      total: 40,
+      outdated: 0,
+      items: [
+        {
+          id: 'product-1',
+          name: 'Phone',
+          sku: 'PHONE',
+          price: 119,
+          isActive: true,
+          categoryName: null,
+          taxRate: 19,
+          componentRate: 19,
+        },
+      ],
+    };
+
+    it('says nothing until the percentage changes', async () => {
+      const user = userEvent.setup();
+      renderModal({ vatRate: existingVatRate, usage });
+
+      await user.type(await screen.findByLabelText('VAT rate name'), ' general');
+      expect(screen.queryByTestId('vat-rate-products-notice')).not.toBeInTheDocument();
+    });
+
+    it('warns that products do not change and lets the administrator include them', async () => {
+      const user = userEvent.setup();
+      const onSubmit = vi
+        .fn<(values: VatRateFormValues) => Promise<void>>()
+        .mockResolvedValue(undefined);
+      const { container } = renderModal({ vatRate: existingVatRate, usage, onSubmit });
+
+      const percentage = await screen.findByLabelText('Percentage');
+      await user.clear(percentage);
+      await user.type(percentage, '5');
+      expect(screen.getByTestId('vat-rate-products-notice')).toHaveTextContent(
+        '40 products use this rate. They do not change by themselves'
+      );
+      expect(screen.getByTestId('vat-rate-impact-PHONE')).toHaveTextContent('19% → 5%');
+
+      const apply = screen.getByLabelText('Also change the 40 products to 5%');
+      expect(apply).not.toBeChecked();
+      await user.click(apply);
+      await assertNoA11yViolations(container);
+      await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ rate: 5, applyToProducts: true }),
+        expect.anything()
+      );
+    });
+
+    it('points out products left on an earlier percentage', async () => {
+      renderModal({ vatRate: existingVatRate, usage: { ...usage, outdated: 2 } });
+
+      expect(await screen.findByTestId('vat-rate-products-notice')).toHaveTextContent(
+        '2 products on this rate still charge an earlier percentage.'
+      );
+    });
   });
 });

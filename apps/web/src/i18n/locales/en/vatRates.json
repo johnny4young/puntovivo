@@ -64,10 +64,56 @@
     "updated": "VAT rate updated",
     "updateError": "Unable to update VAT rate",
     "deleted": "VAT rate deleted",
-    "deleteError": "Unable to delete VAT rate"
+    "deleteError": "Unable to delete VAT rate",
+    "productsUpdated_one": "Rate updated and {{count}} product changed",
+    "productsUpdated_other": "Rate updated and {{count}} products changed"
   },
   "kinds": {
     "iva": "VAT",
     "inc": "Consumption tax"
+  },
+  "impact": {
+    "change": "{{before}} → {{after}}",
+    "inclusiveNote": "Your prices already include tax: the customer pays the same and what you keep changes. The last column is the price that would keep what you receive today.",
+    "exclusiveNote": "Your prices do not include tax: you receive the same and what the customer pays changes.",
+    "timing": "The change applies immediately and does not modify prices. Recorded sales and sales on hold keep the tax they were created with.",
+    "columns": {
+      "product": "Product",
+      "tax": "Tax",
+      "customer": "Customer pays",
+      "net": "You keep",
+      "priceToKeep": "Price to keep it"
+    }
+  },
+  "productsNotice": {
+    "label": "Products on this rate",
+    "usage_one": "{{count}} product uses this rate. It does not change by itself: it keeps charging the percentage it was saved with.",
+    "usage_other": "{{count}} products use this rate. They do not change by themselves: they keep charging the percentage they were saved with.",
+    "outdated_one": "{{count}} product on this rate still charges an earlier percentage.",
+    "outdated_other": "{{count}} products on this rate still charge an earlier percentage.",
+    "sample": "Showing {{shown}} of {{total}} products as an example.",
+    "apply_one": "Also change {{count}} product to {{rate}}%",
+    "apply_other": "Also change the {{count}} products to {{rate}}%",
+    "someOnly": "If only some products change, do not edit this rate. In the rate list use “Move products to another rate” and pick which ones."
+  },
+  "move": {
+    "action": "Move products to another rate",
+    "title": "Move products from {{name}}",
+    "target": "New rate",
+    "targetPlaceholder": "Select the new rate",
+    "targetOption": "{{name}} ({{rate}}%)",
+    "search": "Search by name, SKU or category",
+    "selectAll": "Select every product in the list",
+    "selectProduct": "Select {{name}}",
+    "loading": "Loading products...",
+    "loadError": "Unable to load the products on this rate.",
+    "empty": "No product uses this rate.",
+    "noMatches": "No product on this rate matches the search.",
+    "limited": "Showing {{shown}} of {{total}} products. Use the search to see the rest.",
+    "submit_one": "Move {{count}} product",
+    "submit_other": "Move {{count}} products",
+    "done_one": "{{count}} product moved to the new rate",
+    "done_other": "{{count}} products moved to the new rate",
+    "error": "Unable to move the products to another rate"
   }
 }

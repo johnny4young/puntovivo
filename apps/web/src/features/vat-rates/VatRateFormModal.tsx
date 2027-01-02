@@ -12,6 +12,7 @@ import {
 import { useUnsavedChangesGuard } from '@/components/navigation/useUnsavedChangesGuard';
 import type { VatRate } from '@/types';
 import { VatRateAvailabilityFields, VatRateEssentialSection } from './VatRateFormSections';
+import { VatRateProductsNotice, type VatRateUsage } from './VatRateProductsNotice';
 import { createVatRateFormValues, type VatRateFormValues } from './vatRateForm.types';
 
 const VAT_RATE_UNSAVED_KEEP_EDITING_BUTTON_ID = 'vat-rate-unsaved-keep-editing';
@@ -21,6 +22,8 @@ export type { VatRateFormValues } from './vatRateForm.types';
 interface VatRateFormModalProps {
   isOpen: boolean;
   vatRate: VatRate | null;
+  /** Products on the rate being edited; absent when creating or still loading. */
+  usage?: VatRateUsage | undefined;
   isSaving: boolean;
   error: string | null;
   onClose: () => void;
@@ -30,6 +33,7 @@ interface VatRateFormModalProps {
 export function VatRateFormModal({
   isOpen,
   vatRate,
+  usage,
   isSaving,
   error,
   onClose,
@@ -131,6 +135,10 @@ export function VatRateFormModal({
         ) : null}
 
         <VatRateEssentialSection form={form} />
+
+        {vatRate && usage ? (
+          <VatRateProductsNotice form={form} savedRate={vatRate.rate} usage={usage} />
+        ) : null}
 
         <AdvancedDisclosure
           icon={Settings2}
