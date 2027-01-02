@@ -15,6 +15,7 @@ use crate::audit::js_number;
 use crate::currency_format::currency_style;
 use crate::locale::ResolvedLocale;
 use crate::money::to_fixed;
+use crate::peripherals::wrap_to_columns;
 
 const PRINT_MONO_FACE: &str =
     "'IBM Plex Mono','JetBrains Mono','Menlo','Consolas',ui-monospace,monospace";
@@ -946,20 +947,18 @@ fn escpos_bytes_from_str(value: &str, character_set: Option<&str>) -> Vec<u8> {
         .collect()
 }
 
+/// A line that fits keeps its column padding; only overflow is wrapped, by word.
 fn escpos_text_lines(value: &str, cols: usize, character_set: Option<&str>) -> Vec<u8> {
     let mut out = Vec::new();
-    let max_cols = cols.max(1);
-    for raw_line in value.split('\n') {
-        let chars: Vec<char> = raw_line.chars().collect();
-        if chars.len() <= max_cols {
-            out.extend(escpos_bytes_from_str(raw_line, character_set));
-            out.push(LF);
+    let mut push = |line: &str| {
+        out.extend(escpos_bytes_from_str(line, character_set));
+        out.push(LF);
+    };
+    for line in value.split('\n') {
+        if line.chars().count() <= cols {
+            push(line);
         } else {
-            for chunk in chars.chunks(max_cols) {
-                let s: String = chunk.iter().collect();
-                out.extend(escpos_bytes_from_str(&s, character_set));
-                out.push(LF);
-            }
+            wrap_to_columns(line, cols).iter().for_each(|l| push(l));
         }
     }
     out
@@ -2717,6 +2716,35 @@ mod tests {
         let rendered = render_receipt(&layout, &without, &locale, &labels, false);
         assert!(!rendered.html.contains("class=\"received-row\""));
         assert!(!String::from_utf8_lossy(&rendered.escpos).contains("Cash received"));
+    }
+
+    #[test]
+    fn narrow_receipt_wraps_by_word_and_never_splits_an_amount() {
+        let lines = |text: &str| {
+            let bytes = escpos_text_lines(text, 32, Some("cp858"));
+            let text = bytes.iter().map(|b| *b as char).collect::<String>();
+            text.lines().map(str::to_string).collect::<Vec<_>>()
+        };
+        // Expected lines come from `textLines` in escpos.ts.
+        assert_eq!(
+            lines("Happy hour coffee (v3) -$1,240.00"),
+            ["Happy hour coffee (v3)", "-$1,240.00"]
+        );
+        assert_eq!(
+            lines(&format!(
+                "{:<14} {:>10}",
+                "Loyalty points 1250pts", "$12,500.00"
+            )),
+            ["Loyalty points 1250pts", "$12,500.00"]
+        );
+        let fits = format!("{:<14} {:>10}", "Cash", "$50.00");
+        assert_eq!(lines(&fits), [fits]);
+        // One byte and one column per accented letter: 32 columns still fit.
+        let accented = "á".repeat(25) + " $40.00";
+        assert_eq!(
+            lines(&accented),
+            [format!("{} $40.00", "\u{a0}".repeat(25))]
+        );
     }
 
     #[test]

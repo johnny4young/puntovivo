@@ -588,7 +588,7 @@ pub struct ReceiptDocument {
     pub kick_drawer: Option<bool>,
 }
 
-fn wrap_to_columns(text: &str, cols: usize) -> Vec<String> {
+pub(crate) fn wrap_to_columns(text: &str, cols: usize) -> Vec<String> {
     if text.is_empty() {
         return vec![String::new()];
     }
