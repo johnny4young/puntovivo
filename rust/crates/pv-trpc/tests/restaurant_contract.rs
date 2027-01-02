@@ -1496,21 +1496,36 @@ async fn restaurant_orders_leave_tax_overrides_and_invalid_input_to_fastify() {
             "items": [item(tax_rate)],
         })
     };
-    // No upstream is configured, so a delegated call ends in the proxy's own 404.
-    let is_delegated = |st: StatusCode, body: &Value| {
-        st == StatusCode::NOT_FOUND && body.to_string().contains("No procedure found")
-    };
     let open = "restaurantServices.openCheck";
     let reserved = count(reservations);
-    for (case, input) in [
-        ("rate override", order("A", json!(0))),
-        ("label over 80 characters", order(&"a".repeat(81), json!(8))),
-    ] {
-        let (st, body) = call_mutation(&app, &cashier, open, &input, case).await;
-        assert!(is_delegated(st, &body), "{case}: {body}");
-        assert_eq!(count(reservations), reserved, "{case}");
-        assert_eq!(count(sales), 0, "{case}");
-    }
+    let (st_rate, body_rate) =
+        call_mutation(&app, &cashier, open, &order("A", json!(0)), "rate override").await;
+    assert_eq!(
+        st_rate,
+        StatusCode::BAD_REQUEST,
+        "rate override: {body_rate}"
+    );
+    assert_eq!(
+        body_rate["error"]["data"]["errorCode"],
+        json!("TAX_RATE_KIND_INVALID")
+    );
+    assert_eq!(count(sales), 0, "rate override");
+
+    let (st_lbl, body_lbl) = call_mutation(
+        &app,
+        &cashier,
+        open,
+        &order(&"a".repeat(81), json!(8)),
+        "label over 80 characters",
+    )
+    .await;
+    assert_eq!(st_lbl, StatusCode::BAD_REQUEST, "label over 80: {body_lbl}");
+    assert_eq!(
+        count(reservations),
+        reserved + 1,
+        "label over 80 should not reserve idempotency"
+    );
+    assert_eq!(count(sales), 0, "label over 80");
 
     // The web client always sends the catalog rate; accents count as one character each.
     let input = order(&"\u{f3}".repeat(80), json!(8));
@@ -1529,16 +1544,24 @@ async fn restaurant_orders_leave_tax_overrides_and_invalid_input_to_fastify() {
     };
     let add = "restaurantServices.addRound";
     let (st, body) = call_mutation(&app, &cashier, add, &round(json!(0)), "round rate").await;
-    assert!(is_delegated(st, &body), "round rate: {body}");
+    assert_eq!(st, StatusCode::BAD_REQUEST, "round rate: {body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        json!("TAX_RATE_KIND_INVALID")
+    );
 
-    // Mexico cannot represent INC, so Fastify has to reject the line.
+    // Mexico cannot represent INC, so Rust rejects the line natively.
     conn.execute(
         "INSERT INTO tenant_locale_settings (tenant_id, country_code) VALUES ('t', 'MX')",
         [],
     )
     .unwrap();
     let (st, body) = call_mutation(&app, &cashier, add, &round(json!(8)), "round mx").await;
-    assert!(is_delegated(st, &body), "round mx: {body}");
+    assert_eq!(st, StatusCode::BAD_REQUEST, "round mx: {body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        json!("TAX_COMPONENTS_UNREPRESENTABLE")
+    );
     assert_eq!(count("SELECT COUNT(*) FROM sale_items"), 1);
 }
 
@@ -2058,39 +2081,36 @@ async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinem
         }
     }
 
-    // 2) printPrecheck at ESC/POS site delegates cleanly with zero idempotency/operation/audit writes.
-    let (st, fb_body) = call_mutation(
+    // 2) printPrecheck at ESC/POS site executes natively, enqueuing hardware_outbox and marking billRequestedAt.
+    let (st, ok_body) = call_mutation(
         &app,
         &cashier,
         "restaurantServices.printPrecheck",
         &json!({ "tableId": "tbl-a", "tipPercent": 10, "markBillRequested": true }),
-        "rs-print-escpos-fallback",
+        "rs-print-escpos-native",
     )
     .await;
     assert_eq!(
         st,
-        StatusCode::NOT_FOUND,
-        "fallback without upstream: {fb_body}"
+        StatusCode::OK,
+        "ESC/POS printPrecheck should succeed natively: {ok_body}"
     );
-    assert!(
-        fb_body["error"]["message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("No procedure found on path"),
-        "expected FallbackToFastify marker, got: {fb_body}"
+    assert_eq!(
+        ok_body["result"]["data"]["printedVia"],
+        json!("hardware_outbox")
     );
+    let outbox_id = ok_body["result"]["data"]["outboxId"]
+        .as_str()
+        .expect("outboxId present");
     let db_conn = Connection::open(&shop.config.db_path).unwrap();
-    let idem_count: i64 = db_conn
+    let outbox_kind: String = db_conn
         .query_row(
-            "SELECT COUNT(*) FROM idempotency_keys WHERE operation_kind = 'restaurantServices.printPrecheck'",
-            [],
+            "SELECT kind FROM hardware_outbox WHERE id = ?1",
+            [outbox_id],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(
-        idem_count, 2,
-        "only the 2 null-site calls should have reserved idempotency keys, not the ESC/POS fallback"
-    );
+    assert_eq!(outbox_kind, "print-receipt");
     let bill_req: Option<String> = db_conn
         .query_row(
             "SELECT bill_requested_at FROM restaurant_services WHERE id = 'svc-a'",
@@ -2098,7 +2118,7 @@ async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinem
             |r| r.get(0),
         )
         .unwrap();
-    assert!(bill_req.is_none());
+    assert!(bill_req.is_some());
 
     // 3) Paired terminal confinement (DEVICE_PAIRED_SITE_MISMATCH) + non-string siteId rejection on kds.list.
     let paired_b = AuthSession {

@@ -20,8 +20,11 @@ use serde_json::{Value, json};
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::cash_sessions::get_active_cash_session_id;
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
-use crate::kds::{KdsError, site_has_active_station_printer, submit_kitchen_sale_in_tx};
-use crate::locale::resolve_tenant_locale;
+use crate::inventory_lots::is_lot_expired_at;
+use crate::kds::{KdsError, submit_kitchen_sale_in_tx};
+use crate::locale::{
+    assert_tenant_business_clock_current, resolve_tenant_business_clock, resolve_tenant_locale,
+};
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
 use crate::restaurant_services::{
@@ -30,9 +33,9 @@ use crate::restaurant_services::{
     RESTAURANT_MAX_OPEN_ROUNDS,
 };
 use crate::sales_create::{
-    CreateSaleError, apply_inventory_balance_and_valuation_in_tx, has_unrepresentable_tax_mix,
-    resolve_header_snapshots, resolve_tenant_currency_code, resolve_tier_unit_price,
-    round_quantity_12, split_line_tax, validate_fraction_policy,
+    CreateSaleError, apply_inventory_balance_and_valuation_in_tx, resolve_header_snapshots,
+    resolve_tenant_currency_code, resolve_tier_unit_price, round_quantity_12, split_line_tax,
+    validate_fraction_policy,
 };
 use crate::sales_read::COMMAND_RESULT_REF_KEY;
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
@@ -64,7 +67,6 @@ pub enum RestaurantOrderError {
         message: String,
         details: Option<Value>,
     },
-    FallbackToFastify,
     Kds(KdsError),
     CreateSale(CreateSaleError),
     Db(DbError),
@@ -305,107 +307,637 @@ pub fn restaurant_modifier_input_amount(modifiers: &[OrderModifierInput]) -> f64
     })
 }
 
-/// Returns true when the restaurant order can be executed natively in Rust
-/// without needing Fastify-only lot/serial/bundle/quotation/thermal-printer paths.
-pub fn is_restaurant_order_fast_path_eligible(
-    conn: &Connection,
+fn to_inventory_cents(value: f64) -> i64 {
+    (round_money(value) * 100.0).round() as i64
+}
+
+fn assert_whole_unit_count(qty: f64) -> Result<usize, RestaurantOrderError> {
+    if !qty.is_finite() || qty <= 0.0 || (qty - qty.round()).abs() > QUANTITY_EPSILON {
+        return Err(RestaurantOrderError::BadRequest {
+            error_code: "PRODUCT_SERIAL_QUANTITY_MUST_BE_WHOLE",
+            message: "Serialized products must be sold in whole base units".to_string(),
+            details: Some(json!({ "quantity": qty })),
+        });
+    }
+    Ok(qty.round() as usize)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assign_product_serials_to_sale_line_in_tx(
+    tx: &Transaction<'_>,
     tenant_id: &str,
-    table_id: &str,
-    items: &[OrderItemInput],
-) -> Result<bool, DbError> {
-    for item in items {
-        if item.discount != 0.0
-            || item.tax_components.is_some()
-            || item.serial_ids.as_ref().is_some_and(|s| !s.is_empty())
-            || item.source_quotation_item_id.is_some()
-        {
-            return Ok(false);
+    site_id: &str,
+    product_id: &str,
+    sale_item_id: &str,
+    serial_ids: &[String],
+    normalized_quantity: f64,
+    now: &str,
+    operation_id: &str,
+    idem_guard: &TxIdempotencyGuard<'_>,
+) -> Result<i64, RestaurantOrderError> {
+    let required_count = assert_whole_unit_count(normalized_quantity)?;
+    let mut unique_ids: Vec<&str> = Vec::with_capacity(serial_ids.len());
+    let mut seen: HashSet<&str> = HashSet::new();
+    for sid in serial_ids {
+        if seen.insert(sid.as_str()) {
+            unique_ids.push(sid.as_str());
         }
     }
-
-    let table_site: Option<String> = conn
-        .query_row(
-            "SELECT site_id FROM restaurant_tables
-             WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
-            params![table_id, tenant_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(ref site_id) = table_site
-        && site_has_active_station_printer(conn, tenant_id, site_id)?
-    {
-        return Ok(false);
+    if unique_ids.len() != required_count || unique_ids.len() != serial_ids.len() {
+        return Err(RestaurantOrderError::BadRequest {
+            error_code: "PRODUCT_SERIAL_SELECTION_REQUIRED",
+            message: "Select exactly one unique serial number per serialized unit".to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "selectedCount": unique_ids.len(),
+            })),
+        });
     }
 
-    let product_ids: Vec<String> = items
+    let ids_json = serde_json::to_string(&unique_ids).unwrap_or_else(|_| "[]".into());
+    struct SerialRow {
+        id: String,
+        serial_number: String,
+        unit_cost: f64,
+        sync_version: i64,
+    }
+    let selected: Vec<SerialRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, serial_number, unit_cost, COALESCE(sync_version, 0)
+             FROM product_serials
+             WHERE tenant_id = ?1
+               AND current_site_id = ?2
+               AND product_id = ?3
+               AND id IN (SELECT value FROM json_each(?4))
+               AND status IN ('in_stock', 'returned')",
+        )?;
+        stmt.query_map(params![tenant_id, site_id, product_id, ids_json], |r| {
+            Ok(SerialRow {
+                id: r.get(0)?,
+                serial_number: r.get(1)?,
+                unit_cost: r.get(2)?,
+                sync_version: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if selected.len() != required_count {
+        return Err(conflict_details(
+            "PRODUCT_SERIAL_UNAVAILABLE",
+            "A selected serial number is unavailable at this sale site",
+            json!({
+                "requiredCount": required_count,
+                "availableCount": selected.len(),
+            }),
+        ));
+    }
+
+    let mut total_cents: i64 = 0;
+    for s in selected {
+        let next_sync = s.sync_version + 1;
+        let updated = tx.execute(
+            "UPDATE product_serials
+             SET status = 'reserved',
+                 sale_item_id = ?1,
+                 sold_at = NULL,
+                 returned_at = NULL,
+                 sync_status = 'pending',
+                 sync_version = ?2,
+                 updated_at = ?3
+             WHERE id = ?4
+               AND tenant_id = ?5
+               AND current_site_id = ?6
+               AND product_id = ?7
+               AND status IN ('in_stock', 'returned')",
+            params![
+                sale_item_id,
+                next_sync,
+                now,
+                s.id,
+                tenant_id,
+                site_id,
+                product_id,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(conflict(
+                "PRODUCT_SERIAL_UNAVAILABLE",
+                "A selected serial number changed during checkout",
+            ));
+        }
+
+        let cost_cents = to_inventory_cents(s.unit_cost);
+        total_cents = total_cents.saturating_add(cost_cents);
+        let hist_id = nanoid_21();
+        tx.execute(
+            "INSERT INTO sale_item_serials (
+                id, tenant_id, sale_item_id, product_serial_id, serial_number,
+                cost_cents, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                hist_id,
+                tenant_id,
+                sale_item_id,
+                s.id,
+                s.serial_number,
+                cost_cents,
+                now,
+            ],
+        )?;
+        let hist_data = json!({
+            "id": hist_id,
+            "tenantId": tenant_id,
+            "saleItemId": sale_item_id,
+            "productSerialId": s.id,
+            "serialNumber": s.serial_number,
+            "costCents": cost_cents,
+            "createdAt": now,
+        });
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "sale_item_serials",
+                entity_id: &hist_id,
+                operation: "create",
+                data: &hist_data,
+                operation_id: Some(operation_id),
+                idempotency_key: Some(idem_guard.idempotency_key),
+                device_id: Some(idem_guard.device_id),
+            },
+        )?;
+        let serial_data = json!({
+            "id": s.id,
+            "tenantId": tenant_id,
+            "productId": product_id,
+            "currentSiteId": site_id,
+            "serialNumber": s.serial_number,
+            "status": "reserved",
+            "saleItemId": sale_item_id,
+            "soldAt": Value::Null,
+            "returnedAt": Value::Null,
+            "unitCost": s.unit_cost,
+            "syncStatus": "pending",
+            "syncVersion": next_sync,
+            "updatedAt": now,
+        });
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serials",
+                entity_id: &s.id,
+                operation: "update",
+                data: &serial_data,
+                operation_id: Some(operation_id),
+                idempotency_key: Some(idem_guard.idempotency_key),
+                device_id: Some(idem_guard.device_id),
+            },
+        )?;
+    }
+
+    Ok(total_cents)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn consume_lots_for_sale_line_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    product_id: &str,
+    sale_item_id: &str,
+    quantity: f64,
+    now: &str,
+    business_date: &str,
+    consumed_lot_ids: &mut HashSet<String>,
+) -> Result<i64, RestaurantOrderError> {
+    if !quantity.is_finite() {
+        return Err(RestaurantOrderError::BadRequest {
+            error_code: "LOT_QUANTITY_INVALID",
+            message: "Lot sale quantity must be finite".to_string(),
+            details: None,
+        });
+    }
+    if quantity <= QUANTITY_EPSILON {
+        return Ok(0);
+    }
+
+    struct CandidateLot {
+        id: String,
+        on_hand: f64,
+        unit_cost: f64,
+        expires_at: Option<String>,
+    }
+    let candidates: Vec<CandidateLot> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, on_hand, unit_cost, expires_at
+             FROM inventory_lots
+             WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3
+               AND status = 'active' AND on_hand > 0
+             ORDER BY (expires_at IS NULL) ASC, expires_at ASC, received_at ASC, id ASC",
+        )?;
+        stmt.query_map(params![tenant_id, site_id, product_id], |r| {
+            Ok(CandidateLot {
+                id: r.get(0)?,
+                on_hand: r.get(1)?,
+                unit_cost: r.get(2)?,
+                expires_at: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let mut remaining = round_quantity_12(quantity);
+    let mut total_cents: i64 = 0;
+    for lot in candidates {
+        if remaining <= QUANTITY_EPSILON {
+            break;
+        }
+        if is_lot_expired_at(lot.expires_at.as_deref(), now, Some(business_date)) {
+            continue;
+        }
+        if !lot.on_hand.is_finite() {
+            return Err(conflict_details(
+                "LOT_STOCK_INCONSISTENT",
+                "Sellable lot on-hand quantity must be finite",
+                json!({ "lotId": lot.id }),
+            ));
+        }
+        if !lot.unit_cost.is_finite() || lot.unit_cost < 0.0 {
+            return Err(conflict_details(
+                "LOT_COST_INVALID",
+                "Sellable lot cost is outside the exact supported cent range",
+                json!({ "lotId": lot.id }),
+            ));
+        }
+        let take = round_quantity_12(remaining.min(lot.on_hand));
+        if take <= QUANTITY_EPSILON {
+            continue;
+        }
+        let next_on_hand = round_quantity_12((lot.on_hand - take).max(0.0));
+        let next_status = if next_on_hand <= QUANTITY_EPSILON {
+            "depleted"
+        } else {
+            "active"
+        };
+        let applied = tx.execute(
+            "UPDATE inventory_lots
+             SET on_hand = ?1,
+                 status = ?2,
+                 sync_status = 'pending',
+                 sync_version = COALESCE(sync_version, 0) + 1,
+                 updated_at = ?3
+             WHERE id = ?4 AND tenant_id = ?5 AND site_id = ?6 AND product_id = ?7
+               AND status = 'active'",
+            params![
+                next_on_hand,
+                next_status,
+                now,
+                lot.id,
+                tenant_id,
+                site_id,
+                product_id,
+            ],
+        )?;
+        if applied != 1 {
+            return Err(conflict(
+                "LOT_STALE_STOCK",
+                "The selected lot is no longer sellable",
+            ));
+        }
+        let line_cost = round_money(take * round_money(lot.unit_cost));
+        let line_cents = to_inventory_cents(line_cost);
+        total_cents = total_cents.saturating_add(line_cents);
+        tx.execute(
+            "INSERT INTO sale_item_lots (
+                id, tenant_id, sale_item_id, lot_id, quantity, unit_cost,
+                total_cost_cents, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                sale_item_id,
+                lot.id,
+                take,
+                round_money(lot.unit_cost),
+                line_cents,
+                now,
+            ],
+        )?;
+        consumed_lot_ids.insert(lot.id);
+        remaining = round_quantity_12((remaining - take).max(0.0));
+    }
+
+    if remaining > QUANTITY_EPSILON {
+        return Err(conflict(
+            "LOT_STOCK_INCONSISTENT",
+            "Sellable lot stock does not cover the requested quantity",
+        ));
+    }
+    Ok(total_cents)
+}
+
+struct ConsumedLotRow {
+    product_id: String,
+    site_id: String,
+    lot_number: String,
+    on_hand: f64,
+    status: String,
+    unit_cost: f64,
+    sync_ver: i64,
+    updated_at: String,
+}
+
+fn enqueue_consumed_lots_sync_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    consumed_lot_ids: &HashSet<String>,
+    operation_id: &str,
+    idem_guard: &TxIdempotencyGuard<'_>,
+) -> Result<(), DbError> {
+    for lot_id in consumed_lot_ids {
+        let row: Option<ConsumedLotRow> = tx
+            .query_row(
+                "SELECT product_id, site_id, lot_number, on_hand, status, unit_cost,
+                        COALESCE(sync_version, 1), updated_at
+                 FROM inventory_lots
+                 WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+                params![lot_id, tenant_id],
+                |r| {
+                    Ok(ConsumedLotRow {
+                        product_id: r.get(0)?,
+                        site_id: r.get(1)?,
+                        lot_number: r.get(2)?,
+                        on_hand: r.get(3)?,
+                        status: r.get(4)?,
+                        unit_cost: r.get(5)?,
+                        sync_ver: r.get(6)?,
+                        updated_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+        if let Some(ConsumedLotRow {
+            product_id,
+            site_id,
+            lot_number,
+            on_hand,
+            status,
+            unit_cost,
+            sync_ver,
+            updated_at,
+        }) = row
+        {
+            let data = json!({
+                "id": lot_id,
+                "tenantId": tenant_id,
+                "productId": product_id,
+                "siteId": site_id,
+                "lotNumber": lot_number,
+                "onHand": on_hand,
+                "status": status,
+                "unitCost": unit_cost,
+                "syncStatus": "pending",
+                "syncVersion": sync_ver,
+                "updatedAt": updated_at,
+            });
+            enqueue_sync_in_tx(
+                tx,
+                &EnqueueSyncArgs {
+                    tenant_id,
+                    entity_type: "inventory_lots",
+                    entity_id: lot_id,
+                    operation: "update",
+                    data: &data,
+                    operation_id: Some(operation_id),
+                    idempotency_key: Some(idem_guard.idempotency_key),
+                    device_id: Some(idem_guard.device_id),
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deduct_bundle_components_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    sale_id: &str,
+    sale_number: &str,
+    site_name: &str,
+    actor_id: &str,
+    now: &str,
+    lines: &[ResolvedOrderLine],
+    product_stock_state: &mut HashMap<String, f64>,
+) -> Result<(), RestaurantOrderError> {
+    let sold_ids: Vec<String> = lines
         .iter()
-        .map(|i| i.product_id.clone())
+        .map(|l| l.product_id.clone())
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    if product_ids.is_empty() {
-        return Ok(true);
+    if sold_ids.is_empty() {
+        return Ok(());
     }
-    // Fastify validates a rate that differs from the catalog; an equal one changes nothing.
-    for item in items {
-        let Some(requested) = item.tax_rate else {
+    let ids_json = serde_json::to_string(&sold_ids).unwrap_or_else(|_| "[]".into());
+    struct BundleDef {
+        bundle_product_id: String,
+        component_product_id: String,
+        quantity: f64,
+        component_name: String,
+        tracks_stock: bool,
+        unit_cost: f64,
+    }
+    let defs: Vec<BundleDef> = {
+        let mut stmt = tx.prepare(
+            "SELECT b.bundle_product_id, b.component_product_id, b.quantity,
+                    p.name, p.tracks_stock, p.cost
+             FROM product_bundle_components b
+             INNER JOIN products p
+               ON p.id = b.component_product_id AND p.tenant_id = ?1
+             WHERE b.tenant_id = ?1
+               AND b.bundle_product_id IN (SELECT value FROM json_each(?2))
+             ORDER BY b.bundle_product_id ASC, b.id ASC",
+        )?;
+        stmt.query_map(params![tenant_id, ids_json], |r| {
+            Ok(BundleDef {
+                bundle_product_id: r.get(0)?,
+                component_product_id: r.get(1)?,
+                quantity: r.get(2)?,
+                component_name: r.get(3)?,
+                tracks_stock: r.get::<_, i64>(4)? != 0,
+                unit_cost: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if defs.is_empty() {
+        return Ok(());
+    }
+
+    let mut defs_by_bundle: HashMap<&str, Vec<&BundleDef>> = HashMap::new();
+    for d in &defs {
+        defs_by_bundle
+            .entry(d.bundle_product_id.as_str())
+            .or_default()
+            .push(d);
+    }
+
+    let mut required: HashMap<&str, (f64, &str)> = HashMap::new();
+    for line in lines {
+        let Some(comps) = defs_by_bundle.get(line.product_id.as_str()) else {
             continue;
         };
-        let catalog: Option<f64> = conn
-            .query_row(
-                "SELECT COALESCE(
-                    (SELECT SUM(c.tax_rate) FROM product_tax_components c
-                     WHERE c.tenant_id = p.tenant_id AND c.product_id = p.id),
-                    p.tax_rate, 0)
-                 FROM products p WHERE p.tenant_id = ?1 AND p.id = ?2 LIMIT 1",
-                params![tenant_id, item.product_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if catalog.is_none_or(|rate| (rate - requested).abs() > TAX_RATE_EPSILON) {
-            return Ok(false);
+        for c in comps {
+            if !c.tracks_stock {
+                continue;
+            }
+            let qty = round_quantity_12(c.quantity * line.normalized_quantity);
+            let entry = required
+                .entry(c.component_product_id.as_str())
+                .or_insert((0.0, c.component_name.as_str()));
+            entry.0 = round_quantity_12(entry.0 + qty);
         }
     }
-    let ids_json = serde_json::to_string(&product_ids).unwrap_or_else(|_| "[]".into());
-    if has_unrepresentable_tax_mix(conn, tenant_id, &ids_json)? {
-        return Ok(false);
+    if required.is_empty() {
+        return Ok(());
     }
-    let ph = (0..product_ids.len())
-        .map(|i| format!("?{}", i + 2))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(product_ids.len() + 1);
-    vals.push(rusqlite::types::Value::Text(tenant_id.to_string()));
-    for pid in &product_ids {
-        vals.push(rusqlite::types::Value::Text(pid.clone()));
+
+    for (&comp_id, &(req_qty, comp_name)) in &required {
+        let available: f64 = tx
+            .query_row(
+                "SELECT on_hand FROM inventory_balances
+                 WHERE tenant_id = ?1 AND site_id = ?2 AND product_id = ?3 LIMIT 1",
+                params![tenant_id, site_id, comp_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0.0);
+        if available + QUANTITY_EPSILON < req_qty {
+            return Err(conflict_details(
+                "SALE_INSUFFICIENT_STOCK",
+                format!(
+                    "Insufficient stock for bundle component \"{comp_name}\" at the active site. Available: {available}, requested: {req_qty}"
+                ),
+                json!({
+                    "productName": comp_name,
+                    "available": available,
+                    "requested": req_qty,
+                }),
+            ));
+        }
+        if !product_stock_state.contains_key(comp_id) {
+            let tot: f64 = tx
+                .query_row(
+                    "SELECT COALESCE(total, 0) FROM product_stock_totals
+                     WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
+                    params![tenant_id, comp_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(0.0);
+            product_stock_state.insert(comp_id.to_string(), round_quantity_12(tot));
+        }
     }
-    let special_prod: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT id FROM products
-                 WHERE tenant_id = ?1 AND id IN ({ph})
-                   AND (tracks_lots = 1 OR tracks_serials = 1)
-                 LIMIT 1"
-            ),
-            rusqlite::params_from_iter(vals.clone()),
-            |r| r.get(0),
-        )
-        .optional()?;
-    if special_prod.is_some() {
-        return Ok(false);
+
+    let mut line_cost_totals: HashMap<&str, (i64, i64)> = HashMap::new();
+    for line in lines {
+        let Some(comps) = defs_by_bundle.get(line.product_id.as_str()) else {
+            continue;
+        };
+        for c in comps {
+            if !c.tracks_stock {
+                continue;
+            }
+            let total_deducted = round_quantity_12(c.quantity * line.normalized_quantity);
+            let snapshot_id = nanoid_21();
+            tx.execute(
+                "INSERT INTO sale_item_bundle_components (
+                    id, tenant_id, sale_item_id, component_product_id,
+                    component_quantity_per_unit, total_quantity_deducted,
+                    unit_cost_at_sale, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    snapshot_id,
+                    tenant_id,
+                    line.id,
+                    c.component_product_id,
+                    c.quantity,
+                    total_deducted,
+                    c.unit_cost,
+                    now,
+                ],
+            )?;
+            let prev_stock = product_stock_state
+                .get(&c.component_product_id)
+                .copied()
+                .unwrap_or(0.0);
+            let new_stock = round_quantity_12(prev_stock - total_deducted);
+            product_stock_state.insert(c.component_product_id.clone(), new_stock);
+
+            let movement_id = nanoid_21();
+            tx.execute(
+                "INSERT INTO inventory_movements (
+                    id, tenant_id, product_id, site_id, type, quantity,
+                    previous_stock, new_stock, reference, notes, created_by,
+                    sync_status, sync_version, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, 'sale', ?5, ?6, ?7, ?8, ?9, ?10, 'pending', 1, ?11)",
+                params![
+                    movement_id,
+                    tenant_id,
+                    c.component_product_id,
+                    site_id,
+                    total_deducted,
+                    prev_stock,
+                    new_stock,
+                    sale_id,
+                    format!(
+                        "Bundle {} · Sale {sale_number} · {site_name}",
+                        line.product_name
+                    ),
+                    actor_id,
+                    now,
+                ],
+            )?;
+            if let Some((inv_delta, cogs_delta)) = apply_inventory_balance_and_valuation_in_tx(
+                tx,
+                tenant_id,
+                site_id,
+                &c.component_product_id,
+                -total_deducted,
+                now,
+            )? {
+                let inv_c = -inv_delta;
+                let cogs_c = -cogs_delta;
+                tx.execute(
+                    "UPDATE sale_item_bundle_components
+                     SET inventory_cost_cents = ?1, cogs_cost_cents = ?2
+                     WHERE id = ?3 AND tenant_id = ?4",
+                    params![inv_c, cogs_c, snapshot_id, tenant_id],
+                )?;
+                tx.execute(
+                    "UPDATE inventory_movements
+                     SET inventory_value_delta_cents = ?1, cogs_value_delta_cents = ?2
+                     WHERE id = ?3 AND tenant_id = ?4",
+                    params![inv_delta, cogs_delta, movement_id, tenant_id],
+                )?;
+                let entry = line_cost_totals.entry(line.id.as_str()).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(inv_c);
+                entry.1 = entry.1.saturating_add(cogs_c);
+            }
+        }
     }
-    let has_bundle: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT id FROM product_bundle_components
-                 WHERE tenant_id = ?1 AND bundle_product_id IN ({ph})
-                 LIMIT 1"
-            ),
-            rusqlite::params_from_iter(vals),
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(has_bundle.is_none())
+
+    for (sale_item_id, (inv_c, cogs_c)) in line_cost_totals {
+        tx.execute(
+            "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
+            params![inv_c, cogs_c, sale_item_id],
+        )?;
+    }
+
+    Ok(())
 }
 
 // ============================================================================
@@ -1265,6 +1797,7 @@ struct ResolvedOrderLine {
     cat_price1: f64,
     cat_price2: f64,
     cat_price3: f64,
+    discount: f64,
     tax_rate: f64,
     tax_kind: String,
     tax_amount: f64,
@@ -1272,6 +1805,9 @@ struct ResolvedOrderLine {
     total: f64,
     notes: Option<String>,
     tracks_stock: bool,
+    tracks_lots: bool,
+    tracks_serials: bool,
+    serial_ids: Vec<String>,
     tax_components: Vec<ResolvedOrderTaxComp>,
 }
 
@@ -1288,9 +1824,25 @@ struct ResolvedOrderTaxComp {
 fn resolve_order_lines(
     conn: &Connection,
     tenant_id: &str,
+    country_code: &str,
     items: &[OrderItemInput],
     price_includes_tax: bool,
 ) -> Result<(Vec<ResolvedOrderLine>, f64, f64), RestaurantOrderError> {
+    let mut allowed_rates_by_kind: HashMap<String, Vec<f64>> = HashMap::new();
+    {
+        let mut vr_stmt = conn.prepare(
+            "SELECT kind, rate FROM vat_rates
+             WHERE tenant_id = ?1 AND is_active = 1
+             ORDER BY rate ASC",
+        )?;
+        for row in vr_stmt.query_map(params![tenant_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        })? {
+            let (kind, rate) = row?;
+            allowed_rates_by_kind.entry(kind).or_default().push(rate);
+        }
+    }
+
     let mut resolved = Vec::with_capacity(items.len());
     let mut subtotal = 0.0;
     let mut tax_amount = 0.0;
@@ -1298,70 +1850,76 @@ fn resolve_order_lines(
     for raw in items {
         let mod_amt = restaurant_modifier_input_amount(&raw.modifiers);
         let eff_unit_price = round_money(raw.unit_price + mod_amt);
-        type ProdRow = (
-            String,
-            String,
-            f64,
-            f64,
-            String,
-            Option<String>,
-            bool,
-            Option<f64>,
-            Option<f64>,
-            bool,
-            Option<i64>,
-            f64,
-            f64,
-        );
+        struct ProdRow {
+            name: String,
+            sku: String,
+            cost: f64,
+            tax_rate: f64,
+            tax_kind: String,
+            vat_rate_id: Option<String>,
+            sell_by_fraction: bool,
+            fraction_step: Option<f64>,
+            fraction_minimum: Option<f64>,
+            tracks_stock: bool,
+            tracks_lots: bool,
+            tracks_serials: bool,
+            is_active: Option<i64>,
+            price2: f64,
+            price3: f64,
+        }
         let prod: Option<ProdRow> = conn
             .query_row(
                 "SELECT name, sku, cost, tax_rate, tax_kind, vat_rate_id,
                         sell_by_fraction, fraction_step, fraction_minimum,
-                        tracks_stock, is_active, price2, price3
+                        tracks_stock, tracks_lots, tracks_serials, is_active, price2, price3
                  FROM products
                  WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
                 params![raw.product_id, tenant_id],
                 |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get::<_, i64>(6)? != 0,
-                        r.get(7)?,
-                        r.get(8)?,
-                        r.get::<_, i64>(9)? != 0,
-                        r.get(10)?,
-                        r.get::<_, Option<f64>>(11)?.unwrap_or(0.0),
-                        r.get::<_, Option<f64>>(12)?.unwrap_or(0.0),
-                    ))
+                    Ok(ProdRow {
+                        name: r.get(0)?,
+                        sku: r.get(1)?,
+                        cost: r.get(2)?,
+                        tax_rate: r.get(3)?,
+                        tax_kind: r.get(4)?,
+                        vat_rate_id: r.get(5)?,
+                        sell_by_fraction: r.get::<_, i64>(6)? != 0,
+                        fraction_step: r.get(7)?,
+                        fraction_minimum: r.get(8)?,
+                        tracks_stock: r.get::<_, i64>(9)? != 0,
+                        tracks_lots: r.get::<_, i64>(10)? != 0,
+                        tracks_serials: r.get::<_, i64>(11)? != 0,
+                        is_active: r.get(12)?,
+                        price2: r.get::<_, Option<f64>>(13)?.unwrap_or(0.0),
+                        price3: r.get::<_, Option<f64>>(14)?.unwrap_or(0.0),
+                    })
                 },
             )
             .optional()?;
-        let Some((
-            prod_name,
-            prod_sku,
-            prod_cost,
-            prod_tax_rate,
-            prod_tax_kind,
-            prod_vat_rate_id,
-            sell_by_fraction,
-            fraction_step,
-            fraction_minimum,
-            tracks_stock,
-            is_active,
-            prod_price2,
-            prod_price3,
-        )) = prod
-        else {
+        let Some(prod) = prod else {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw.product_id.clone(),
                 product_name: raw.product_id.clone(),
             }
             .into());
         };
+        let ProdRow {
+            name: prod_name,
+            sku: prod_sku,
+            cost: prod_cost,
+            tax_rate: prod_tax_rate,
+            tax_kind: prod_tax_kind,
+            vat_rate_id: prod_vat_rate_id,
+            sell_by_fraction,
+            fraction_step,
+            fraction_minimum,
+            tracks_stock,
+            tracks_lots,
+            tracks_serials,
+            is_active,
+            price2: prod_price2,
+            price3: prod_price3,
+        } = prod;
         if is_active == Some(0) {
             return Err(CreateSaleError::ProductInvalid {
                 product_id: raw.product_id.clone(),
@@ -1454,13 +2012,102 @@ fn resolve_order_lines(
                 0,
             ));
         }
-        let total_tax_rate: f64 = defs.iter().map(|d| d.3).sum();
+
+        if let Some(ref submitted_comps) = raw.tax_components {
+            let requested_ids: Vec<Option<&str>> = submitted_comps
+                .iter()
+                .map(|c| c.get("vatRateId").and_then(Value::as_str))
+                .collect();
+            let unique_req: HashSet<Option<&str>> = requested_ids.iter().copied().collect();
+            let catalog_ids: Vec<Option<&str>> = defs.iter().map(|d| d.1.as_deref()).collect();
+            if unique_req.len() != requested_ids.len()
+                || requested_ids.len() != catalog_ids.len()
+                || requested_ids
+                    .iter()
+                    .zip(catalog_ids.iter())
+                    .any(|(req, cat)| req != cat)
+            {
+                return Err(RestaurantOrderError::BadRequest {
+                    error_code: "TAX_COMPONENTS_INVALID",
+                    message: "Submitted tax components do not match the ordered product catalog"
+                        .to_string(),
+                    details: Some(json!({ "productId": raw.product_id })),
+                });
+            }
+        }
+
+        let catalog_tax_rate: f64 = defs.iter().map(|d| d.3).sum();
         let primary_tax_kind = defs[0].2.clone();
+        if let Some(requested_rate) = raw.tax_rate {
+            if defs.len() > 1 && (requested_rate - catalog_tax_rate).abs() > TAX_RATE_EPSILON {
+                return Err(RestaurantOrderError::BadRequest {
+                    error_code: "TAX_COMPONENTS_INVALID",
+                    message:
+                        "A legacy numeric override cannot replace a multi-component tax snapshot"
+                            .to_string(),
+                    details: Some(json!({ "productId": raw.product_id })),
+                });
+            }
+            if (requested_rate - catalog_tax_rate).abs() > TAX_RATE_EPSILON {
+                let allowed = allowed_rates_by_kind
+                    .get(&primary_tax_kind)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let is_allowed = allowed
+                    .iter()
+                    .any(|&r| (r - requested_rate).abs() <= TAX_RATE_EPSILON);
+                if !is_allowed {
+                    return Err(RestaurantOrderError::BadRequest {
+                        error_code: "TAX_RATE_KIND_INVALID",
+                        message:
+                            "The requested tax-rate override is not active for the product tax kind"
+                                .to_string(),
+                        details: Some(json!({
+                            "productId": raw.product_id,
+                            "taxKind": primary_tax_kind,
+                            "requestedTaxRate": requested_rate,
+                            "allowedTaxRates": allowed,
+                        })),
+                    });
+                }
+            }
+            if defs.len() == 1 {
+                defs[0].3 = requested_rate;
+            }
+        }
+
+        if matches!(country_code, "MX" | "CL") {
+            let effective: Vec<(&str, f64)> = defs
+                .iter()
+                .filter(|d| d.3 > 0.0)
+                .map(|d| (d.2.as_str(), d.3))
+                .collect();
+            let supported =
+                effective.len() <= 1 && effective.iter().all(|(kind, _)| *kind == "iva");
+            if !supported {
+                return Err(RestaurantOrderError::BadRequest {
+                    error_code: "TAX_COMPONENTS_UNREPRESENTABLE",
+                    message: format!(
+                        "{country_code} fiscal output cannot represent this tax component combination"
+                    ),
+                    details: Some(json!({
+                        "countryCode": country_code,
+                        "components": effective
+                            .iter()
+                            .map(|(k, r)| json!({ "taxKind": k, "taxRate": r }))
+                            .collect::<Vec<_>>(),
+                    })),
+                });
+            }
+        }
+
+        let total_tax_rate: f64 = defs.iter().map(|d| d.3).sum();
+        let line_discount = round_money(raw.discount);
 
         let (line_base, line_tax, line_total, _) = split_line_tax(
             eff_unit_price,
             raw.quantity,
-            0.0,
+            line_discount,
             total_tax_rate,
             price_includes_tax,
         );
@@ -1523,6 +2170,7 @@ fn resolve_order_lines(
             cat_price1: catalog_price(1),
             cat_price2: catalog_price(2),
             cat_price3: catalog_price(3),
+            discount: line_discount,
             tax_rate: total_tax_rate,
             tax_kind: primary_tax_kind,
             tax_amount: line_tax,
@@ -1530,6 +2178,9 @@ fn resolve_order_lines(
             total: line_total,
             notes: trimmed_notes,
             tracks_stock,
+            tracks_lots,
+            tracks_serials,
+            serial_ids: raw.serial_ids.clone().unwrap_or_default(),
             tax_components: comp_snaps,
         });
     }
@@ -1659,16 +2310,34 @@ pub fn open_restaurant_check_tx(
         args.actor_id,
         &locale.locale,
     )?;
-    let (resolved_lines, subtotal, tax_amount) =
-        resolve_order_lines(conn, args.tenant_id, args.items, price_includes_tax)?;
+    let now_dt = Utc::now();
+    let business_clock =
+        resolve_tenant_business_clock(conn, args.tenant_id, now_dt).map_err(|_| {
+            RestaurantOrderError::Conflict {
+                error_code: "TENANT_TIMEZONE_INVALID",
+                message: "Tenant timezone configuration is invalid".to_string(),
+                details: None,
+            }
+        })?;
+    let (resolved_lines, subtotal, tax_amount) = resolve_order_lines(
+        conn,
+        args.tenant_id,
+        &locale.country_code,
+        args.items,
+        price_includes_tax,
+    )?;
     let total = round_money(subtotal + tax_amount);
     let now = now_iso_utc();
     let sale_id = nanoid_21();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // A printer or product change since the caller's check still belongs to Fastify.
-    if !is_restaurant_order_fast_path_eligible(&tx, args.tenant_id, args.table_id, args.items)? {
-        return Err(RestaurantOrderError::FallbackToFastify);
+    if assert_tenant_business_clock_current(&tx, args.tenant_id, &business_clock, Utc::now())
+        .is_err()
+    {
+        return Err(conflict(
+            "TENANT_LOCALE_STALE",
+            "Tenant locale changed while opening the restaurant check",
+        ));
     }
 
     if !is_module_active_for_tenant(&tx, args.tenant_id, "dine-in")? {
@@ -1891,6 +2560,7 @@ pub fn open_restaurant_check_tx(
     }
 
     // Insert sale_items, tax components, and inventory deductions.
+    let mut consumed_lot_ids: HashSet<String> = HashSet::new();
     for line in &resolved_lines {
         tx.execute(
             "INSERT INTO sale_items (
@@ -1906,9 +2576,9 @@ pub fn open_restaurant_check_tx(
                 ?6, ?7, ?8,
                 ?9, ?10, ?11,
                 ?12, ?13, ?14,
-                0, 0, ?15, ?16, ?17,
-                ?18, ?19, ?20, 1,
-                NULL, ?21, ?22
+                ?15, ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, 1,
+                NULL, ?22, ?23
              )",
             params![
                 line.id,
@@ -1925,6 +2595,7 @@ pub fn open_restaurant_check_tx(
                 line.unit_id,
                 line.unit_equivalence,
                 line.unit_standard_code,
+                line.discount,
                 line.tax_rate,
                 line.tax_kind,
                 line.tax_amount,
@@ -1956,6 +2627,22 @@ pub fn open_restaurant_check_tx(
                 ],
             )?;
         }
+        let serial_cost_cents = if line.tracks_serials {
+            Some(assign_product_serials_to_sale_line_in_tx(
+                &tx,
+                args.tenant_id,
+                &table_site_id,
+                &line.product_id,
+                &line.id,
+                &line.serial_ids,
+                line.normalized_quantity,
+                &now,
+                args.operation_id,
+                idem_guard,
+            )?)
+        } else {
+            None
+        };
         if !line.tracks_stock {
             continue;
         }
@@ -1986,6 +2673,18 @@ pub fn open_restaurant_check_tx(
                 now,
             ],
         )?;
+        if let Some(sc_cents) = serial_cost_cents {
+            tx.execute(
+                "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
+                params![sc_cents, sc_cents, line.id],
+            )?;
+            tx.execute(
+                "UPDATE inventory_movements
+                 SET inventory_value_delta_cents = ?1, cogs_value_delta_cents = ?2
+                 WHERE id = ?3 AND tenant_id = ?4",
+                params![-sc_cents, -sc_cents, movement_id, args.tenant_id],
+            )?;
+        }
         if let Some((inv_delta, cogs_delta)) = apply_inventory_balance_and_valuation_in_tx(
             &tx,
             args.tenant_id,
@@ -1993,7 +2692,8 @@ pub fn open_restaurant_check_tx(
             &line.product_id,
             -line.normalized_quantity,
             &now,
-        )? {
+        )? && serial_cost_cents.is_none()
+        {
             tx.execute(
                 "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
                 params![-inv_delta, -cogs_delta, line.id],
@@ -2005,9 +2705,57 @@ pub fn open_restaurant_check_tx(
                 params![inv_delta, cogs_delta, movement_id, args.tenant_id],
             )?;
         }
+        if line.tracks_lots {
+            let lot_cost_cents = consume_lots_for_sale_line_in_tx(
+                &tx,
+                args.tenant_id,
+                &table_site_id,
+                &line.product_id,
+                &line.id,
+                line.normalized_quantity,
+                &now,
+                &business_clock.business_date,
+                &mut consumed_lot_ids,
+            )?;
+            tx.execute(
+                "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
+                params![lot_cost_cents, lot_cost_cents, line.id],
+            )?;
+            tx.execute(
+                "UPDATE inventory_movements
+                 SET inventory_value_delta_cents = ?1, cogs_value_delta_cents = ?2
+                 WHERE id = ?3 AND tenant_id = ?4",
+                params![
+                    -lot_cost_cents,
+                    -lot_cost_cents,
+                    movement_id,
+                    args.tenant_id
+                ],
+            )?;
+        }
     }
+    enqueue_consumed_lots_sync_in_tx(
+        &tx,
+        args.tenant_id,
+        &consumed_lot_ids,
+        args.operation_id,
+        idem_guard,
+    )?;
 
-    // Deduct modifier BOM ingredients.
+    // Deduct dish combos/bundles and modifier BOM ingredients.
+    deduct_bundle_components_in_tx(
+        &tx,
+        args.tenant_id,
+        &table_site_id,
+        &sale_id,
+        &sale_number,
+        &site_name_for_notes,
+        args.actor_id,
+        &now,
+        &resolved_lines,
+        &mut product_stock_state,
+    )?;
+
     let bom_lines: Vec<BomLine<'_>> = resolved_lines
         .iter()
         .enumerate()
@@ -2602,14 +3350,33 @@ pub fn add_restaurant_round_tx(
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
-    let (resolved_lines, added_subtotal, added_tax) =
-        resolve_order_lines(conn, args.tenant_id, args.items, price_includes_tax)?;
+    let locale = resolve_tenant_locale(conn, args.tenant_id)?;
+    let now_dt = Utc::now();
+    let business_clock =
+        resolve_tenant_business_clock(conn, args.tenant_id, now_dt).map_err(|_| {
+            RestaurantOrderError::Conflict {
+                error_code: "TENANT_TIMEZONE_INVALID",
+                message: "Tenant timezone configuration is invalid".to_string(),
+                details: None,
+            }
+        })?;
+    let (resolved_lines, added_subtotal, added_tax) = resolve_order_lines(
+        conn,
+        args.tenant_id,
+        &locale.country_code,
+        args.items,
+        price_includes_tax,
+    )?;
     let now = now_iso_utc();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // A printer or product change since the caller's check still belongs to Fastify.
-    if !is_restaurant_order_fast_path_eligible(&tx, args.tenant_id, args.table_id, args.items)? {
-        return Err(RestaurantOrderError::FallbackToFastify);
+    if assert_tenant_business_clock_current(&tx, args.tenant_id, &business_clock, Utc::now())
+        .is_err()
+    {
+        return Err(conflict(
+            "TENANT_LOCALE_STALE",
+            "Tenant locale changed while adding the restaurant round",
+        ));
     }
     if !is_module_active_for_tenant(&tx, args.tenant_id, "dine-in")? {
         return Err(RestaurantOrderError::Forbidden {
@@ -2927,6 +3694,7 @@ pub fn add_restaurant_round_tx(
         }
     }
 
+    let mut consumed_lot_ids: HashSet<String> = HashSet::new();
     for line in &resolved_lines {
         tx.execute(
             "INSERT INTO sale_items (
@@ -2942,9 +3710,9 @@ pub fn add_restaurant_round_tx(
                 ?6, ?7, ?8,
                 ?9, ?10, ?11,
                 ?12, ?13, ?14,
-                0, 0, ?15, ?16, ?17,
-                ?18, ?19, ?20, 1,
-                NULL, ?21, ?22
+                ?15, ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, 1,
+                NULL, ?22, ?23
              )",
             params![
                 line.id,
@@ -2961,6 +3729,7 @@ pub fn add_restaurant_round_tx(
                 line.unit_id,
                 line.unit_equivalence,
                 line.unit_standard_code,
+                line.discount,
                 line.tax_rate,
                 line.tax_kind,
                 line.tax_amount,
@@ -2992,6 +3761,22 @@ pub fn add_restaurant_round_tx(
                 ],
             )?;
         }
+        let serial_cost_cents = if line.tracks_serials {
+            Some(assign_product_serials_to_sale_line_in_tx(
+                &tx,
+                args.tenant_id,
+                &table_site_id,
+                &line.product_id,
+                &line.id,
+                &line.serial_ids,
+                line.normalized_quantity,
+                &now,
+                args.operation_id,
+                idem_guard,
+            )?)
+        } else {
+            None
+        };
         if !line.tracks_stock {
             continue;
         }
@@ -3022,6 +3807,18 @@ pub fn add_restaurant_round_tx(
                 now,
             ],
         )?;
+        if let Some(sc_cents) = serial_cost_cents {
+            tx.execute(
+                "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
+                params![sc_cents, sc_cents, line.id],
+            )?;
+            tx.execute(
+                "UPDATE inventory_movements
+                 SET inventory_value_delta_cents = ?1, cogs_value_delta_cents = ?2
+                 WHERE id = ?3 AND tenant_id = ?4",
+                params![-sc_cents, -sc_cents, movement_id, args.tenant_id],
+            )?;
+        }
         if let Some((inv_delta, cogs_delta)) = apply_inventory_balance_and_valuation_in_tx(
             &tx,
             args.tenant_id,
@@ -3029,7 +3826,8 @@ pub fn add_restaurant_round_tx(
             &line.product_id,
             -line.normalized_quantity,
             &now,
-        )? {
+        )? && serial_cost_cents.is_none()
+        {
             tx.execute(
                 "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
                 params![-inv_delta, -cogs_delta, line.id],
@@ -3041,7 +3839,55 @@ pub fn add_restaurant_round_tx(
                 params![inv_delta, cogs_delta, movement_id, args.tenant_id],
             )?;
         }
+        if line.tracks_lots {
+            let lot_cost_cents = consume_lots_for_sale_line_in_tx(
+                &tx,
+                args.tenant_id,
+                &table_site_id,
+                &line.product_id,
+                &line.id,
+                line.normalized_quantity,
+                &now,
+                &business_clock.business_date,
+                &mut consumed_lot_ids,
+            )?;
+            tx.execute(
+                "UPDATE sale_items SET inventory_cost_cents = ?1, cogs_cost_cents = ?2 WHERE id = ?3",
+                params![lot_cost_cents, lot_cost_cents, line.id],
+            )?;
+            tx.execute(
+                "UPDATE inventory_movements
+                 SET inventory_value_delta_cents = ?1, cogs_value_delta_cents = ?2
+                 WHERE id = ?3 AND tenant_id = ?4",
+                params![
+                    -lot_cost_cents,
+                    -lot_cost_cents,
+                    movement_id,
+                    args.tenant_id
+                ],
+            )?;
+        }
     }
+    enqueue_consumed_lots_sync_in_tx(
+        &tx,
+        args.tenant_id,
+        &consumed_lot_ids,
+        args.operation_id,
+        idem_guard,
+    )?;
+
+    deduct_bundle_components_in_tx(
+        &tx,
+        args.tenant_id,
+        &table_site_id,
+        &sale_id,
+        &sale.sale_number,
+        &site_name,
+        args.actor_id,
+        &now,
+        &resolved_lines,
+        &mut product_stock_state,
+    )?;
 
     let bom_lines: Vec<BomLine<'_>> = resolved_lines
         .iter()

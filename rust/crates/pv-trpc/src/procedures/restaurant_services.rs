@@ -9,13 +9,12 @@ use pv_db::js_string_len;
 use pv_db::modules::is_module_active_for_tenant;
 use pv_db::restaurant_ordering::{
     AddRoundArgs, DinerInput, OpenCheckArgs, OrderItemInput, ReservationRefInput,
-    RestaurantOrderError, add_restaurant_round_tx, is_restaurant_order_fast_path_eligible,
-    open_restaurant_check_tx,
+    RestaurantOrderError, add_restaurant_round_tx, open_restaurant_check_tx,
 };
 use pv_db::restaurant_services::{
     DEFAULT_PRECHECK_TIP_PERCENT, PrecheckBuildArgs, RestaurantServiceError,
     build_restaurant_precheck_snapshot, get_table_state, print_browser_precheck_tx,
-    set_bill_requested_tx, set_pending_round_tx, site_has_active_escpos_printer,
+    set_bill_requested_tx, set_pending_round_tx,
 };
 use pv_db::restaurant_split::{
     CheckVersionView, RESTAURANT_REGROUP_MAX_ACCOUNTS, RegroupAccountTarget, RegroupChecksArgs,
@@ -31,7 +30,6 @@ use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{
     ActiveCommand, CriticalCommandGate, begin_critical_command_async, finish_critical_command_err,
     finish_critical_command_err_async, finish_critical_command_ok,
-    try_abort_critical_command_for_fallback,
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::kds::map_kds_err;
@@ -64,10 +62,6 @@ fn map_service_err(err: RestaurantServiceError) -> TrpcError {
             }
             e
         }
-        RestaurantServiceError::FallbackEscpos => TrpcError::new(
-            TrpcCode::InternalServerError,
-            "ESC/POS printer requires Fastify fallback",
-        ),
         RestaurantServiceError::Db(e) => TrpcError::from(e),
     }
 }
@@ -171,9 +165,6 @@ fn map_order_err(err: RestaurantOrderError) -> TrpcError {
         }
         RestaurantOrderError::Kds(e) => map_kds_err(e),
         RestaurantOrderError::CreateSale(e) => map_create_sale_error(e),
-        RestaurantOrderError::FallbackToFastify => {
-            TrpcError::new(TrpcCode::InternalServerError, "Fastify fallback required")
-        }
         RestaurantOrderError::Db(e) => TrpcError::from(e),
     }
 }
@@ -287,6 +278,19 @@ fn are_diners_and_items_valid(
                 && item.quantity > 0.0
                 && item.unit_price.is_finite()
                 && item.unit_price >= 0.0
+                && item.discount.is_finite()
+                && (0.0..=100.0).contains(&item.discount)
+                && item
+                    .tax_rate
+                    .is_none_or(|r| r.is_finite() && (0.0..=100.0).contains(&r))
+                && item.tax_components.as_ref().is_none_or(|comps| {
+                    (1..=2).contains(&comps.len())
+                        && comps.iter().all(|c| {
+                            c.get("vatRateId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                        })
+                })
                 && item
                     .notes
                     .as_deref()
@@ -727,36 +731,6 @@ pub async fn print_precheck(
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
     let site_id = ctx.site_id.clone();
 
-    // Check ESC/POS fallback before reserving idempotency state so fallback stays side-effect-free.
-    let table_id_hint = raw_for_hash
-        .get("tableId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    if let (Some(sid), Some(tid)) = (site_id.clone(), table_id_hint) {
-        let db = state.db.clone();
-        let tenant_check = tenant_id.clone();
-        let has_escpos = tokio::task::spawn_blocking(move || {
-            db.with_conn(|conn| {
-                site_has_active_escpos_printer(conn, &tenant_check, Some(&sid), &tid)
-            })
-        })
-        .await;
-        match has_escpos {
-            Ok(Ok(true)) => return ProcedureOutcome::FallbackToFastify,
-            Ok(Ok(false)) => {}
-            Ok(Err(e)) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::from(e).for_command()));
-            }
-            Err(e) => {
-                return ProcedureOutcome::Handled(Err(TrpcError::new(
-                    TrpcCode::InternalServerError,
-                    format!("task join: {e}"),
-                )));
-            }
-        }
-    }
-
     let cmd = match begin_critical_command_async(
         &state.db,
         ctx,
@@ -861,17 +835,6 @@ pub async fn print_precheck(
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
             }
-            Err(RestaurantServiceError::FallbackEscpos) => {
-                match try_abort_critical_command_for_fallback(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.printPrecheck",
-                    &cmd,
-                ) {
-                    Ok(()) => ProcedureOutcome::FallbackToFastify,
-                    Err(err) => ProcedureOutcome::Handled(Err(err)),
-                }
-            }
             Err(err) => {
                 let trpc_err = map_service_err(err);
                 crate::envelope::finish_critical_command_err(
@@ -949,10 +912,12 @@ pub async fn split_equal(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    // Fastify owns the schema error, which it reports after reserving the envelope.
     let Some(parsed) = parse_valid::<SplitEqualInput>(&raw_for_hash, SplitEqualInput::is_valid)
     else {
-        return ProcedureOutcome::FallbackToFastify;
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.splitEqual input",
+        )));
     };
 
     let cmd = match begin_critical_command_async(
@@ -1066,11 +1031,13 @@ pub async fn split_shared_line(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    // Fastify owns the schema error, which it reports after reserving the envelope.
     let Some(parsed) =
         parse_valid::<SplitSharedLineInput>(&raw_for_hash, SplitSharedLineInput::is_valid)
     else {
-        return ProcedureOutcome::FallbackToFastify;
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.splitSharedLine input",
+        )));
     };
 
     let cmd = match begin_critical_command_async(
@@ -1204,11 +1171,13 @@ pub async fn regroup_checks(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    // Fastify owns the schema error, which it reports after reserving the envelope.
     let Some(parsed) =
         parse_valid::<RegroupChecksInput>(&raw_for_hash, RegroupChecksInput::is_valid)
     else {
-        return ProcedureOutcome::FallbackToFastify;
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.regroupChecks input",
+        )));
     };
 
     let plan = match parsed.plan {
@@ -1297,27 +1266,6 @@ pub async fn regroup_checks(
     }
 }
 
-/// Hands `input` back only when Rust can execute the whole order natively.
-async fn keep_if_order_eligible<T: Send + 'static>(
-    state: &AppState,
-    tenant_id: &str,
-    input: T,
-    order: fn(&T) -> (&String, &Vec<OrderItemInput>),
-) -> Result<Option<T>, TrpcError> {
-    let db = state.db.clone();
-    let tenant_id = tenant_id.to_string();
-    tokio::task::spawn_blocking(move || {
-        let (table_id, items) = order(&input);
-        let eligible = db.with_conn(|conn| {
-            is_restaurant_order_fast_path_eligible(conn, &tenant_id, table_id, items)
-        })?;
-        Ok(eligible.then_some(input))
-    })
-    .await
-    .map_err(|e| TrpcError::new(TrpcCode::InternalServerError, format!("task join: {e}")))?
-    .map_err(|err: pv_db::DbError| TrpcError::from(err).for_command())
-}
-
 pub async fn open_check(
     state: &AppState,
     ctx: &RequestContext,
@@ -1330,21 +1278,12 @@ pub async fn open_check(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    // Fastify owns the schema error, which it reports after reserving the envelope.
     let Some(parsed) = parse_valid::<OpenCheckInput>(&raw_for_hash, OpenCheckInput::is_valid)
     else {
-        return ProcedureOutcome::FallbackToFastify;
-    };
-
-    // Decide the fallback before reserving, so forwarding never meets a live lease.
-    let parsed = match keep_if_order_eligible(state, &tenant_id, parsed, |input| {
-        (&input.table_id, &input.items)
-    })
-    .await
-    {
-        Ok(Some(parsed)) => parsed,
-        Ok(None) => return ProcedureOutcome::FallbackToFastify,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.openCheck input",
+        )));
     };
 
     let cmd = match begin_critical_command_async(
@@ -1368,7 +1307,11 @@ pub async fn open_check(
                 Ok(Ok(Some(resolved))) => {
                     ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(resolved)))
                 }
-                Ok(Ok(None)) => ProcedureOutcome::FallbackToFastify,
+                Ok(Ok(None)) => ProcedureOutcome::Handled(Err(TrpcError::new(
+                    TrpcCode::NotFound,
+                    "Sale not found",
+                )
+                .with_error_code("SALE_NOT_FOUND"))),
                 Ok(Err(err)) => ProcedureOutcome::Handled(Err(TrpcError::from(err))),
                 Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
                     TrpcCode::InternalServerError,
@@ -1444,17 +1387,6 @@ pub async fn open_check(
                     }
                 }
             }
-            Err(RestaurantOrderError::FallbackToFastify) => {
-                match try_abort_critical_command_for_fallback(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.openCheck",
-                    &cmd,
-                ) {
-                    Ok(()) => ProcedureOutcome::FallbackToFastify,
-                    Err(err) => ProcedureOutcome::Handled(Err(err)),
-                }
-            }
             Err(err) => settle_failed_sale_command(
                 &db,
                 &tenant_id,
@@ -1487,20 +1419,11 @@ pub async fn add_round(
         };
 
     let raw_for_hash = raw_input.unwrap_or(Value::Null);
-    // Fastify owns the schema error, which it reports after reserving the envelope.
     let Some(parsed) = parse_valid::<AddRoundInput>(&raw_for_hash, AddRoundInput::is_valid) else {
-        return ProcedureOutcome::FallbackToFastify;
-    };
-
-    // Decide the fallback before reserving, so forwarding never meets a live lease.
-    let parsed = match keep_if_order_eligible(state, &tenant_id, parsed, |input| {
-        (&input.table_id, &input.items)
-    })
-    .await
-    {
-        Ok(Some(parsed)) => parsed,
-        Ok(None) => return ProcedureOutcome::FallbackToFastify,
-        Err(err) => return ProcedureOutcome::Handled(Err(err)),
+        return ProcedureOutcome::Handled(Err(TrpcError::new(
+            TrpcCode::BadRequest,
+            "Invalid restaurantServices.addRound input",
+        )));
     };
 
     let cmd = match begin_critical_command_async(
@@ -1558,17 +1481,6 @@ pub async fn add_round(
                     &[],
                 );
                 ProcedureOutcome::Handled(Ok(ProcedureOutput::ok(val)))
-            }
-            Err(RestaurantOrderError::FallbackToFastify) => {
-                match try_abort_critical_command_for_fallback(
-                    &db,
-                    &tenant_id,
-                    "restaurantServices.addRound",
-                    &cmd,
-                ) {
-                    Ok(()) => ProcedureOutcome::FallbackToFastify,
-                    Err(err) => ProcedureOutcome::Handled(Err(err)),
-                }
             }
             Err(err) => settle_failed_command(
                 &db,

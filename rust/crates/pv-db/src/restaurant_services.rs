@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
 use crate::idempotency::{IdempotencyLookup, TxIdempotencyGuard, complete_command_in_tx};
 use crate::money::round_money;
-use crate::{DbError, now_iso_utc};
+use crate::peripherals::{ReceiptDocument, ReceiptLine, build_escpos_bytes};
+use crate::{DbError, nanoid_21, now_iso_utc};
 
 pub const RESTAURANT_MAX_OPEN_CHECKS: i64 = 100;
 pub const RESTAURANT_MAX_ACTIVE_DINERS: i64 = 200;
@@ -36,7 +37,6 @@ pub enum RestaurantServiceError {
         message: &'static str,
         details: Option<Value>,
     },
-    FallbackEscpos,
     Db(DbError),
 }
 
@@ -1741,6 +1741,24 @@ pub fn site_has_active_escpos_printer(
     Ok(found.is_some())
 }
 
+fn precheck_to_receipt_document(doc: &EscPosReceiptDocument) -> ReceiptDocument {
+    ReceiptDocument {
+        lines: doc
+            .lines
+            .iter()
+            .map(|l| ReceiptLine {
+                text: l.text.clone(),
+                align: l.align.map(ToString::to_string),
+                bold: l.bold,
+                double_height: l.double_height,
+                qr_data: None,
+            })
+            .collect(),
+        cut: Some(doc.cut),
+        kick_drawer: Some(doc.kick_drawer),
+    }
+}
+
 pub fn print_browser_precheck_tx(
     conn: &mut Connection,
     anchor: Option<&AuditAnchorKey>,
@@ -1751,9 +1769,6 @@ pub fn print_browser_precheck_tx(
 ) -> Result<PrintPrecheckResult, RestaurantServiceError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let precheck = build_restaurant_precheck(&tx, args)?;
-    if site_has_active_escpos_printer(&tx, args.tenant_id, args.caller_site_id, args.table_id)? {
-        return Err(RestaurantServiceError::FallbackEscpos);
-    }
     let now = now_iso_utc();
 
     let table_site_id: String = tx.query_row(
@@ -1783,6 +1798,57 @@ pub fn print_browser_precheck_tx(
         )?;
     }
 
+    let active_printer: Option<(String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT id, driver, config_json
+             FROM site_peripherals
+             WHERE tenant_id = ?1 AND site_id = ?2 AND kind = 'printer' AND is_active = 1
+             LIMIT 1",
+            params![args.tenant_id, table_site_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let mut outbox_id: Option<String> = None;
+    let mut printed_via: &'static str = "browser";
+    if let Some((printer_id, driver, config_raw)) = active_printer
+        && driver == "escpos"
+    {
+        let cfg = config_raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or(Value::Null);
+        let paper_width = if cfg.get("paperWidth").and_then(Value::as_str) == Some("58mm") {
+            "58mm"
+        } else {
+            "80mm"
+        };
+        let character_set = cfg
+            .get("characterSet")
+            .and_then(Value::as_str)
+            .unwrap_or("cp858");
+        let receipt_doc = precheck_to_receipt_document(&precheck.escpos_document);
+        let bytes = build_escpos_bytes(&receipt_doc, paper_width, character_set);
+        let job_id = nanoid_21();
+        let payload = json!({
+            "kind": "print-receipt",
+            "document": precheck.escpos_document,
+            "escposBytes": bytes,
+            "siteId": table_site_id,
+            "isPrecheck": true,
+        });
+        let payload_str = serde_json::to_string(&payload).expect("precheck payload serializes");
+        tx.execute(
+            "INSERT INTO hardware_outbox (
+                id, tenant_id, status, kind, peripheral_id, payload, payload_version,
+                attempts, priority, idempotency_key, created_at, updated_at
+             ) VALUES (?1, ?2, 'queued', 'print-receipt', ?3, ?4, 1, 0, 2, NULL, ?5, ?5)",
+            params![job_id, args.tenant_id, printer_id, payload_str, now],
+        )?;
+        outbox_id = Some(job_id);
+        printed_via = "hardware_outbox";
+    }
+
     let sale_item_ids: Vec<&str> = precheck
         .items
         .iter()
@@ -1795,8 +1861,8 @@ pub fn print_browser_precheck_tx(
         "baseTotal": precheck.base_total,
         "tipPercent": precheck.tip_percent,
         "suggestedTipAmount": precheck.suggested_tip_amount,
-        "printedVia": "browser",
-        "outboxId": Value::Null,
+        "printedVia": printed_via,
+        "outboxId": outbox_id,
     });
     let meta_val = json!({ "siteId": table_site_id, "isFiscalDocument": false });
     write_audit_log_in_tx(
@@ -1819,8 +1885,8 @@ pub fn print_browser_precheck_tx(
 
     let result = PrintPrecheckResult {
         precheck,
-        printed_via: "browser",
-        outbox_id: None,
+        printed_via,
+        outbox_id,
     };
     let result_val = serde_json::to_value(&result).expect("PrintPrecheckResult serializes");
     let lookup = IdempotencyLookup {
@@ -1932,13 +1998,22 @@ mod tests {
     }
 
     #[test]
-    fn print_browser_precheck_tx_rolls_back_when_escpos_printer_appears_in_tx() {
+    fn print_browser_precheck_tx_enqueues_hardware_outbox_when_escpos_printer_active() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE tenants (id TEXT PRIMARY KEY, name TEXT NOT NULL, settings TEXT, default_currency_code TEXT);
              CREATE TABLE tenant_locale_settings (tenant_id TEXT PRIMARY KEY, country_code TEXT NOT NULL);
              CREATE TABLE sites (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL, is_active INTEGER NOT NULL);
-             CREATE TABLE users (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL);
+             CREATE TABLE users (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL,
+               is_active INTEGER NOT NULL DEFAULT 1, session_version INTEGER NOT NULL DEFAULT 1,
+               role TEXT NOT NULL DEFAULT 'cashier'
+             );
+             CREATE TABLE devices (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, is_active INTEGER NOT NULL,
+               active_user_id TEXT, identity_version INTEGER NOT NULL DEFAULT 1,
+               last_seen_at TEXT, updated_at TEXT
+             );
              CREATE TABLE cash_sessions (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, site_id TEXT NOT NULL);
              CREATE TABLE products (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL);
              CREATE TABLE restaurant_tables (
@@ -1987,15 +2062,38 @@ mod tests {
              );
              CREATE TABLE site_peripherals (
                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, site_id TEXT NOT NULL,
-               kind TEXT NOT NULL, driver TEXT NOT NULL, is_active INTEGER NOT NULL
+               kind TEXT NOT NULL, driver TEXT NOT NULL, config_json TEXT, is_active INTEGER NOT NULL
+             );
+             CREATE TABLE hardware_outbox (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL,
+               kind TEXT NOT NULL, peripheral_id TEXT, payload TEXT NOT NULL,
+               payload_version INTEGER NOT NULL, attempts INTEGER NOT NULL,
+               priority REAL NOT NULL, idempotency_key TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
              );
              CREATE TABLE audit_logs (
-               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, action TEXT NOT NULL
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, actor_id TEXT NOT NULL,
+               action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+               before TEXT, after TEXT, metadata TEXT, operation_id TEXT,
+               content_hash TEXT, prev_hash TEXT, chain_hash TEXT, redacted_at TEXT,
+               created_at TEXT NOT NULL
+             );
+             CREATE TABLE audit_chain_heads (
+               tenant_id TEXT PRIMARY KEY, head_hash TEXT NOT NULL, head_mac TEXT,
+               anchor_counter INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 0,
+               adopted_at TEXT NOT NULL, updated_at TEXT NOT NULL
+             );
+             CREATE TABLE idempotency_keys (
+               id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, device_id TEXT NOT NULL,
+               idempotency_key TEXT NOT NULL, operation_kind TEXT NOT NULL,
+               request_hash TEXT NOT NULL, status TEXT NOT NULL, result_ref TEXT,
+               locked_at TEXT NOT NULL, completed_at TEXT, created_at TEXT NOT NULL,
+               expires_at TEXT NOT NULL
              );
              INSERT INTO tenants VALUES ('t', 'Restaurante Test', '{\"modules\":{\"dine-in\":true}}', 'COP');
              INSERT INTO tenant_locale_settings VALUES ('t', 'CO');
              INSERT INTO sites VALUES ('s', 't', 'Sede Principal', 1);
-             INSERT INTO users VALUES ('u', 't', 'Mesero');
+             INSERT INTO users VALUES ('u', 't', 'Mesero', 1, 1, 'cashier');
+             INSERT INTO devices VALUES ('dev-1', 't', 1, 'u', 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
              INSERT INTO products VALUES ('p-1', 't', 'Sopa');
              INSERT INTO restaurant_tables VALUES ('tbl-1', 't', 's', 'Mesa 1', 4, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
              INSERT INTO restaurant_services VALUES ('svc-1', 't', 's', 'tbl-1', 'open', 2, 'u', '2026-12-30T10:00:00.000Z', NULL, NULL, NULL, NULL, NULL, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
@@ -2003,7 +2101,8 @@ mod tests {
              INSERT INTO restaurant_checks VALUES ('chk-1', 't', 'svc-1', 'sale-1', 'Mesa 1', 'open', 'u', '2026-12-30T10:00:00.000Z', NULL, NULL, 1, '2026-12-30T10:00:00.000Z', '2026-12-30T10:00:00.000Z');
              INSERT INTO sale_items VALUES ('si-1', 'sale-1', 'p-1', 'un', 1, 10000, 0, 0, 10000, 'Sopa', NULL);
              INSERT INTO restaurant_check_lines VALUES ('cl-1', 't', 'chk-1', 'si-1', NULL, '2026-12-30T10:00:00.000Z');
-             INSERT INTO site_peripherals VALUES ('per-1', 't', 's', 'printer', 'escpos', 1);",
+             INSERT INTO site_peripherals VALUES ('per-1', 't', 's', 'printer', 'escpos', '{\"paperWidth\":\"58mm\",\"characterSet\":\"cp858\"}', 1);
+             INSERT INTO idempotency_keys VALUES ('res-1', 't', 'dev-1', 'key-1', 'restaurantServices.printPrecheck', 'hash-1', 'processing', NULL, '2026-12-30T10:00:00.000Z', NULL, '2026-12-30T10:00:00.000Z', '2099-01-01T00:00:00.000Z');",
         )
         .unwrap();
 
@@ -2029,11 +2128,10 @@ mod tests {
             reservation_id: "res-1",
             request_hash: "hash-1",
         };
-        let res = print_browser_precheck_tx(&mut conn, None, &args, true, "op-1", &idem_guard);
-        assert!(
-            matches!(res, Err(RestaurantServiceError::FallbackEscpos)),
-            "expected FallbackEscpos, got {res:?}"
-        );
+        let res = print_browser_precheck_tx(&mut conn, None, &args, true, "op-1", &idem_guard)
+            .expect("escpos precheck should succeed natively");
+        assert_eq!(res.printed_via, "hardware_outbox");
+        let outbox_id = res.outbox_id.expect("outbox_id should be present");
 
         let bill_req: Option<String> = conn
             .query_row(
@@ -2045,7 +2143,15 @@ mod tests {
         let audit_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM audit_logs", [], |r| r.get(0))
             .unwrap();
-        assert!(bill_req.is_none());
-        assert_eq!(audit_count, 0);
+        let outbox_kind: String = conn
+            .query_row(
+                "SELECT kind FROM hardware_outbox WHERE id = ?1",
+                params![outbox_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(bill_req.is_some());
+        assert_eq!(audit_count, 1);
+        assert_eq!(outbox_kind, "print-receipt");
     }
 }
