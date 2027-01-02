@@ -1505,6 +1505,11 @@
       }
     },
     "note": "Las capturas muestran la interfaz en español con datos de un negocio de demostración creado por el comando de desarrollo, no de un cliente real. La aplicación también está disponible en inglés. La interfaz, los cálculos y los estados son los que trae el código.",
+    "video": {
+      "title": "Recorrido en vivo: escanear, cobrar y cerrar el día",
+      "desc": "Grabación real de 20 segundos sobre la consola: tres productos escaneados en caja, cobro en efectivo con vueltas sugeridas por denominación, entrega de recibo o WhatsApp y el resumen actualizado en Hoy.",
+      "ariaLabel": "Video de demostración de Puntovivo escaneando productos, cobrando con vueltas sugeridas y actualizando el resumen del día"
+    },
     "open": "Ampliar captura",
     "openLabel": "Ampliar captura: {{title}}"
   }

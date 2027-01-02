@@ -20,7 +20,11 @@ una base SQLite local, con operación sin conexión antes de depender de la nube
 
 <br />
 
-<img src="./docs/assets/screenshots/01-dashboard.png" alt="Panel de Puntovivo: ventas del día, ingresos de 30 días y alertas de inventario bajo" width="880" />
+<img src="./docs/assets/demo-pos.gif" alt="Recorrido real de Puntovivo: escanear productos, cobrar en efectivo con vueltas sugeridas, opciones de recibo y WhatsApp, y resumen de ventas del día" width="880" />
+
+<br />
+
+**[Piloto en 7 días](./docs/es/PILOT-7-DAYS.md)** · **[Hardware POS comunitario](./docs/es/HARDWARE-POS.md#matriz-comunitaria-de-hardware)** · **[Manual y capturas](https://johnny4young.github.io/puntovivo/#capturas)** · **[Discusiones (Q&A)](https://github.com/johnny4young/puntovivo/discussions)**
 
 </div>
 
@@ -116,8 +120,8 @@ de venta minorista pueda comercializarse de forma responsable.
 |                                                                        Punto de venta                                                                        |                                                                      Inventario                                                                       |
 | :----------------------------------------------------------------------------------------------------------------------------------------------------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------: |
 | <img src="./docs/assets/screenshots/02-pos.png" alt="Punto de venta con códigos de barras, carrito activo y resumen de pago con IVA incluido" width="420" /> | <img src="./docs/assets/screenshots/03-inventory.png" alt="Inventario con unidades, valor, movimientos y pestaña de vencimientos FEFO" width="420" /> |
-|                                                           **Configuración guiada y perfil fiscal**                                                           |                                                                                                                                                       |
-| <img src="./docs/assets/screenshots/04-company.png" alt="Configuración de la empresa con indicador de preparación para abrir y perfil fiscal" width="420" /> |                                                                                                                                                       |
+|                                                           **Configuración guiada y perfil fiscal**                                                           |                                                                       **Cierre guiado del día**                                                                       |
+| <img src="./docs/assets/screenshots/04-company.png" alt="Configuración de la empresa con indicador de preparación para abrir y perfil fiscal" width="420" /> | <img src="./website/public/capturas/cierre-dia.webp" alt="Cierre guiado del día con conteo de caja, saldo esperado y resumen para WhatsApp" width="420" /> |
 
 </div>
 
@@ -237,6 +241,8 @@ consulte [Solución de problemas](./docs/es/TROUBLESHOOTING.md#1-un-módulo-nati
 Comience por [docs/README.md (índice en español)](./docs/es/README.md). Resumen:
 
 - [docs/PROJECT-STATUS.md](docs/es/PROJECT-STATUS.md): capacidades disponibles, brechas y preparación para releases.
+- [docs/PILOT-7-DAYS.md](docs/es/PILOT-7-DAYS.md): guía de una página para evaluar Puntovivo en paralelo durante 7 días.
+- [docs/HARDWARE-POS.md](docs/es/HARDWARE-POS.md): soporte de periféricos y matriz comunitaria de hardware probado.
 - [docs/ARCHITECTURE.md](docs/es/ARCHITECTURE.md): estructura actual del sistema.
 - [docs/TESTING.md](docs/es/TESTING.md): contrato de validación y verificaciones de candidatos a release.
 - [docs/ENVIRONMENT_CONFIGURATION.md (español)](./docs/es/ENVIRONMENT_CONFIGURATION.md): referencia de variables de entorno.
@@ -252,7 +258,9 @@ del área modificada; las validaciones están en
 [Verificaciones antes de abrir un PR](./CONTRIBUTING.md#verificaciones-antes-de-abrir-un-pr).
 
 Todo cambio visible en la interfaz requiere además una comprobación en vivo de
-web o Electron. Para problemas de seguridad, consulte
+web o Electron. Para preguntas de uso, pilotos en tienda o reportes de hardware
+compatible, use [GitHub Discussions](https://github.com/johnny4young/puntovivo/discussions).
+Para problemas de seguridad, consulte
 [docs/SECURITY.md (español)](./docs/es/SECURITY.md); no abra un issue público para una
 vulnerabilidad.
 

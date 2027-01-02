@@ -1505,6 +1505,11 @@
       }
     },
     "note": "The screenshots show the Spanish interface with data from a demo business seeded by the development command, not a real customer. The app is also available in English. The interface, the maths and the states are the ones the code ships.",
+    "video": {
+      "title": "Live walkthrough: scan, charge, and check the day summary",
+      "desc": "Real 20-second recording of the running console: three scanned items at the register, cash checkout with bill-by-bill change suggestions, receipt and WhatsApp options, and the updated Today overview.",
+      "ariaLabel": "Puntovivo walkthrough video showing barcode scanning, cash checkout with suggested change, and the updated daily summary"
+    },
     "open": "Enlarge screenshot",
     "openLabel": "Enlarge screenshot: {{title}}"
   }

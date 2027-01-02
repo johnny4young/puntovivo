@@ -28,6 +28,9 @@ const FILES = {
   equipo: 'equipo',
 };
 
+const demoVideoSrc = assetHref(base, '/capturas/demo-pos.mp4');
+const demoPosterSrc = assetHref(base, '/capturas/pos.webp');
+
 const shots = SHOTS.map((id, index) => ({
   id,
   index,
@@ -43,6 +46,30 @@ const shots = SHOTS.map((id, index) => ({
     <h2 class="pv-display">{t('shots.title')}</h2>
     <p class="desc">{t('shots.desc')}</p>
   </div>
+
+  <figure class="pv-shot pv-shot-video">
+    <div class="frame pv-video-frame">
+      <video
+        controls
+        loading="lazy"
+        autoplay
+        loop
+        muted
+        playsinline
+        width="1280"
+        height="720"
+        poster={demoPosterSrc}
+        preload="metadata"
+        aria-label={t('shots.video.ariaLabel')}
+      >
+        <source src={demoVideoSrc} type="video/mp4" />
+      </video>
+    </div>
+    <figcaption>
+      <h3>{t('shots.video.title')}</h3>
+      <p>{t('shots.video.desc')}</p>
+    </figcaption>
+  </figure>
 
   <div class="pv-shots">
     {
@@ -70,6 +97,22 @@ const shots = SHOTS.map((id, index) => ({
 
   <p class="pv-shots-note">{t('shots.note')}</p>
 </section>
+
+<script>
+  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  function syncDemoVideoMotion(prefersReducedMotion) {
+    for (const video of document.querySelectorAll('#capturas video[autoplay]')) {
+      if (prefersReducedMotion) {
+        video.removeAttribute('autoplay');
+        video.pause();
+      }
+    }
+  }
+  syncDemoVideoMotion(reducedMotionQuery.matches);
+  reducedMotionQuery.addEventListener('change', event => {
+    syncDemoVideoMotion(event.matches);
+  });
+</script>
 
 <style>
   /* Both global shell and section utilities set padding. Keep the gallery's
@@ -156,10 +199,19 @@ const shots = SHOTS.map((id, index) => ({
     text-underline-offset: 3px;
   }
 
-  .frame img {
+  .frame img,
+  .frame video {
     display: block;
     width: 100%;
     height: auto;
+  }
+
+  .pv-shot-video {
+    margin-top: 28px;
+  }
+
+  .pv-video-frame:hover {
+    transform: none;
   }
 
   figcaption h3 {

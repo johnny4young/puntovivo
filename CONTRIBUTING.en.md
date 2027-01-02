@@ -22,6 +22,20 @@ Electron. If it fails, see
 [Troubleshooting](./docs/TROUBLESHOOTING.md#1-native-module-fails-to-load). The
 [README](./README.en.md) lists the development commands.
 
+## Where to start
+
+If this is your first contribution, check open issues labeled
+[`good first issue`](https://github.com/johnny4young/puntovivo/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+or [`help wanted`](https://github.com/johnny4young/puntovivo/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+The monorepo is organized into four main areas:
+
+| Package | Responsibility |
+| --- | --- |
+| `packages/shared` | Pure domain contracts (money, units, ISO dates, fiscal rules, and roles) |
+| `apps/web` | React 19 interface, `es`/`en` translations, and register, inventory, and report flows |
+| `packages/server` | Fastify + tRPC API, Drizzle migrations, and SQLite persistence |
+| `apps/desktop` | Electron packaging, sandboxed IPC preload, and update lifecycle |
+
 ## Commit conventions
 
 This repo uses [Conventional Commits](https://www.conventionalcommits.org/):
@@ -37,9 +51,11 @@ Run the CI gate for the area you touched (these are the same commands CI runs):
 
 | Area                                       | Command                      |
 | ------------------------------------------ | ---------------------------- |
+| `packages/shared` (shared contracts)       | `pnpm run ci:shared`         |
 | `apps/web` (React / TypeScript)            | `pnpm run ci:web`            |
 | `packages/server` (backend)                | `pnpm run ci:server`         |
 | `apps/desktop/src/main` (Electron main)    | `pnpm run ci:desktop`        |
+| Documentation (`README*`, `CONTRIBUTING*`, `docs/`) | `pnpm run ci:docs`  |
 | `e2e/web`, login, sales or inventory flows | `pnpm run test:e2e:web`      |
 | `e2e/electron` or the Electron bootstrap   | `pnpm run test:e2e:electron` |
 
