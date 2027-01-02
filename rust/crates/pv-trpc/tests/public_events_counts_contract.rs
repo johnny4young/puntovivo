@@ -903,3 +903,94 @@ async fn approve_controlled_count_returns_412_on_tampered_pharmacist_credential(
         json!("PHARMACY_AUTHORIZATION_INVALID")
     );
 }
+
+const OUTBOX_FAULT_SQL: &str = "
+CREATE TRIGGER webhook_outbox_fault BEFORE INSERT ON webhook_outbox
+BEGIN SELECT RAISE(ABORT, 'outbox fault'); END;
+";
+
+#[tokio::test]
+async fn outbox_failure_never_rolls_back_the_business_write() {
+    let close = json!({
+        "actualCount": 500,
+        "denominations": [{ "value": 500, "count": 1 }]
+    });
+    let mut handoff = close.clone();
+    handoff["toCashierId"] = json!("c2");
+    let adjust = json!({ "productId": "p-agg", "newStock": 17, "notes": "recount", "siteId": "s" });
+    for (n, email, procedure, input, committed) in [
+        (
+            401,
+            "m@t.co",
+            "inventory.adjustStock",
+            adjust,
+            "SELECT COUNT(*) FROM inventory_balances b
+             JOIN inventory_movements m ON m.product_id = b.product_id AND m.new_stock = 17
+             JOIN audit_logs a ON a.action = 'inventory.adjust_stock' AND a.resource_id = b.product_id
+             WHERE b.id = 'bal-agg' AND b.on_hand = 17",
+        ),
+        (
+            402,
+            "u@t.co",
+            "cashSessions.close",
+            close,
+            "SELECT COUNT(*) FROM cash_sessions s
+             JOIN audit_logs a ON a.action = 'cash_session.close' AND a.resource_id = s.id
+             WHERE s.id = 'cs' AND s.status = 'closed'",
+        ),
+        (
+            403,
+            "u@t.co",
+            "cashSessions.startHandoff",
+            handoff,
+            "SELECT COUNT(*) FROM cash_sessions s
+             JOIN cash_session_handoffs h ON h.from_session_id = s.id
+             WHERE s.id = 'cs' AND s.status = 'closed'",
+        ),
+    ] {
+        let shop = Shop::new(&format!("{EVENTS_ON_WITH_SUB_SQL}{OUTBOX_FAULT_SQL}"));
+        let app = shop.router();
+        let session = login_with_device(&app, email).await;
+        let (status, body) = call_mutation(
+            &app,
+            &session,
+            procedure,
+            &input,
+            Some((&uuid_for(n), &format!("idem-fault-{n}"))),
+            Some("s"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{procedure}: {body}");
+
+        let conn = shop.open_db();
+        let rows: i64 = conn.query_row(committed, [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1, "{procedure} did not commit");
+        assert!(read_webhook_outbox(&conn, "t").is_empty());
+    }
+}
+
+#[tokio::test]
+async fn close_skips_the_public_event_when_the_tenant_currency_is_unreadable() {
+    let shop = Shop::new(&format!(
+        "{EVENTS_ON_WITH_SUB_SQL}
+         INSERT INTO tenant_locale_settings (tenant_id, country_code, version)
+         VALUES ('t', 'CO', 'unreadable');"
+    ));
+    let app = shop.router();
+    let cashier = login_with_device(&app, "u@t.co").await;
+    let (status, body) = call_mutation(
+        &app,
+        &cashier,
+        "cashSessions.close",
+        &json!({
+            "actualCount": 500,
+            "denominations": [{ "value": 500, "count": 1 }]
+        }),
+        Some((&uuid_for(404), "idem-locale-404")),
+        Some("s"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["status"], json!("closed"));
+    assert!(read_webhook_outbox(&shop.open_db(), "t").is_empty());
+}

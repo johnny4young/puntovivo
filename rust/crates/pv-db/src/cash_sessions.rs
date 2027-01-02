@@ -1781,32 +1781,39 @@ where
         &closed_at,
     )?;
 
-    let currency_code = resolve_tenant_locale(&tx, tenant_id)
-        .map(|l| l.currency)
-        .unwrap_or_else(|_| "COP".to_string());
-
-    let event_payload = json!({
-        "cashSessionId": active_id,
-        "siteId": session_site_id,
-        "cashierId": cashier_id,
-        "openedAt": opened_at,
-        "closedAt": closed_at,
-        "expectedCashBalance": expected_balance_at_close,
-        "countedCashBalance": actual_count,
-        "overShortAmount": over_short,
-        "currencyCode": currency_code,
-    });
-    publish_public_event_in_tx(
-        &tx,
-        &PublishPublicEventArgs {
+    let currency = resolve_tenant_locale(&tx, tenant_id).map(|locale| locale.currency);
+    match &currency {
+        Ok(currency_code) => {
+            publish_public_event_in_tx(
+                &tx,
+                &PublishPublicEventArgs {
+                    tenant_id,
+                    event_type: "cash_session.closed",
+                    operation_event_id,
+                    payload: &json!({
+                        "cashSessionId": active_id,
+                        "siteId": session_site_id,
+                        "cashierId": cashier_id,
+                        "openedAt": opened_at,
+                        "closedAt": closed_at,
+                        "expectedCashBalance": expected_balance_at_close,
+                        "countedCashBalance": actual_count,
+                        "overShortAmount": over_short,
+                        "currencyCode": currency_code,
+                    }),
+                    idempotency_key: operation_id,
+                    now_iso: Some(&closed_at),
+                },
+            )?;
+        }
+        // A subscriber cannot tell a guessed currency from the real one.
+        Err(error) => tracing::warn!(
+            %error,
             tenant_id,
-            event_type: "cash_session.closed",
-            operation_event_id,
-            payload: &event_payload,
-            idempotency_key: operation_id,
-            now_iso: Some(&closed_at),
-        },
-    )?;
+            "cash_session.closed not enqueued: the tenant currency is unreadable"
+        ),
+    }
+    let currency_code = currency.unwrap_or_else(|_| "COP".to_string());
 
     tx.commit()?;
 

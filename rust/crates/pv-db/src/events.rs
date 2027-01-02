@@ -1004,14 +1004,35 @@ pub fn enqueue_webhook_in_tx(
 
 /// Enqueues a public event into `webhook_outbox` inside the caller's transaction
 /// iff the tenant has the `events-api` module enabled.
+///
+/// A webhook failure never fails the business write: it is undone alone, logged and returned as
+/// `None`. `Err` means SQLite lost the transaction itself.
 pub fn publish_public_event_in_tx(
     tx: &Transaction<'_>,
     args: &PublishPublicEventArgs<'_>,
 ) -> Result<Option<EnqueueWebhookResult>, DbError> {
-    if !is_public_event_type(args.event_type) {
-        return Ok(None);
+    tx.execute_batch("SAVEPOINT public_event")?;
+    let published = enqueue_if_subscribed(tx, args);
+    if let Err(error) = &published {
+        tx.execute_batch("ROLLBACK TO SAVEPOINT public_event")?;
+        tracing::warn!(
+            %error,
+            tenant_id = args.tenant_id,
+            event_type = args.event_type,
+            "public event not enqueued"
+        );
     }
-    if !is_module_active_for_tenant(tx, args.tenant_id, "events-api")? {
+    tx.execute_batch("RELEASE SAVEPOINT public_event")?;
+    Ok(published.unwrap_or_default())
+}
+
+fn enqueue_if_subscribed(
+    tx: &Transaction<'_>,
+    args: &PublishPublicEventArgs<'_>,
+) -> Result<Option<EnqueueWebhookResult>, DbError> {
+    if !is_public_event_type(args.event_type)
+        || !is_module_active_for_tenant(tx, args.tenant_id, "events-api")?
+    {
         return Ok(None);
     }
     enqueue_webhook_in_tx(tx, args).map(Some)
