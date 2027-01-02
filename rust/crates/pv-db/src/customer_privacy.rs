@@ -3,13 +3,14 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, types::Type};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::audit::{
-    AuditAnchorKey, WriteAuditLogArgs, redact_audit_log_payloads_in_tx, write_audit_log_in_tx,
+    AuditAnchorKey, WriteAuditLogArgs, parse_js_json, redact_audit_log_payloads_in_tx,
+    write_audit_log_in_tx,
 };
 use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, now_iso_utc};
@@ -242,8 +243,11 @@ pub fn preview_customer_privacy_disposition(
     Ok(preview)
 }
 
-fn parse_json_opt(raw: Option<String>) -> Option<Value> {
-    raw.and_then(|s| serde_json::from_str::<Value>(&s).ok())
+/// Fails on text it cannot read: skipping it would leave personal data behind in silence.
+fn parse_json_opt(raw: Option<&str>) -> rusqlite::Result<Option<Value>> {
+    raw.map(parse_js_json)
+        .transpose()
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e)))
 }
 
 fn read_json_number(val: Option<&Value>, key: &str) -> Value {
@@ -1068,9 +1072,9 @@ pub fn export_customer_personal_data_in_tx(
         tenant_id,
         customer_id,
         |r| {
-            let before = parse_json_opt(r.get::<_, Option<String>>(1)?);
-            let after = parse_json_opt(r.get::<_, Option<String>>(2)?);
-            let metadata = parse_json_opt(r.get::<_, Option<String>>(3)?);
+            let before = parse_json_opt(r.get::<_, Option<String>>(1)?.as_deref())?;
+            let after = parse_json_opt(r.get::<_, Option<String>>(2)?.as_deref())?;
+            let metadata = parse_json_opt(r.get::<_, Option<String>>(3)?.as_deref())?;
             Ok(json!({
                 "action": r.get::<_, String>(0)?,
                 "createdAt": r.get::<_, String>(4)?,
@@ -1233,7 +1237,7 @@ impl CustomerNameEraser {
         for raw in
             audit_stmt.query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
         {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw?)
+            if let Some(val) = parse_json_opt(Some(&raw?))?
                 && let Some(name) = val.get("customerName").and_then(Value::as_str)
             {
                 raw_names.push(name.to_string());
@@ -1247,7 +1251,7 @@ impl CustomerNameEraser {
         for raw in
             outbox_stmt.query_map(params![tenant_id, customer_id], |r| r.get::<_, String>(0))?
         {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw?)
+            if let Some(val) = parse_json_opt(Some(&raw?))?
                 && let Some(name) = val.get("name").and_then(Value::as_str)
             {
                 raw_names.push(name.to_string());
@@ -1340,7 +1344,7 @@ fn load_promotion_row(
             |r| {
                 let name: String = r.get(2)?;
                 let version: i64 = r.get(24)?;
-                let schedule_days = parse_json_opt(r.get::<_, Option<String>>(16)?);
+                let schedule_days = parse_json_opt(r.get::<_, Option<String>>(16)?.as_deref())?;
                 let data = json!({
                     "id": r.get::<_, String>(0)?,
                     "tenantId": r.get::<_, String>(1)?,
@@ -1539,16 +1543,16 @@ fn scrub_reassigned_promotions(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    let audit_ids: Vec<String> = audit_rows
-        .into_iter()
-        .filter(|(_, before, after)| {
-            let b = parse_json_opt(before.clone());
-            let a = parse_json_opt(after.clone());
-            snapshot_carries_customer(b.as_ref(), customer_id, names)
-                || snapshot_carries_customer(a.as_ref(), customer_id, names)
-        })
-        .map(|(id, _, _)| id)
-        .collect();
+    let mut audit_ids = Vec::new();
+    for (id, before, after) in audit_rows {
+        let before = parse_json_opt(before.as_deref())?;
+        let after = parse_json_opt(after.as_deref())?;
+        if snapshot_carries_customer(before.as_ref(), customer_id, names)
+            || snapshot_carries_customer(after.as_ref(), customer_id, names)
+        {
+            audit_ids.push(id);
+        }
+    }
 
     for id in &former_ids {
         let Some((cur_name, cur_version, mut cur_json)) = load_promotion_row(tx, tenant_id, id)?
@@ -1599,7 +1603,7 @@ fn scrub_reassigned_promotions(
             .query_map(params![tenant_id, id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<Vec<_>, _>>()?;
         for (copy_id, payload_raw) in copies {
-            let payload = serde_json::from_str::<Value>(&payload_raw).ok();
+            let payload = parse_json_opt(Some(&payload_raw))?;
             if snapshot_carries_customer(payload.as_ref(), customer_id, names) {
                 tx.execute(
                     "UPDATE sync_outbox SET payload = ?1 WHERE tenant_id = ?2 AND id = ?3",
@@ -1633,8 +1637,8 @@ fn scrub_reassigned_promotions(
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for (conflict_id, local_raw, remote_raw) in conflicts {
-            let local_val = parse_json_opt(local_raw.clone());
-            let remote_val = parse_json_opt(remote_raw.clone());
+            let local_val = parse_json_opt(local_raw.as_deref())?;
+            let remote_val = parse_json_opt(remote_raw.as_deref())?;
             let local_hit = snapshot_carries_customer(local_val.as_ref(), customer_id, names);
             let remote_hit = snapshot_carries_customer(remote_val.as_ref(), customer_id, names);
             if !local_hit && !remote_hit {

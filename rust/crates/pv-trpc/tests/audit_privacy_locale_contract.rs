@@ -14,7 +14,9 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, Response, header};
 use common::seeded_shop;
 use http_body_util::BodyExt;
-use pv_db::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
+use pv_db::audit::{
+    AuditAnchorKey, WriteAuditLogArgs, canonical_audit_payload, sha256_hex, write_audit_log_in_tx,
+};
 use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, TransactionBehavior, backup::Backup, params};
 use serde_json::{Value, json};
@@ -1075,4 +1077,164 @@ async fn repeating_decimal_in_one_audit_row_blocks_neither_verification_nor_reda
     assert_eq!(redacted, 3);
     let verified = send(&app, verify()).await;
     assert_eq!(verified["result"]["data"]["valid"], true, "{verified}");
+}
+
+/// Replaces `HALF` in the newest chained audit row with the half emoji Node can store.
+fn store_cut_emoji(conn: &Connection, key: &AuditAnchorKey, id: &str, before: &Value) {
+    let raw = |text: String| text.replace("HALF", "\\ud83d");
+    let (action, resource_id, created_at, prev_hash): (String, String, String, String) = conn
+        .query_row(
+            "SELECT action, resource_id, created_at, prev_hash FROM audit_logs WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let content_hash = sha256_hex(&raw(canonical_audit_payload(
+        id,
+        "t",
+        "m",
+        &action,
+        "promotion",
+        &resource_id,
+        Some(before),
+        None,
+        None,
+        None,
+        &created_at,
+    )));
+    let chain_hash = sha256_hex(&format!("{prev_hash}\n{content_hash}"));
+    conn.execute(
+        "UPDATE audit_logs SET before = ?1, content_hash = ?2, chain_hash = ?3 WHERE id = ?4",
+        params![raw(before.to_string()), content_hash, chain_hash, id],
+    )
+    .unwrap();
+    let counter: i64 = conn
+        .query_row("SELECT anchor_counter FROM audit_chain_heads", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    conn.execute(
+        "UPDATE audit_chain_heads SET head_hash = ?1, head_mac = ?2",
+        params![chain_hash, key.compute_head_mac("t", &chain_hash, counter)],
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disposal_redacts_copies_that_hold_half_an_emoji() {
+    let key = AuditAnchorKey::from_source(ANCHOR_SECRET);
+    let shop = Shop::with_setup(
+        r#"INSERT INTO customers (id, tenant_id, name, version, sync_version, privacy_status)
+           VALUES ('c-cut', 't', 'Carlos Ruiz', 1, 1, 'active'),
+                  ('c-new', 't', 'Otro Cliente', 1, 1, 'active');
+           INSERT INTO promotions (
+              id, tenant_id, name, status, rule_kind, discount_pct, customer_id,
+              min_quantity, priority, combinable, source, version, created_by, updated_by
+           ) VALUES ('promo-cut', 't', 'Plan Nombre Previo', 'active', 'percentage', 5, 'c-new',
+              1, 0, 0, 'manual', 2, 'm', 'm');
+           INSERT INTO audit_logs (
+              id, tenant_id, actor_id, action, resource_type, resource_id, metadata, created_at
+           ) VALUES ('former-name', 't', 'm', 'customer.credit_limit.update', 'customer', 'c-cut',
+              '{"customerName":"Nombre Previo","note":"\ud83d"}', '2026-01-01T00:00:00.000Z');
+           INSERT INTO sync_conflicts (
+              id, tenant_id, entity_type, entity_id, local_data, remote_data, status, created_at
+           ) VALUES ('conflict-cut', 't', 'promotions', 'promo-cut',
+              '{"customerId":"c-cut","name":"Plan Carlos Ruiz \ud83d"}', '{}', 'pending',
+              '2026-01-01T00:00:00.000Z');
+           INSERT INTO sync_outbox (
+              id, tenant_id, entity_type, entity_id, operation, payload, status, created_at, updated_at
+           ) VALUES ('outbox-cut', 't', 'promotions', 'promo-cut', 'update',
+              '{"customerId":"c-cut","name":"Plan Carlos Ruiz \ud83d"}', 'synced',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#,
+        |conn| {
+            let before = json!({ "customerId": "c-cut", "name": "Plan Carlos Ruiz HALF" });
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            write_audit_log_in_tx(
+                &tx,
+                Some(&key),
+                &WriteAuditLogArgs {
+                    tenant_id: "t",
+                    actor_id: "m",
+                    action: "promotion.update",
+                    resource_type: "promotion",
+                    resource_id: "promo-cut",
+                    before: Some(&before),
+                    after: None,
+                    metadata: None,
+                    operation_id: None,
+                    id: Some("snapshot-cut"),
+                    created_at: Some("2026-02-01T00:00:00.000Z"),
+                },
+            )
+            .unwrap();
+            store_cut_emoji(&tx, &key, "snapshot-cut", &before);
+            tx.commit().unwrap();
+        },
+    );
+    let app = shop.router();
+    let token = login_admin(&app).await;
+    let verify = || signed(&token, get_query("auditLogs.verifyChain", None));
+    let verified = send(&app, verify()).await;
+    assert_eq!(verified["result"]["data"]["valid"], true, "{verified}");
+
+    let body = send(
+        &app,
+        signed(
+            &token,
+            post_mutation(
+                "customers.disposePersonalData",
+                &json!({ "id": "c-cut", "version": 1, "confirmation": "Carlos Ruiz" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(body["result"]["data"]["success"], true, "{body}");
+
+    let conn = shop.open_db();
+    for (copy, sql) in [
+        (
+            "audit log",
+            "SELECT group_concat(COALESCE(before, '') || COALESCE(after, '') || COALESCE(metadata, ''))
+             FROM audit_logs WHERE resource_type = 'promotion'",
+        ),
+        ("promotion", "SELECT name FROM promotions"),
+        ("outbox", "SELECT group_concat(payload) FROM sync_outbox"),
+        (
+            "conflict",
+            "SELECT local_data || COALESCE(remote_data, '') FROM sync_conflicts",
+        ),
+    ] {
+        let text: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+        let personal = ["Carlos Ruiz", "Nombre Previo", r#""customerId":"c-cut""#];
+        assert!(!personal.iter().any(|p| text.contains(p)), "{copy}: {text}");
+    }
+    let verified = send(&app, verify()).await;
+    assert_eq!(verified["result"]["data"]["valid"], true, "{verified}");
+}
+
+#[tokio::test]
+async fn disposal_fails_when_a_copy_cannot_be_read() {
+    let shop = Shop::new(
+        r#"INSERT INTO customers (id, tenant_id, name, version, sync_version, privacy_status)
+           VALUES ('c-bad', 't', 'Carlos Ruiz', 1, 1, 'active');
+           INSERT INTO sync_outbox (
+              id, tenant_id, entity_type, entity_id, operation, payload, status, created_at, updated_at
+           ) VALUES ('outbox-bad', 't', 'customers', 'c-bad', 'update', '{"name":"Nombre Previo"',
+              'synced', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#,
+    );
+    let app = shop.router();
+    let token = login_admin(&app).await;
+    let input = json!({ "id": "c-bad", "version": 1, "confirmation": "Carlos Ruiz" });
+    let request = post_mutation("customers.disposePersonalData", &input);
+    let body = send(&app, signed(&token, request)).await;
+    assert_eq!(body["error"]["data"]["httpStatus"], 500, "{body}");
+    let name: String = shop
+        .open_db()
+        .query_row("SELECT name FROM customers WHERE id = 'c-bad'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(name, "Carlos Ruiz");
 }

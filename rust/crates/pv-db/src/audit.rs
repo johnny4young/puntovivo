@@ -1063,6 +1063,40 @@ struct RawAuditChainRow {
     redacted_at: Option<String>,
 }
 
+/// Parses JSON that JavaScript stored, reading half a surrogate pair as U+FFFD. Only to read or
+/// match a value: a hash must cover the stored text.
+pub(crate) fn parse_js_json(raw: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str(raw).or_else(|_| serde_json::from_str(&replace_lone_surrogates(raw)))
+}
+
+fn replace_lone_surrogates(raw: &str) -> String {
+    let unit = |at: usize| {
+        let hex = raw.get(at..)?.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    while let Some(offset) = raw[at..].find('\\') {
+        out.push_str(&raw[at..at + offset]);
+        at += offset;
+        let low_follows = matches!(unit(at + 6), Some(0xDC00..=0xDFFF));
+        let len = match unit(at) {
+            Some(0xD800..=0xDBFF) if low_follows => 12,
+            Some(0xD800..=0xDFFF) => {
+                out.push('\u{fffd}');
+                at += 6;
+                continue;
+            }
+            // The escaped character too, so an escaped backslash does not start an escape.
+            _ => 1 + raw[at + 1..].chars().next().map_or(0, char::len_utf8),
+        };
+        out.push_str(&raw[at..at + len]);
+        at += len;
+    }
+    out.push_str(&raw[at..]);
+    out
+}
+
 fn minify_valid_json(raw: &str) -> Result<String, ()> {
     let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
         // JavaScript can store half a surrogate pair, which a Rust string cannot hold. Its text
@@ -1877,9 +1911,9 @@ pub fn list_audit_logs(
                 resource_type: r.get(5)?,
                 resource_id: r.get(6)?,
                 resource_name: None,
-                before: before_raw.and_then(|s| serde_json::from_str(&s).ok()),
-                after: after_raw.and_then(|s| serde_json::from_str(&s).ok()),
-                metadata: meta_raw.and_then(|s| serde_json::from_str(&s).ok()),
+                before: before_raw.and_then(|s| parse_js_json(&s).ok()),
+                after: after_raw.and_then(|s| parse_js_json(&s).ok()),
+                metadata: meta_raw.and_then(|s| parse_js_json(&s).ok()),
                 created_at: r.get(10)?,
             })
         })?
@@ -2170,6 +2204,21 @@ mod tests {
         let readable = metadata.replace(r"\ud83d", "é");
         assert_eq!(minify_valid_json(&readable), Ok(readable.clone()));
         assert_eq!(minify_valid_json(r#"{"notes":"caf\ud83d""#), Err(()));
+    }
+
+    #[test]
+    fn parse_js_json_replaces_only_lone_surrogates() {
+        for (raw, text) in [
+            (r#""a\ud83d""#, "a\u{fffd}"),
+            (r#""\ude00\uD83D!""#, "\u{fffd}\u{fffd}!"),
+            (r#""\ud83d\ud83d\ude00""#, "\u{fffd}😀"),
+            (r#""\\ud83d \u00e1 é \ud83d""#, "\\ud83d á é \u{fffd}"),
+        ] {
+            assert_eq!(parse_js_json(raw).unwrap(), json!(text), "{raw}");
+        }
+        for broken in [r#""\ud83d"#, r#""\ud8"#, r#""\"#, r#""\uzzzz""#] {
+            assert!(parse_js_json(broken).is_err(), "{broken}");
+        }
     }
 
     #[test]
