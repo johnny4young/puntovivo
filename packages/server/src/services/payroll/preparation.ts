@@ -19,6 +19,13 @@ import { resolveTenantBusinessClock } from '../pharmacy/business-clock.js';
 import { loadPayrollAttendanceForUsers, type PayrollPreparedAttendance } from './attendance.js';
 import { readTenantPayrollAnnualOverrides } from './annual-overrides.js';
 import { parsePayrollContractEvidence } from './contract-evidence.js';
+import {
+  availableDaysByKind,
+  availablePayrollDays,
+  loadDay31Hires,
+  loadSettledPayrollDays,
+  payrollActiveWindow,
+} from './payable-days.js';
 import { resolveColombiaPayrollPolicySegments } from './policy.js';
 
 export const payrollPreparationBlockers = [
@@ -37,6 +44,14 @@ export const payrollPreparationBlockers = [
 ] as const;
 export type PayrollPreparationBlocker = (typeof payrollPreparationBlockers)[number];
 
+/** Day limits of one employee; `periodDays` ignores other runs, the maximums subtract them. */
+export interface PayrollPayableDays {
+  periodDays: number;
+  maxPayrollDays: number;
+  maxTransportDays: number;
+  proposedTransportDays: number | null;
+}
+
 export interface PayrollPreparationEmployee {
   userId: string;
   userName: string | null;
@@ -46,6 +61,7 @@ export interface PayrollPreparationEmployee {
   siteActive: boolean | null;
   payBasis: 'hourly' | 'monthly' | null;
   derivedWorkedSeconds: number | null;
+  payableDays: PayrollPayableDays | null;
   attendanceBlockers: string[];
   configurationBlockers: PayrollPreparationBlocker[];
 }
@@ -65,6 +81,7 @@ export interface RegularPayrollEmployeeAuthority {
   profile: typeof payrollEmployeeProfiles.$inferSelect;
   contract: typeof employmentContracts.$inferSelect;
   attendance: PayrollPreparedAttendance;
+  payableDays: PayrollPayableDays;
 }
 
 export interface RegularPayrollRunAuthority {
@@ -108,9 +125,10 @@ function relatedLabels(
   };
 }
 
-function emptyAttendance(): PayrollPreparedAttendance {
+export function emptyAttendance(): PayrollPreparedAttendance {
   return {
     workedSeconds: 0,
+    attendedDays: 0,
     attendanceIds: [],
     correctionVersions: {},
     reconciliationIds: [],
@@ -196,18 +214,10 @@ export function prepareRegularPayrollRunAuthority(
     if (profile && contract && profile.siteId !== contract.siteId) {
       blockers.add('profile_site_mismatch');
     }
-    const activeFrom =
+    const { activeFrom, activeUntil } =
       profile && contract
-        ? [period.fromDate, profile.effectiveFrom, contract.effectiveFrom].sort().at(-1)!
-        : period.fromDate;
-    const activeUntil =
-      profile && contract
-        ? [
-            period.untilDate,
-            profile.effectiveUntil ?? period.untilDate,
-            contract.effectiveUntil ?? period.untilDate,
-          ].sort()[0]!
-        : period.untilDate;
+        ? payrollActiveWindow(period, profile, contract)
+        : { activeFrom: period.fromDate, activeUntil: period.untilDate };
     if (profile && contract && activeFrom >= activeUntil) {
       blockers.add('profile_contract_window_mismatch');
     }
@@ -231,11 +241,22 @@ export function prepareRegularPayrollRunAuthority(
               userId: employee.userId,
               from: zonedWallTimeToIso(employee.activeFrom, '00:00', timeZone),
               until: zonedWallTimeToIso(employee.activeUntil, '00:00', timeZone),
+              timeZone,
             },
           ]
         : []
     )
   );
+  const payableUserIds = baseEmployees
+    .filter(employee => employee.blockers.size === 0)
+    .map(employee => employee.userId);
+  const settledDays = loadSettledPayrollDays(db, tenantId, {
+    excludeRunId: run.id,
+    fromDate: period.fromDate,
+    untilDate: period.untilDate,
+    userIds: payableUserIds,
+  });
+  const day31Hires = loadDay31Hires(db, tenantId, payableUserIds);
   const employeesByUser = new Map<string, RegularPayrollEmployeeAuthority>();
   const tokenEmployees: Array<Record<string, unknown>> = [];
   const employees = baseEmployees.map(employee => {
@@ -243,11 +264,24 @@ export function prepareRegularPayrollRunAuthority(
       employee;
     const attendance =
       contract?.payBasis === 'hourly' ? (attendanceByUser.get(userId) ?? null) : null;
+    let payableDays: PayrollPayableDays | null = null;
     if (blockers.size === 0 && profile && contract) {
+      const window = { activeFrom, activeUntil };
+      const hires = day31Hires.get(userId);
+      const limits = availableDaysByKind(window, settledDays.get(userId) ?? [], hires);
+      payableDays = {
+        periodDays: availablePayrollDays(window, [], hires),
+        ...limits,
+        proposedTransportDays:
+          contract.payBasis === 'hourly'
+            ? Math.min(attendance?.attendedDays ?? 0, limits.maxTransportDays)
+            : null,
+      };
       employeesByUser.set(userId, {
         profile,
         contract,
         attendance: attendance ?? emptyAttendance(),
+        payableDays,
       });
     }
     tokenEmployees.push({
@@ -260,6 +294,7 @@ export function prepareRegularPayrollRunAuthority(
         : null,
       activeFrom,
       activeUntil,
+      payableDays,
       attendance:
         attendance === null
           ? null
@@ -284,6 +319,7 @@ export function prepareRegularPayrollRunAuthority(
       siteActive: site?.isActive ?? null,
       payBasis: contract?.payBasis ?? null,
       derivedWorkedSeconds: attendance?.workedSeconds ?? null,
+      payableDays,
       attendanceBlockers: attendance?.blockers ?? [],
       configurationBlockers: [...blockers].sort(),
     } satisfies PayrollPreparationEmployee;
@@ -427,6 +463,7 @@ export function getAdjustmentPayrollRunPreparation(
         siteActive: site?.isActive ?? null,
         payBasis: contract?.terms.pay.basis ?? null,
         derivedWorkedSeconds: null,
+        payableDays: null,
         attendanceBlockers: [],
         configurationBlockers: [...blockers].sort(),
       } satisfies PayrollPreparationEmployee;

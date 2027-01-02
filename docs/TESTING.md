@@ -1601,6 +1601,9 @@ benefits, taxes, withholding, social-security contributions or legal approval.
   attendance, two hourly workers loaded from one bounded snapshot, and
   adjustment calculation from the approved frozen contract rather than current
   mutable terms.
+- `payable-days.test.ts` settles every month of 2026-2028 by day, week, fortnight,
+  and month and requires exactly 30 days; `payroll-runs.test.ts` covers the
+  per-month limit against earlier runs, including ones frozen before it existed.
 - `payroll-storage.test.ts`, migration tracking/parity tests, and the historical
   adoption matrix cover immutable SQLite triggers, foreign keys, fresh and
   partially adopted databases, repeated restarts, plaintext and SQLCipher, and
