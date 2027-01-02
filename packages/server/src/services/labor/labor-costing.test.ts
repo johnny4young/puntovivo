@@ -226,4 +226,40 @@ describe('operational labor cost projection', () => {
       { numRuns: 200 }
     );
   });
+
+  it('evita desfase de 1 segundo y falsos huecos al cruzar contratos contiguos con milisegundos', () => {
+    const result = estimateOperationalShiftCost(
+      {
+        id: 'shift-subsecond-contiguous',
+        userId: 'user-1',
+        userName: 'Ana Torres',
+        siteId: 'site-1',
+        siteName: 'Sede Centro',
+        clockedInAt: '2026-03-01T23:00:00.400Z',
+        clockedOutAt: '2026-03-02T01:00:00.600Z',
+        breaks: [],
+      },
+      [
+        contract({
+          effectiveFrom: '2026-03-01',
+          effectiveUntil: '2026-03-02',
+          timeZone: 'UTC',
+          payAmount: 10_000,
+        }),
+        contract({
+          effectiveFrom: '2026-03-02',
+          effectiveUntil: null,
+          timeZone: 'UTC',
+          payAmount: 12_000,
+        }),
+      ],
+      window('2026-03-01T00:00:00.000Z', '2026-03-03T00:00:00.000Z')
+    );
+
+    expect(result.workedSeconds).toBe(7_200);
+    expect(result.pricedSeconds).toBe(7_200);
+    expect(result.unavailableSeconds).toBe(0);
+    expect(result.status).toBe('complete');
+    expect(result.reasons).toEqual([]);
+  });
 });

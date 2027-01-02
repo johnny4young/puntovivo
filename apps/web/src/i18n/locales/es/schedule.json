@@ -159,8 +159,16 @@
   "attendance": {
     "kicker": "Evidencia de asistencia",
     "title": "Asistencia real",
-    "description": "Compare el tiempo registrado, las pausas explícitas y el tiempo trabajado de esta semana.",
+    "description": "Compare el tiempo registrado, las pausas explícitas y el tiempo trabajado del periodo seleccionado.",
     "timezone": "Zona horaria de asistencia: {{timeZone}}",
+    "range": {
+      "label": "Periodo de asistencia",
+      "week": "Semana",
+      "semimonthly": "Quincena",
+      "previousSemimonthly": "Quincena anterior",
+      "nextSemimonthly": "Quincena siguiente",
+      "period": "{{start}} – {{end}}"
+    },
     "policy": {
       "title": "Base de horas extra · {{countryCode}}",
       "baseline": "{{hours}} horas ordinarias por semana · vigente desde {{date}} · {{policyId}}",
@@ -172,7 +180,7 @@
     },
     "loading": "Cargando asistencia…",
     "error": "No se pudo cargar la asistencia.",
-    "emptyTitle": "No hay asistencia esta semana",
+    "emptyTitle": "No hay asistencia en este periodo",
     "emptyDescription": "Los turnos registrados aparecerán aquí cuando el equipo marque su tiempo.",
     "status": {
       "active": "Turno activo",
@@ -190,6 +198,10 @@
       "notClassified": "Sin clasificar",
       "breakDetails_one": "Detalle de pausa ({{count}})",
       "breakDetails_other": "Detalle de pausas ({{count}})",
+      "breakDetailsFullShift_one": "Ver 1 pausa del turno completo",
+      "breakDetailsFullShift_other": "Ver {{count}} pausas del turno completo",
+      "clippedShift": "Parcial en el periodo · turno total {{total}}",
+      "clippedActiveShift": "Parcial en el periodo · acumulado {{total}}",
       "activeBreak": "Activa"
     },
     "premiums": {
@@ -214,7 +226,7 @@
       "successXlsx": "Libro contable descargado",
       "error": "No se pudo exportar la asistencia.",
       "noticeTitle": "Entrega para nómina y contabilidad",
-      "notice": "Las exportaciones usan toda la evidencia efectiva del rango, no solo la página visible. El libro es neutral frente al proveedor y no calcula salarios, impuestos, festivos ni ajustes específicos del contrato.",
+      "notice": "Las exportaciones usan toda la evidencia efectiva recortada al periodo seleccionado, no solo la página visible. El libro es neutral frente al proveedor y no calcula salarios, impuestos, festivos ni ajustes específicos del contrato.",
       "limitations": {
         "contracted_schedule": "El horario contratado puede cambiar el resultado",
         "holiday_calendar": "No se aplican calendarios de festivos ni días de descanso",
@@ -245,6 +257,7 @@
           "elapsedHours": "Horas transcurridas",
           "breakHours": "Horas en pausa",
           "workedHours": "Horas trabajadas",
+          "shiftTotalWorkedHours": "Duración total del turno",
           "regularHours": "Horas ordinarias",
           "overtimeHours": "Horas extra",
           "premiumCodes": "Códigos de recargo",
@@ -274,7 +287,9 @@
           "handoff": "Entrega neutral frente al proveedor",
           "handoffValue": "Este libro entrega evidencia; no es un cálculo de nómina ni una importación oficial para Alegra, Siigo, World Office o un proveedor fiscal.",
           "activeRows": "Turnos activos",
-          "activeRowsValue": "Los turnos activos se incluyen y se miden al momento de generación. Vuelva a exportar después de la salida antes de procesar la nómina final."
+          "activeRowsValue": "Los turnos activos se incluyen y se miden hasta lo que ocurra primero entre el momento de generación y el fin del periodo. Vuelva a exportar después de la salida antes de procesar la nómina final.",
+          "periodClipping": "Recorte por periodo",
+          "periodClippingValue": "Las horas transcurridas, en pausa, trabajadas, ordinarias y extra se recortan al periodo local [inicio, fin). Los turnos que cruzan un límite conservan sus marcas originales de entrada y salida UTC como evidencia, y su duración trabajada completa aparece en la columna Duración total del turno."
         }
       }
     },

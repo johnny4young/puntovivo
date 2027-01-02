@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   invalidate: vi.fn(),
   refetch: vi.fn(),
   exportRefetch: vi.fn(),
+  attendanceListUseQuery: vi.fn(),
   exportUseQuery: vi.fn(),
   context: {
     data: undefined as
@@ -85,7 +86,12 @@ vi.mock('@/lib/trpc', () => ({
         list: { useQuery: () => ({ ...mocks.list, refetch: mocks.refetch }) },
       },
       attendance: {
-        list: { useQuery: () => ({ ...mocks.attendance, refetch: mocks.refetch }) },
+        list: {
+          useQuery: (...args: unknown[]) => {
+            mocks.attendanceListUseQuery(...args);
+            return { ...mocks.attendance, refetch: mocks.refetch };
+          },
+        },
         export: {
           useQuery: (...args: unknown[]) => {
             mocks.exportUseQuery(...args);
@@ -452,5 +458,68 @@ describe('TeamSchedulePage', () => {
 
     expect(screen.getByText(/Schedule setup is incomplete|Falta configurar/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Add shift|Agregar turno/ })).toBeDisabled();
+  });
+
+  it('conserva el modo quincenal y la quincena navegada al cambiar de sede y abre la quincena actual en semanas divididas', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // Jueves 16 de julio dentro de la semana del lunes 13 al domingo 19 de julio.
+      vi.setSystemTime(new Date('2026-07-16T15:00:00.000Z'));
+      mocks.context.data!.sites = [
+        { id: 'site-1', name: 'Sede Centro' },
+        { id: 'site-2', name: 'Sede Norte' },
+      ];
+      mocks.attendanceListUseQuery.mockClear();
+      mocks.exportUseQuery.mockClear();
+
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(<TeamSchedulePage />);
+
+      await user.click(await screen.findByRole('button', { name: /Twice monthly|Quincena/ }));
+      expect(mocks.attendanceListUseQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fromDate: '2026-07-16', toDate: '2026-08-01' }),
+        expect.anything()
+      );
+
+      // Retrocede a la primera quincena de julio y cambia la sede: debe mantener 2026-07-01..2026-07-16.
+      await user.click(
+        screen.getByRole('button', { name: /Previous half-month|Quincena anterior/ })
+      );
+      expect(mocks.attendanceListUseQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fromDate: '2026-07-01', toDate: '2026-07-16' }),
+        expect.anything()
+      );
+
+      await user.selectOptions(screen.getByLabelText(/Site|Sede/), 'site-2');
+      expect(mocks.attendanceListUseQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fromDate: '2026-07-01',
+          toDate: '2026-07-16',
+          siteId: 'site-2',
+        }),
+        expect.anything()
+      );
+      expect(mocks.exportUseQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fromDate: '2026-07-01',
+          toDate: '2026-07-16',
+          siteId: 'site-2',
+        }),
+        expect.anything()
+      );
+
+      // Cambiar de semana conserva el modo quincenal pero limpia el paso manual hacia la semana destino.
+      await user.click(screen.getByRole('button', { name: /Next week|Semana siguiente/ }));
+      expect(screen.getByRole('button', { name: /Twice monthly|Quincena/ })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(mocks.attendanceListUseQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ fromDate: '2026-07-16', toDate: '2026-08-01', siteId: 'site-2' }),
+        expect.anything()
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

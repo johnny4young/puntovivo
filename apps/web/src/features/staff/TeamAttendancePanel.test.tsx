@@ -66,6 +66,10 @@ const mocks = vi.hoisted(() => ({
             elapsedSeconds: number;
             breakSeconds: number;
             workedSeconds: number;
+            totalElapsedSeconds: number;
+            totalBreakSeconds: number;
+            totalWorkedSeconds: number;
+            clipped: boolean;
             overtime: null | {
               regularSeconds: number;
               overtimeSeconds: number;
@@ -214,6 +218,10 @@ function attendanceResult(): NonNullable<typeof mocks.query.data> {
         elapsedSeconds: 32_400,
         breakSeconds: 1_800,
         workedSeconds: 30_600,
+        totalElapsedSeconds: 32_400,
+        totalBreakSeconds: 1_800,
+        totalWorkedSeconds: 30_600,
+        clipped: false,
         overtime: {
           regularSeconds: 27_000,
           overtimeSeconds: 3_600,
@@ -341,7 +349,7 @@ describe('TeamAttendancePanel', () => {
     mocks.query.data = { ...attendanceResult(), total: 0, rows: [] };
     render(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
 
-    expect(screen.getByText('No attendance in this week')).toBeInTheDocument();
+    expect(screen.getByText('No attendance in this period')).toBeInTheDocument();
   });
 
   it('keeps worked evidence visible when the tenant country is unsupported', () => {
@@ -486,5 +494,91 @@ describe('TeamAttendancePanel', () => {
       'accounting-attendance-handoff-2026-07-13-2026-07-20.xlsx'
     );
     expect(mocks.exportRefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('muestra etiquetas de recorte distintas para turnos cerrados y activos y rotula pausas del turno completo', () => {
+    const data = attendanceResult();
+    data.rows = [
+      {
+        ...data.rows[0]!,
+        id: 'closed-clipped',
+        status: 'closed',
+        workedSeconds: 2 * 3_600,
+        totalWorkedSeconds: 8 * 3_600,
+        clipped: true,
+      },
+      {
+        ...data.rows[0]!,
+        id: 'active-clipped',
+        status: 'active',
+        clockedOutAt: null,
+        workedSeconds: 2 * 3_600,
+        totalWorkedSeconds: 14 * 3_600,
+        clipped: true,
+        breaks: [
+          data.rows[0]!.breaks[0]!,
+          {
+            id: 'break-2',
+            employeeShiftId: 'active-clipped',
+            startedAt: '2026-07-14T19:00:00.000Z',
+            endedAt: '2026-07-14T19:15:00.000Z',
+          },
+        ],
+      },
+      {
+        ...data.rows[0]!,
+        id: 'not-clipped',
+        clipped: false,
+      },
+    ];
+    mocks.query.data = data;
+
+    render(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
+
+    const closedCard = screen.getByTestId('attendance-shift-closed-clipped');
+    expect(closedCard).toHaveTextContent('Partial in period · full shift 8h');
+    expect(within(closedCard).getByText('View 1 full-shift break')).toBeInTheDocument();
+
+    const activeCard = screen.getByTestId('attendance-shift-active-clipped');
+    expect(activeCard).toHaveTextContent('Partial in period · 14h so far');
+    expect(within(activeCard).getByText('View 2 full-shift breaks')).toBeInTheDocument();
+
+    const fullCard = screen.getByTestId('attendance-shift-not-clipped');
+    expect(fullCard).not.toHaveTextContent('Partial in period');
+    expect(within(fullCard).getByText('Break detail (1)')).toBeInTheDocument();
+  });
+
+  it('cambia a modo quincenal, reinicia paginación, permite navegar quincenas y exporta con el rango activo', async () => {
+    const user = userEvent.setup();
+    render(
+      <TeamAttendancePanel
+        fromDate="2026-07-13"
+        toDate="2026-07-20"
+        anchorDate="2026-07-16"
+        siteId="site-1"
+        enabled
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Next attendance page' }));
+    expect(mocks.input).toMatchObject({ page: 2, fromDate: '2026-07-13', toDate: '2026-07-20' });
+
+    await user.click(screen.getByRole('button', { name: 'Twice monthly' }));
+    expect(mocks.input).toMatchObject({ page: 1, fromDate: '2026-07-16', toDate: '2026-08-01' });
+    expect(mocks.exportInput).toEqual({
+      fromDate: '2026-07-16',
+      toDate: '2026-08-01',
+      siteId: 'site-1',
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Previous half-month' }));
+    expect(mocks.input).toMatchObject({ page: 1, fromDate: '2026-07-01', toDate: '2026-07-16' });
+
+    await user.click(screen.getByRole('button', { name: 'Payroll CSV' }));
+    await waitFor(() => expect(mocks.buildCsv).toHaveBeenCalledTimes(1));
+    expect(mocks.downloadFile).toHaveBeenLastCalledWith(
+      expect.any(Blob),
+      'payroll-attendance-2026-07-01-2026-07-16.csv'
+    );
   });
 });

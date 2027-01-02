@@ -36,6 +36,7 @@ export const ATTENDANCE_PAYROLL_HEADERS = [
   'corrected_at_utc',
   'original_clock_in_utc',
   'original_clock_out_utc',
+  'shift_total_worked_hours',
 ] as const;
 
 function hours(seconds: number): number {
@@ -94,6 +95,7 @@ function payrollValues(
     row.correction?.createdAt ?? '',
     row.original.clockedInAt,
     row.original.clockedOutAt,
+    hours(row.totalWorkedSeconds),
   ];
 }
 
@@ -124,6 +126,7 @@ function evidenceRows(report: AttendanceExportReport) {
     elapsedHours: hours(row.elapsedSeconds),
     breakHours: hours(row.breakSeconds),
     workedHours: hours(row.workedSeconds),
+    shiftTotalWorkedHours: hours(row.totalWorkedSeconds),
     regularHours: row.overtime ? hours(row.overtime.regularSeconds) : null,
     overtimeHours: row.overtime ? hours(row.overtime.overtimeSeconds) : null,
     premiumCodes: row.overtime?.premiums.map(item => item.code).join('|') ?? '',
@@ -302,6 +305,7 @@ export async function buildAttendanceAccountingWorkbook(
     ['elapsedHours', 16],
     ['breakHours', 14],
     ['workedHours', 16],
+    ['shiftTotalWorkedHours', 22],
     ['regularHours', 16],
     ['overtimeHours', 17],
     ['premiumCodes', 28],
@@ -386,6 +390,10 @@ export async function buildAttendanceAccountingWorkbook(
     {
       field: t('schedule:attendance.export.workbook.readme.activeRows'),
       value: t('schedule:attendance.export.workbook.readme.activeRowsValue'),
+    },
+    {
+      field: t('schedule:attendance.export.workbook.readme.periodClipping'),
+      value: t('schedule:attendance.export.workbook.readme.periodClippingValue'),
     },
   ]);
   readme.getColumn(2).alignment = { wrapText: true, vertical: 'top' };

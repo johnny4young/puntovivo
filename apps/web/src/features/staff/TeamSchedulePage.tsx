@@ -29,6 +29,7 @@ import {
   wallFieldsAt,
 } from './scheduleDate';
 import type { ScheduledShift, ScheduleFormValues } from './scheduleTypes';
+import type { AttendanceRangeMode } from './TeamAttendancePanel';
 const TeamAttendancePanel = lazy(() =>
   import('./TeamAttendancePanel').then(module => ({
     default: module.TeamAttendancePanel,
@@ -201,6 +202,8 @@ function WeeklySchedulePanel() {
   const today = calendarDateAt(new Date(), context?.timeZone ?? locale.timezone);
   const [weekAnchor, setWeekAnchor] = useState<string | null>(null);
   const [siteId, setSiteId] = useState('');
+  const [rangeMode, setRangeMode] = useState<AttendanceRangeMode>('week');
+  const [steppedSemimonthlyFromDate, setSteppedSemimonthlyFromDate] = useState<string | null>(null);
   const [includeCancelled, setIncludeCancelled] = useState(false);
   const [editingShift, setEditingShift] = useState<ScheduledShift | null>(null);
   const [formDate, setFormDate] = useState<string | null>(null);
@@ -210,6 +213,15 @@ function WeeklySchedulePanel() {
   const firstDayOfWeek = context?.firstDayOfWeek ?? locale.firstDayOfWeek;
   const weekStart = startOfWeek(weekAnchor ?? today, firstDayOfWeek);
   const weekEnd = addCalendarDays(weekStart, 7);
+  const attendanceAnchorDate = today >= weekStart && today < weekEnd ? today : weekStart;
+  const navigateWeek = (nextAnchor: string | null) => {
+    setWeekAnchor(nextAnchor);
+    setSteppedSemimonthlyFromDate(null);
+  };
+  const handleRangeModeChange = (nextMode: AttendanceRangeMode) => {
+    setRangeMode(nextMode);
+    if (nextMode === 'week') setSteppedSemimonthlyFromDate(null);
+  };
   const weekDays = Array.from(
     {
       length: 7,
@@ -413,7 +425,7 @@ function WeeklySchedulePanel() {
                   <Button
                     type="button"
                     aria-label={t('schedule:actions.previousWeek')}
-                    onClick={() => setWeekAnchor(addCalendarDays(weekStart, -7))}
+                    onClick={() => navigateWeek(addCalendarDays(weekStart, -7))}
                     variant="outline"
                     size="compact"
                   >
@@ -421,7 +433,7 @@ function WeeklySchedulePanel() {
                   </Button>
                   <Button
                     type="button"
-                    onClick={() => setWeekAnchor(null)}
+                    onClick={() => navigateWeek(null)}
                     variant="outline"
                     size="compact"
                   >
@@ -430,7 +442,7 @@ function WeeklySchedulePanel() {
                   <Button
                     type="button"
                     aria-label={t('schedule:actions.nextWeek')}
-                    onClick={() => setWeekAnchor(addCalendarDays(weekStart, 7))}
+                    onClick={() => navigateWeek(addCalendarDays(weekStart, 7))}
                     variant="outline"
                     size="compact"
                   >
@@ -588,6 +600,11 @@ function WeeklySchedulePanel() {
             toDate={weekEnd}
             siteId={siteId}
             enabled={contextQuery.isSuccess}
+            rangeMode={rangeMode}
+            onRangeModeChange={handleRangeModeChange}
+            semimonthlyFromDate={steppedSemimonthlyFromDate}
+            onSemimonthlyFromDateChange={setSteppedSemimonthlyFromDate}
+            anchorDate={attendanceAnchorDate}
           />
         </Suspense>
       )}

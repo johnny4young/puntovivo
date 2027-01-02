@@ -32,6 +32,36 @@ export function startOfWeek(date: string, firstDayOfWeek: number): string {
   return addCalendarDays(date, -delta);
 }
 
+/** Calendar half-month range (1-15 or 16-end of month) with exclusive end date. */
+export function quincenaRange(date: string): { fromDate: string; toDate: string } {
+  const value = parseDate(date);
+  const year = value.getUTCFullYear();
+  const month = value.getUTCMonth();
+  const day = value.getUTCDate();
+  if (day <= 15) {
+    return {
+      fromDate: formatCalendarDate(new Date(Date.UTC(year, month, 1))),
+      toDate: formatCalendarDate(new Date(Date.UTC(year, month, 16))),
+    };
+  }
+  return {
+    fromDate: formatCalendarDate(new Date(Date.UTC(year, month, 16))),
+    toDate: formatCalendarDate(new Date(Date.UTC(year, month + 1, 1))),
+  };
+}
+
+/** Step one calendar half-month forward or backward from a quincena start date. */
+export function stepQuincena(
+  fromDate: string,
+  direction: -1 | 1
+): { fromDate: string; toDate: string } {
+  const current = quincenaRange(fromDate);
+  if (direction === 1) {
+    return quincenaRange(current.toDate);
+  }
+  return quincenaRange(addCalendarDays(current.fromDate, -1));
+}
+
 export function calendarDateAt(instant: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat('en-CA-u-ca-iso8601', {
     timeZone,

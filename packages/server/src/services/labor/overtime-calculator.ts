@@ -37,6 +37,11 @@ export interface CalculateOvertimeInput {
   timeZone: string;
   firstDayOfWeek: number;
   shifts: readonly OvertimeShiftInput[];
+  /** Optional output window: thresholds still advance across all shifts, but only time inside this window is accumulated. */
+  reportWindow?: {
+    from: string;
+    to: string;
+  };
 }
 
 interface WorkInterval {
@@ -145,7 +150,8 @@ function minuteToTime(minute: number): string {
 function splitInterval(
   interval: WorkInterval,
   countryCode: OvertimeCountry,
-  timeZone: string
+  timeZone: string,
+  reportBounds?: { fromMs: number; toMs: number }
 ): WorkSegment[] {
   const segments: WorkSegment[] = [];
   let cursor = interval.startMs;
@@ -164,10 +170,22 @@ function splitInterval(
     }
     if (countryCode === 'AR' && weekday(localDate) === 6) boundaries.add(13 * 60);
 
-    const instants = [...boundaries]
-      .map(minute => isoMilliseconds(zonedWallTimeToIso(localDate, minuteToTime(minute), timeZone)))
-      .filter(instant => instant > cursor && instant < dayEnd)
-      .sort((left, right) => left - right);
+    const instantSet = new Set<number>();
+    for (const minute of boundaries) {
+      const instant = isoMilliseconds(
+        zonedWallTimeToIso(localDate, minuteToTime(minute), timeZone)
+      );
+      if (instant > cursor && instant < dayEnd) instantSet.add(instant);
+    }
+    if (reportBounds) {
+      if (reportBounds.fromMs > cursor && reportBounds.fromMs < dayEnd) {
+        instantSet.add(reportBounds.fromMs);
+      }
+      if (reportBounds.toMs > cursor && reportBounds.toMs < dayEnd) {
+        instantSet.add(reportBounds.toMs);
+      }
+    }
+    const instants = [...instantSet].sort((left, right) => left - right);
     for (const endMs of [...instants, dayEnd]) {
       segments.push({
         ...interval,
@@ -297,9 +315,15 @@ export function calculateOvertime(
   const accumulators = new Map<string, Accumulator>();
   const weeklyStates = new Map<string, ThresholdState>();
   const dailyStates = new Map<string, ThresholdState>();
+  const reportBounds = input.reportWindow
+    ? {
+        fromMs: isoMilliseconds(input.reportWindow.from),
+        toMs: isoMilliseconds(input.reportWindow.to),
+      }
+    : undefined;
   const segments = input.shifts
     .flatMap(shift => workIntervals(shift))
-    .flatMap(interval => splitInterval(interval, input.countryCode, input.timeZone))
+    .flatMap(interval => splitInterval(interval, input.countryCode, input.timeZone, reportBounds))
     .sort(
       (left, right) => left.startMs - right.startMs || left.shiftId.localeCompare(right.shiftId)
     );
@@ -307,7 +331,6 @@ export function calculateOvertime(
   for (const shift of input.shifts) accumulatorFor(accumulators, shift.id);
   for (const segment of segments) {
     const accumulator = accumulatorFor(accumulators, segment.shiftId);
-    accumulator.policyIds.add(segment.profile.id);
     const weekKey = `${segment.userId}:${laborWeekStartDate(segment.localDate, input.firstDayOfWeek)}`;
     const dayKey = `${segment.userId}:${segment.localDate}`;
     const weeklyState = weeklyStates.get(weekKey) ?? { regularMs: 0, overtimeMs: 0 };
@@ -326,13 +349,28 @@ export function calculateOvertime(
         : Math.max(0, segment.profile.dailyRegularSeconds * 1_000 - dailyState.regularMs);
     const regularMs = Math.min(durationMs, weeklyRemaining, dailyRemaining);
     const overtimeMs = durationMs - regularMs;
+    const inReportWindow =
+      !reportBounds ||
+      (segment.startMs >= reportBounds.fromMs && segment.endMs <= reportBounds.toMs);
 
-    accumulator.regularMs += regularMs;
-    accumulator.overtimeMs += overtimeMs;
+    if (inReportWindow) {
+      accumulator.policyIds.add(segment.profile.id);
+      accumulator.regularMs += regularMs;
+      accumulator.overtimeMs += overtimeMs;
+      if (overtimeMs > 0) {
+        classifyPremium(
+          segment,
+          overtimeMs,
+          accumulator,
+          weeklyState,
+          dailyState,
+          input.countryCode
+        );
+      }
+    }
     weeklyState.regularMs += regularMs;
     dailyState.regularMs += regularMs;
     if (overtimeMs > 0) {
-      classifyPremium(segment, overtimeMs, accumulator, weeklyState, dailyState, input.countryCode);
       weeklyState.overtimeMs += overtimeMs;
       dailyState.overtimeMs += overtimeMs;
     }
