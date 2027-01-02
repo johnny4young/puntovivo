@@ -7,10 +7,11 @@ import { useToast } from '@/components/feedback/ToastProvider';
 import { translateServerError } from '@/lib/translateServerError';
 import { trpc } from '@/lib/trpc';
 import { formatCurrency, formatDateTime } from '@/lib/utils';
-import type { TransferReconciliationRow } from './transferReconciliationPresentation';
-
-type TransferResolution =
-  'surplus_refunded' | 'surplus_kept' | 'accept_shortfall' | 'void_deposit' | 'reject';
+import {
+  availableTransferResolutions,
+  type TransferReconciliationRow,
+  type TransferResolution,
+} from './transferReconciliationPresentation';
 
 export interface ResolveTransferDialogProps {
   row: TransferReconciliationRow | null;
@@ -24,20 +25,6 @@ function makeAttemptKey(): string {
   return `trf-res-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function availableResolutions(row: TransferReconciliationRow): TransferResolution[] {
-  const options: TransferResolution[] = [];
-  if (row.surplusAmount > 0) {
-    options.push('surplus_refunded', 'surplus_kept');
-  }
-  if (row.appliedAmount > 0 && row.amount - row.appliedAmount > 0) {
-    options.push('accept_shortfall');
-  }
-  // Received money is voided, never rejected away.
-  if ((row.deposits?.length ?? 0) > 0) options.push('void_deposit');
-  else options.push('reject');
-  return options;
-}
-
 export function ResolveTransferDialog({
   row,
   onClose,
@@ -46,11 +33,11 @@ export function ResolveTransferDialog({
   const toast = useToast();
   const utils = trpc.useUtils();
 
-  const options = useMemo(() => (row ? availableResolutions(row) : []), [row]);
+  const options = useMemo(() => (row ? availableTransferResolutions(row) : []), [row]);
   const deposits = useMemo(() => row?.deposits ?? [], [row]);
 
   const [resolution, setResolution] = useState<TransferResolution>(() =>
-    row ? (availableResolutions(row)[0] ?? 'reject') : 'reject'
+    row ? (availableTransferResolutions(row)[0] ?? 'reject') : 'reject'
   );
   const [voidDepositKey, setVoidDepositKey] = useState(() => row?.deposits?.[0]?.auditLogId ?? '');
   const [note, setNote] = useState('');
@@ -81,7 +68,7 @@ export function ResolveTransferDialog({
 
   const handleSubmit = (event?: React.FormEvent) => {
     event?.preventDefault();
-    if (isSubmitting || !row.siteId) return;
+    if (isSubmitting || !row.siteId || !options.includes(resolution)) return;
     const trimmedNote = note.trim();
     if (trimmedNote.length < 3) {
       setValidationError(t('operations:payments.transfers.resolveDialog.noteRequired'));
@@ -118,7 +105,7 @@ export function ResolveTransferDialog({
           <ModalButton
             variant="primary"
             onClick={() => handleSubmit()}
-            disabled={!row.siteId}
+            disabled={!row.siteId || options.length === 0}
             pending={isSubmitting}
             testId="transfer-resolve-submit"
           >

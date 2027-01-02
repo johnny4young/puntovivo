@@ -17,6 +17,7 @@ import i18n from '@/i18n';
 import { formatCurrency } from '@/lib/utils';
 import { TransferReconciliationSection } from './TransferReconciliationSection';
 import {
+  availableTransferResolutions,
   deriveTransferBuckets,
   startOfLocalDayIso,
   TRANSFER_ROW_LIMIT,
@@ -385,10 +386,10 @@ describe('TransferReconciliationSection — tenders', () => {
     expect(screen.queryByTestId('manual-deposit-tender')).not.toBeInTheDocument();
   });
 
-  it('shows the Resolve action only on needs_reconciliation rows and submits a surplus resolution', async () => {
+  it('muestra la acción Resolver en filas elegibles y envía una resolución de excedente', async () => {
     const user = userEvent.setup();
     mockTransferRows = [
-      transferRow({ salePaymentId: 'pay-rep', confirmationStatus: 'customer_reported' }),
+      transferRow({ salePaymentId: 'pay-conf', confirmationStatus: 'manual_confirmed' }),
       transferRow({
         salePaymentId: 'pay-rec',
         saleNumber: 'V-000456',
@@ -408,7 +409,7 @@ describe('TransferReconciliationSection — tenders', () => {
     ];
     renderSection();
 
-    expect(screen.queryByTestId('transfer-resolve-pay-rep')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfer-resolve-pay-conf')).not.toBeInTheDocument();
     await user.click(screen.getByTestId('transfer-resolve-pay-rec'));
 
     await waitFor(() => {
@@ -502,5 +503,158 @@ describe('TransferReconciliationSection — tenders', () => {
         })
       );
     });
+  });
+
+  it('muestra Resolver en filas pending y customer_reported, ofrece solo rechazar y envía la resolución', async () => {
+    const user = userEvent.setup();
+    mockTransferRows = [
+      transferRow({
+        salePaymentId: 'pay-pend',
+        saleNumber: 'V-000780',
+        amount: 50_000,
+        appliedAmount: 0,
+        surplusAmount: 0,
+        confirmationStatus: 'pending',
+        deposits: [],
+      }),
+      transferRow({
+        salePaymentId: 'pay-rep',
+        saleNumber: 'V-000781',
+        amount: 75_000,
+        appliedAmount: 0,
+        surplusAmount: 0,
+        confirmationStatus: 'customer_reported',
+        deposits: [],
+      }),
+    ];
+    renderSection();
+
+    expect(screen.getByTestId('transfer-resolve-pay-pend')).toBeInTheDocument();
+    expect(screen.getByTestId('transfer-resolve-pay-rep')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('transfer-resolve-pay-pend'));
+    await waitFor(() => {
+      expect(screen.getByTestId('transfer-resolve-summary')).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('transfer-resolution-reject')).toBeChecked();
+    expect(screen.queryByTestId('transfer-resolution-accept_shortfall')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfer-resolution-surplus_refunded')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfer-resolution-surplus_kept')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfer-resolution-void_deposit')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('transfer-resolve-submit'));
+    expect(screen.getByRole('alert')).toHaveTextContent(/at least 3 characters/i);
+    expect(resolveMutate).not.toHaveBeenCalled();
+
+    await user.type(
+      screen.getByTestId('transfer-resolve-note'),
+      'Transferencia nunca recibida en el banco'
+    );
+    await user.click(screen.getByTestId('transfer-resolve-submit'));
+
+    await waitFor(() => {
+      expect(resolveMutate).toHaveBeenCalledTimes(1);
+    });
+    expect(resolveMutate.mock.calls[0]?.[0]).toMatchObject({
+      siteId: 'site-1',
+      saleId: 'sale-1',
+      salePaymentId: 'pay-pend',
+      resolution: 'reject',
+      note: 'Transferencia nunca recibida en el banco',
+    });
+    expect(invalidateReconciliation).toHaveBeenCalledTimes(1);
+    expect(invalidatePendingTransfers).toHaveBeenCalledTimes(1);
+    expect(toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('mantiene deshabilitado Resolver para cajeros en filas pending y customer_reported', () => {
+    mockRole = 'cashier';
+    mockTransferRows = [
+      transferRow({ salePaymentId: 'pay-pend-cashier', confirmationStatus: 'pending' }),
+      transferRow({ salePaymentId: 'pay-rep-cashier', confirmationStatus: 'customer_reported' }),
+    ];
+    renderSection();
+
+    for (const id of ['pay-pend-cashier', 'pay-rep-cashier']) {
+      const btn = screen.getByTestId(`transfer-resolve-${id}`);
+      expect(btn).toBeDisabled();
+      expect(btn).toHaveAttribute('title', expect.stringMatching(/manager|administrator/i));
+      fireEvent.click(btn);
+    }
+    expect(screen.queryByTestId('transfer-resolve-summary')).not.toBeInTheDocument();
+  });
+
+  it('calcula las resoluciones disponibles según estado y abonos activos', () => {
+    const sampleDeposit = {
+      auditLogId: 'aud-1',
+      verifiedAmount: 50_000,
+      reference: 'Comprobante bancario',
+      recordedAt: '2026-11-20T14:10:00.000Z',
+    };
+
+    expect(
+      availableTransferResolutions(transferRow({ confirmationStatus: 'pending', deposits: [] }))
+    ).toEqual(['reject']);
+    expect(
+      availableTransferResolutions(
+        transferRow({ confirmationStatus: 'customer_reported', deposits: [] })
+      )
+    ).toEqual(['reject']);
+    expect(
+      availableTransferResolutions(
+        transferRow({ confirmationStatus: 'pending', deposits: [sampleDeposit] })
+      )
+    ).toEqual([]);
+    expect(
+      availableTransferResolutions(
+        transferRow({ confirmationStatus: 'customer_reported', deposits: [sampleDeposit] })
+      )
+    ).toEqual([]);
+    expect(
+      availableTransferResolutions(
+        transferRow({
+          confirmationStatus: 'needs_reconciliation',
+          amount: 100_000,
+          appliedAmount: 60_000,
+          surplusAmount: 0,
+          deposits: [sampleDeposit],
+        })
+      )
+    ).toEqual(['accept_shortfall', 'void_deposit']);
+    expect(
+      availableTransferResolutions(
+        transferRow({
+          confirmationStatus: 'needs_reconciliation',
+          amount: 100_000,
+          appliedAmount: 100_000,
+          surplusAmount: 15_000,
+          deposits: [sampleDeposit],
+        })
+      )
+    ).toEqual(['surplus_refunded', 'surplus_kept', 'void_deposit']);
+    expect(
+      availableTransferResolutions(
+        transferRow({
+          confirmationStatus: 'needs_reconciliation',
+          amount: 100_000,
+          appliedAmount: 0,
+          surplusAmount: 0,
+          deposits: [],
+        })
+      )
+    ).toEqual(['reject']);
+
+    for (const status of [
+      'manual_confirmed',
+      'provider_confirmed',
+      'rejected',
+      'cancelled',
+      null,
+    ] as const) {
+      expect(
+        availableTransferResolutions(transferRow({ confirmationStatus: status, deposits: [] }))
+      ).toEqual([]);
+    }
   });
 });

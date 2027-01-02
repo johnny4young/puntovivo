@@ -45,6 +45,7 @@ import { formatCurrency, formatDateTime } from '@/lib/utils';
 import { trpc } from '@/lib/trpc';
 import { transferConfirmationTone } from './paymentHealthPresentation';
 import {
+  availableTransferResolutions,
   deriveTransferBuckets,
   startOfLocalDayIso,
   toManualDepositTender,
@@ -271,7 +272,7 @@ export function TransferReconciliationSection(): React.ReactElement {
                           <td className="muted">{formatDateTime(row.createdAt)}</td>
                           <td>
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
-                              {row.confirmationStatus === 'needs_reconciliation' && (
+                              {availableTransferResolutions(row).length > 0 && (
                                 <Button
                                   type="button"
                                   size="compact"
