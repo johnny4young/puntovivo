@@ -109,6 +109,37 @@ function assertOrderedTags(xml: string, tags: string[]): void {
 }
 
 describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups', () => {
+  it.each([
+    ['FEV', undefined],
+    ['DEE', undefined],
+    ['NC', 'FEV'],
+    ['ND', 'FEV'],
+    ['NC', 'DEE'],
+    ['ND', 'DEE'],
+  ] as const)(
+    'declares the UBL version literal the DIAN requires on %s for %s',
+    (kind, original) => {
+      const xml = buildColombiaUbl21DraftXml(
+        makeInput({
+          kind,
+          ...(original
+            ? {
+                source: 'return',
+                originalCufe: 'a'.repeat(96),
+                originalKind: original,
+                originalDocumentNumber: 'DOC1001',
+                correctionConceptCode: '1',
+              }
+            : {}),
+        }),
+        'b'.repeat(96),
+        { mode: 'dian' }
+      );
+
+      expect(xml).toContain('<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID>');
+    }
+  );
+
   it('emits full AccountingSupplierParty, AccountingCustomerParty, and PaymentMeans in strict UBL 2.1 XSD order for FEV, NC, and ND', () => {
     for (const kind of ['FEV', 'NC', 'ND'] as const) {
       const xml = buildColombiaUbl21DraftXml(
@@ -130,7 +161,7 @@ describe('DIAN UBL 2.1 mandatory issuer, buyer, PaymentMeans, and DEE POS groups
 
       assertOrderedTags(xml, [
         '<ext:UBLExtensions>',
-        '<cbc:UBLVersionID>2.1</cbc:UBLVersionID>',
+        '<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID>',
         '<cac:AccountingSupplierParty>',
         '<cbc:AdditionalAccountID>1</cbc:AdditionalAccountID>',
         '<cac:PhysicalLocation>',
