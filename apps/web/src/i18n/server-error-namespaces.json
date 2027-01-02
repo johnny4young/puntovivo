@@ -81,6 +81,10 @@
     {
       "namespace": "aiSettings",
       "prefixes": ["AI_MODEL_"]
+    },
+    {
+      "namespace": "dataImportFormats",
+      "prefixes": ["PRODUCT_IMPORT_FORMAT_"]
     }
   ]
 }

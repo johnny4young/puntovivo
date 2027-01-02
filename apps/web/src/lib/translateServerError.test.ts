@@ -405,6 +405,34 @@ describe('translateServerError', () => {
     );
   });
 
+  it('traduce los códigos de error de formatos guardados desde el espacio dataImportFormats', () => {
+    const t = makeFakeT({
+      'dataImportFormats:server.PRODUCT_IMPORT_FORMAT_NOT_FOUND':
+        'El formato de importación guardado ya no existe.',
+      'dataImportFormats:server.PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE':
+        'Ya existe un formato de importación guardado con ese nombre.',
+      'dataImportFormats:server.PRODUCT_IMPORT_FORMAT_LIMIT_REACHED':
+        'Se alcanzó el máximo de 100 formatos de importación guardados.',
+    });
+    expect(
+      translateServerError({ data: { errorCode: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND' } }, t, fallback)
+    ).toBe('El formato de importación guardado ya no existe.');
+    expect(
+      translateServerError(
+        { data: { errorCode: 'PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE' } },
+        t,
+        fallback
+      )
+    ).toBe('Ya existe un formato de importación guardado con ese nombre.');
+    expect(
+      translateServerError(
+        { data: { errorCode: 'PRODUCT_IMPORT_FORMAT_LIMIT_REACHED' } },
+        t,
+        fallback
+      )
+    ).toBe('Se alcanzó el máximo de 100 formatos de importación guardados.');
+  });
+
   it('falls back to the server English message when the code is unknown', () => {
     const t = makeFakeT({});
     const error = new Error('Something specific from the server');

@@ -1,28 +1,14 @@
 /** Product import column mapping and server-payload helpers. */
+import {
+  PRODUCT_IMPORT_FIELDS,
+  type ProductImportField,
+  type ProductImportMapping,
+} from '@puntovivo/shared/product-import';
 import type { ParsedImportFile } from './fileParser';
 import { stripCurrencySymbol } from '@/lib/utils';
 import { normalizeImportHeader } from './mappingUtils';
 
-export const PRODUCT_IMPORT_FIELDS = [
-  'name',
-  'sku',
-  'description',
-  'barcode',
-  'unit',
-  'price',
-  'price2',
-  'price3',
-  'cost',
-  'stock',
-  'minStock',
-  'taxName',
-  'taxRate',
-  'tracksStock',
-  'tracksLots',
-] as const;
-
-export type ProductImportField = (typeof PRODUCT_IMPORT_FIELDS)[number];
-export type ProductImportMapping = Record<ProductImportField, string>;
+export { PRODUCT_IMPORT_FIELDS, type ProductImportField, type ProductImportMapping };
 
 const HEADER_ALIASES: Record<ProductImportField, readonly string[]> = {
   name: ['name', 'product name', 'nombre', 'nombre del producto', 'product', 'producto'],

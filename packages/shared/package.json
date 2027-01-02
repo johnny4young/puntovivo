@@ -149,6 +149,11 @@
       "types": "./src/ollama-model.ts",
       "import": "./dist/ollama-model.js",
       "default": "./dist/ollama-model.js"
+    },
+    "./product-import": {
+      "types": "./src/product-import.ts",
+      "import": "./dist/product-import.js",
+      "default": "./dist/product-import.js"
     }
   },
   "scripts": {

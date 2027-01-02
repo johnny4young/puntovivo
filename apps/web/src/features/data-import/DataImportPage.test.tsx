@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { render } from '@/test/utils';
 import { DataImportPage } from './DataImportPage';
+import type { SavedProductImportFormat } from './productImportProfiles';
 
 const mocks = vi.hoisted(() => ({
   previewMutate: vi.fn(),
@@ -20,6 +21,33 @@ const mocks = vi.hoisted(() => ({
   exportToCSV: vi.fn(),
   previewPending: false,
   importPending: false,
+  deleteFormatPending: false,
+  savedFormats: [] as SavedProductImportFormat[],
+  formatsQueryError: false,
+  fetchSavedFormats: vi.fn(),
+  setSavedFormatsData: vi.fn(),
+  invalidateSavedFormats: vi.fn(),
+  createFormatMutate: vi.fn(),
+  updateFormatMutate: vi.fn(),
+  deleteFormatMutate: vi.fn(),
+  createFormatHandler: null as
+    | null
+    | ((
+        input: unknown,
+        options: { onSuccess?: (r: unknown) => void; onError?: (e: unknown) => void }
+      ) => void),
+  updateFormatHandler: null as
+    | null
+    | ((
+        input: unknown,
+        options: { onSuccess?: (r: unknown) => void; onError?: (e: unknown) => void }
+      ) => void),
+  deleteFormatHandler: null as
+    | null
+    | ((
+        input: unknown,
+        options: { onSuccess?: (r: unknown) => void; onError?: (e: unknown) => void }
+      ) => void),
 }));
 
 const preview = {
@@ -98,8 +126,112 @@ vi.mock('@/lib/trpc', () => ({
         get: { invalidate: mocks.invalidateReadiness },
         checkout: { invalidate: vi.fn() },
       },
+      launchMigration: {
+        listProductImportFormats: {
+          fetch: mocks.fetchSavedFormats,
+          setData: (
+            key: unknown,
+            updater: (prev: { items: SavedProductImportFormat[] } | undefined) => {
+              items: SavedProductImportFormat[];
+            }
+          ) => {
+            mocks.setSavedFormatsData(key, updater);
+            const next = updater({ items: mocks.savedFormats });
+            mocks.savedFormats = next.items;
+          },
+          invalidate: mocks.invalidateSavedFormats,
+        },
+      },
     }),
     launchMigration: {
+      listProductImportFormats: {
+        useQuery: () => ({
+          data: mocks.formatsQueryError ? undefined : { items: mocks.savedFormats },
+          isSuccess: !mocks.formatsQueryError,
+          isError: mocks.formatsQueryError,
+          isLoading: false,
+        }),
+      },
+      createProductImportFormat: {
+        useMutation: (options: {
+          onSuccess?: (result: unknown) => void;
+          onError?: (error: unknown) => void;
+        }) => ({
+          mutate: (input: Record<string, unknown>) => {
+            mocks.createFormatMutate(input);
+            if (mocks.createFormatHandler) {
+              mocks.createFormatHandler(input, options);
+              return;
+            }
+            const format: SavedProductImportFormat = {
+              id: `saved-${mocks.savedFormats.length + 1}`,
+              name: String(input.name),
+              signature: input.headers as string[],
+              mapping: input.mapping as SavedProductImportFormat['mapping'],
+              decimalFormat:
+                (input.decimalFormat as SavedProductImportFormat['decimalFormat']) ?? 'auto',
+              version: 0,
+              createdAt: '2026-08-01T00:00:00.000Z',
+              updatedAt: '2026-08-01T00:00:00.000Z',
+            };
+            options.onSuccess?.({ format, signatureConflicts: [] });
+          },
+          isPending: false,
+          reset: vi.fn(),
+        }),
+      },
+      updateProductImportFormat: {
+        useMutation: (options: {
+          onSuccess?: (result: unknown) => void;
+          onError?: (error: unknown) => void;
+        }) => ({
+          mutate: (input: Record<string, unknown>) => {
+            mocks.updateFormatMutate(input);
+            if (mocks.updateFormatHandler) {
+              mocks.updateFormatHandler(input, options);
+              return;
+            }
+            const existing = mocks.savedFormats.find(item => item.id === input.id);
+            if (!existing) return;
+            const updated: SavedProductImportFormat = {
+              ...existing,
+              name: typeof input.name === 'string' ? input.name : existing.name,
+              signature: Array.isArray(input.headers)
+                ? (input.headers as string[])
+                : existing.signature,
+              mapping: (input.mapping as SavedProductImportFormat['mapping']) ?? existing.mapping,
+              decimalFormat:
+                (input.decimalFormat as SavedProductImportFormat['decimalFormat']) ??
+                existing.decimalFormat,
+              version: Number(input.version) + 1,
+            };
+            mocks.savedFormats = mocks.savedFormats.map(item =>
+              item.id === updated.id ? updated : item
+            );
+            options.onSuccess?.({ format: updated, signatureConflicts: [] });
+          },
+          isPending: false,
+          reset: vi.fn(),
+        }),
+      },
+      deleteProductImportFormat: {
+        useMutation: (options: {
+          onSuccess?: (result: unknown) => void;
+          onError?: (error: unknown) => void;
+        }) => ({
+          mutate: (input: { id: string }) => {
+            mocks.deleteFormatMutate(input);
+            if (mocks.deleteFormatHandler) {
+              mocks.deleteFormatHandler(input, options);
+              return;
+            }
+            mocks.savedFormats = mocks.savedFormats.filter(item => item.id !== input.id);
+            options.onSuccess?.({ deleted: true, id: input.id });
+          },
+          isPending: mocks.deleteFormatPending,
+          reset: vi.fn(),
+        }),
+      },
       previewProducts: {
         useMutation: (options: { onSuccess: (result: typeof preview) => void }) => ({
           mutate: (input: unknown) => {
@@ -198,6 +330,16 @@ describe(' through  DataImportPage', () => {
     vi.clearAllMocks();
     mocks.previewPending = false;
     mocks.importPending = false;
+    mocks.deleteFormatPending = false;
+    mocks.savedFormats = [];
+    mocks.formatsQueryError = false;
+    mocks.createFormatHandler = null;
+    mocks.updateFormatHandler = null;
+    mocks.deleteFormatHandler = null;
+    mocks.fetchSavedFormats.mockImplementation(() =>
+      Promise.resolve({ items: mocks.savedFormats })
+    );
+    mocks.invalidateSavedFormats.mockResolvedValue(undefined);
     for (const invalidate of [
       mocks.invalidateProducts,
       mocks.invalidateStock,
@@ -207,7 +349,7 @@ describe(' through  DataImportPage', () => {
       invalidate.mockResolvedValue(undefined);
     }
     await i18next.changeLanguage('en');
-    await i18next.loadNamespaces('dataImport');
+    await i18next.loadNamespaces(['dataImport', 'dataImportFormats']);
   });
 
   it('maps, previews, imports, and refreshes launch catalog state', async () => {
@@ -378,13 +520,13 @@ describe(' through  DataImportPage', () => {
       'true'
     );
     await user.click(screen.getByRole('button', { name: /Register opening cash/ }));
-    expect(screen.getByTestId('data-import-openingCash-workflow')).toBeInTheDocument();
+    expect(await screen.findByTestId('data-import-openingCash-workflow')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Register opening cash/ })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
     await user.click(screen.getByRole('button', { name: /Fiscal profile/ }));
-    expect(screen.getByTestId('data-import-fiscalProfiles-workflow')).toBeInTheDocument();
+    expect(await screen.findByTestId('data-import-fiscalProfiles-workflow')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Fiscal profile/ })).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -520,5 +662,493 @@ describe(' through  DataImportPage', () => {
 
     await user.upload(screen.getByLabelText('Choose CSV or Excel'), sameCsv);
     expect(await screen.findByText('repeat.csv')).toBeInTheDocument();
+  });
+
+  it('guarda una asignación manual como formato, conserva vista previa y la autodetecta en el siguiente archivo', async () => {
+    const user = userEvent.setup();
+    const view = render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Real business data/ }));
+
+    const customCsv = new File(
+      [
+        'Artículo;Ref interna;Precio público;Precio mayorista\n',
+        'Café especial;REF-01;15000,50;13500,00\n',
+      ],
+      'custom.csv',
+      { type: 'text/csv' }
+    );
+    await user.upload(screen.getByLabelText('Choose CSV or Excel'), customCsv);
+    expect(await screen.findByText('custom.csv')).toBeInTheDocument();
+    expect(mocks.fetchSavedFormats).toHaveBeenCalledWith(undefined, { staleTime: 0 });
+
+    await user.selectOptions(screen.getByLabelText(/Product name/), 'Artículo');
+    await user.selectOptions(screen.getByLabelText(/SKU/), 'Ref interna');
+    await user.selectOptions(screen.getByLabelText('Sale price'), 'Precio público');
+    await user.selectOptions(screen.getByLabelText('Price 2'), 'Precio mayorista');
+    await user.selectOptions(screen.getByLabelText('Number format'), 'comma');
+
+    // Run preview first and verify saving format keeps preview intact
+    await user.click(screen.getByRole('button', { name: 'Validate and preview' }));
+    expect(screen.getByTestId('data-import-summary-ready')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save as format' }));
+    await user.type(await screen.findByLabelText('Format name'), 'Tienda centro');
+    await user.click(screen.getByRole('button', { name: 'Save format' }));
+
+    expect(mocks.createFormatMutate).toHaveBeenCalledWith({
+      name: 'Tienda centro',
+      headers: ['Artículo', 'Ref interna', 'Precio público', 'Precio mayorista'],
+      mapping: {
+        name: 'Artículo',
+        sku: 'Ref interna',
+        price: 'Precio público',
+        price2: 'Precio mayorista',
+      },
+      decimalFormat: 'comma',
+    });
+    expect(mocks.setSavedFormatsData).toHaveBeenCalled();
+    view.rerender(<DataImportPage />);
+    expect(screen.getByLabelText('Source format')).toHaveValue('saved:saved-1');
+    expect(screen.getByTestId('data-import-summary-ready')).toBeInTheDocument();
+
+    // Reset clears decimalFormat back to auto; uploading second file auto-detects saved format + comma
+    await user.click(screen.getByRole('button', { name: 'Start over' }));
+    const nextCsv = new File(
+      [
+        'ARTICULO;REF INTERNA;PRECIO PUBLICO;PRECIO MAYORISTA\n',
+        'Té verde;REF-02;9000,00;8000,00\n',
+      ],
+      'next.csv',
+      { type: 'text/csv' }
+    );
+    await user.upload(screen.getByLabelText('Choose CSV or Excel'), nextCsv);
+    expect(await screen.findByText('next.csv')).toBeInTheDocument();
+    expect(screen.getByLabelText('Source format')).toHaveValue('saved:saved-1');
+    expect(screen.getByLabelText('Number format')).toHaveValue('comma');
+    // Normalized casing ('ARTICULO' vs 'Artículo') keeps detected badge and does not mark dirty
+    expect(screen.getByText('Saved format detected')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Update format' })).not.toBeInTheDocument();
+
+    // Switching back to a built-in profile resets decimalFormat to auto
+    await user.selectOptions(screen.getByLabelText('Source format'), 'generic');
+    expect(screen.getByLabelText('Number format')).toHaveValue('auto');
+  });
+
+  it('falla en cerrado a genérico con aviso cuando falla la carga de formatos guardados', async () => {
+    const user = userEvent.setup();
+    mocks.fetchSavedFormats.mockRejectedValueOnce(new Error('network error'));
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+
+    // Even a Mónica file must NOT auto-detect built-in when saved formats could not be loaded
+    const monicaFile = new File(
+      ['Código;Nombre del producto;Costo;Precio 1;Precio 2;Precio 3\nM-1;Café;100;200;180;160\n'],
+      'monica.csv',
+      { type: 'text/csv' }
+    );
+    await user.upload(screen.getByLabelText('Choose CSV or Excel'), monicaFile);
+    expect(await screen.findByText('monica.csv')).toBeInTheDocument();
+    expect(screen.getByLabelText('Source format')).toHaveValue('generic');
+    expect(screen.getByTestId('data-import-mapping-warnings')).toHaveTextContent(
+      'Saved formats could not be loaded'
+    );
+  });
+
+  it('conserva versión base ante STALE_VERSION y no sobrescribe en un segundo intento', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-stale',
+        name: 'Sucursal Norte',
+        signature: ['Artículo', 'Ref', 'Precio'],
+        mapping: { name: 'Artículo', sku: 'Ref', price: 'Precio' },
+        decimalFormat: 'auto',
+        version: 2,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+    mocks.updateFormatHandler = (_input, options) => {
+      // Simulate another admin updated the mapping on server -> version bumped to 3
+      mocks.savedFormats = [
+        {
+          ...mocks.savedFormats[0]!,
+          mapping: { name: 'Artículo', sku: 'Ref', cost: 'Precio' },
+          version: 3,
+        },
+      ];
+      options.onError?.({ data: { errorCode: 'STALE_VERSION' }, message: 'Stale version' });
+    };
+
+    const view = render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Artículo;Ref;Precio\nCafé;R-1;5000\n'], 'norte.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('norte.csv')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Number format'), 'dot');
+    await user.click(screen.getByRole('button', { name: 'Update format' }));
+    expect(mocks.updateFormatMutate).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ id: 'fmt-stale', version: 2, decimalFormat: 'dot' })
+    );
+
+    // After invalidation updates cached version to 3 with changed mapping, second click STILL sends baseline version 2
+    view.rerender(<DataImportPage />);
+    await user.click(screen.getByRole('button', { name: 'Update format' }));
+    expect(mocks.updateFormatMutate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ id: 'fmt-stale', version: 2, decimalFormat: 'dot' })
+    );
+  });
+
+  it('conserva el archivo al cambiar a Formatos guardados, permite renombrar y deriva genérico al eliminar', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-tab',
+        name: 'Proveedor Sur',
+        signature: ['Artículo', 'Ref'],
+        mapping: { name: 'Artículo', sku: 'Ref' },
+        decimalFormat: 'comma',
+        version: 0,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+
+    const view = render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Artículo;Ref\nCafé;S-1\n'], 'sur.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('sur.csv')).toBeInTheDocument();
+    expect(screen.getByLabelText('Source format')).toHaveValue('saved:fmt-tab');
+
+    // Switch to Saved formats tab and rename
+    await user.click(screen.getByTestId('data-import-tab-formats'));
+    expect(await screen.findByTestId('saved-import-formats-panel')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Rename' }));
+    const renameInput = screen.getByLabelText('Format name');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Proveedor Sur v2');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(mocks.updateFormatMutate).toHaveBeenCalledWith({
+      id: 'fmt-tab',
+      version: 0,
+      name: 'Proveedor Sur v2',
+    });
+
+    // Delete the currently selected format via ConfirmModal
+    view.rerender(<DataImportPage />);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    expect(mocks.deleteFormatMutate).toHaveBeenCalledWith({ id: 'fmt-tab' });
+
+    // Switch back to Import file tab: file and mapping stay intact, selection derived as generic
+    view.rerender(<DataImportPage />);
+    await user.click(screen.getByTestId('data-import-tab-import'));
+    expect(screen.getByText('sur.csv')).toBeInTheDocument();
+    expect(screen.getByLabelText('Source format')).toHaveValue('generic');
+    expect(screen.getByLabelText(/Product name/)).toHaveValue('Artículo');
+    expect(screen.getByLabelText(/SKU/)).toHaveValue('Ref');
+  });
+
+  it('recalcula la detección al eliminar un formato en conflicto y al eliminar el formato detectado estando en genérico', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-a',
+        name: 'Formato A',
+        signature: ['Artículo', 'Ref'],
+        mapping: { name: 'Artículo', sku: 'Ref' },
+        decimalFormat: 'auto',
+        version: 0,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+      {
+        id: 'fmt-b',
+        name: 'Formato B',
+        signature: ['Artículo', 'Ref'],
+        mapping: { name: 'Artículo', sku: 'Ref' },
+        decimalFormat: 'auto',
+        version: 0,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+
+    const view = render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Artículo;Ref\nCafé;S-1\n'], 'ambiguous.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('ambiguous.csv')).toBeInTheDocument();
+    expect(screen.getByLabelText('Source format')).toHaveValue('generic');
+    expect(screen.getByTestId('data-import-mapping-warnings')).toHaveTextContent(
+      'Formato A, Formato B'
+    );
+
+    // Delete Formato B in Saved formats tab -> ambiguity resolves cleanly without leaking saved:<id>
+    await user.click(screen.getByTestId('data-import-tab-formats'));
+    const formatBCard = await screen.findByTestId('saved-import-format-item-fmt-b');
+    await user.click(within(formatBCard).getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    view.rerender(<DataImportPage />);
+    await user.click(screen.getByTestId('data-import-tab-import'));
+    const warningsAfterFirstDelete = screen.queryByTestId('data-import-mapping-warnings');
+    expect(warningsAfterFirstDelete?.textContent ?? '').not.toContain('saved:');
+    expect(warningsAfterFirstDelete?.textContent ?? '').not.toContain('more than one format');
+
+    // Delete remaining Formato A while profileId is still 'generic' -> unknownFormat warning appears
+    await user.click(screen.getByTestId('data-import-tab-formats'));
+    const formatACard = await screen.findByTestId('saved-import-format-item-fmt-a');
+    await user.click(within(formatACard).getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+
+    view.rerender(<DataImportPage />);
+    await user.click(screen.getByTestId('data-import-tab-import'));
+    expect(screen.getByTestId('data-import-mapping-warnings')).toHaveTextContent(
+      'We did not recognize the file format'
+    );
+  });
+
+  it('invalida la lista y cierra los modales en SavedImportFormatsPanel ante STALE_VERSION, NOT_FOUND y cierre durante borrado', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-panel',
+        name: 'Sucursal Este',
+        signature: ['Artículo', 'Ref'],
+        mapping: { name: 'Artículo', sku: 'Ref' },
+        decimalFormat: 'auto',
+        version: 1,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+    mocks.updateFormatHandler = (_input, options) => {
+      options.onError?.({ data: { errorCode: 'STALE_VERSION' }, message: 'Stale version' });
+    };
+
+    const view = render(<DataImportPage />);
+    await user.click(screen.getByTestId('data-import-tab-formats'));
+    expect(await screen.findByTestId('saved-import-formats-panel')).toBeInTheDocument();
+
+    // Rename fails with STALE_VERSION -> invalidates query and closes modal
+    await user.click(screen.getByRole('button', { name: 'Rename' }));
+    const renameInput = screen.getByLabelText('Format name');
+    await user.clear(renameInput);
+    await user.type(renameInput, 'Sucursal Este v2');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(mocks.invalidateSavedFormats).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText('Format name')).not.toBeInTheDocument();
+
+    // Delete fails with PRODUCT_IMPORT_FORMAT_NOT_FOUND -> invalidates query and closes modal
+    mocks.deleteFormatHandler = (_input, options) => {
+      options.onError?.({
+        data: { errorCode: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND' },
+        message: 'Not found',
+      });
+    };
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    expect(mocks.invalidateSavedFormats).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Pending delete blocks closing ConfirmModal and preserves the format name in the success toast
+    let resolvePendingDelete: (() => Promise<void>) | null = null;
+    mocks.deleteFormatHandler = (input, options) => {
+      mocks.deleteFormatPending = true;
+      resolvePendingDelete = async () => {
+        mocks.deleteFormatPending = false;
+        mocks.savedFormats = [];
+        await options.onSuccess?.({ deleted: true, id: (input as { id: string }).id });
+      };
+    };
+
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    view.rerender(<DataImportPage />);
+
+    // Attempt to dismiss via Escape while pending -> dialog stays open
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    await act(async () => {
+      await resolvePendingDelete!();
+    });
+    view.rerender(<DataImportPage />);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith({
+      title: 'Format “Sucursal Este” deleted',
+    });
+  });
+
+  it('muestra el aviso de conflicto al actualizar un formato con encabezados solapados', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-conflict-upd',
+        name: 'Sucursal Oeste',
+        signature: ['Artículo', 'Ref', 'Precio'],
+        mapping: { name: 'Artículo', sku: 'Ref', price: 'Precio' },
+        decimalFormat: 'auto',
+        version: 0,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+    mocks.updateFormatHandler = (input, options) => {
+      const payload = input as {
+        id: string;
+        version: number;
+        decimalFormat?: 'auto' | 'dot' | 'comma';
+      };
+      const updated: SavedProductImportFormat = {
+        ...mocks.savedFormats[0]!,
+        decimalFormat: payload.decimalFormat ?? 'auto',
+        version: payload.version + 1,
+      };
+      mocks.savedFormats = [updated];
+      options.onSuccess?.({
+        format: updated,
+        signatureConflicts: [{ kind: 'saved', id: 'other-fmt', name: 'Otro formato' }],
+      });
+    };
+
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Artículo;Ref;Precio\nCafé;O-1;5000\n'], 'oeste.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('oeste.csv')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Number format'), 'dot');
+    await user.click(screen.getByRole('button', { name: 'Update format' }));
+
+    expect(mocks.toastSuccess).toHaveBeenCalledWith({
+      title:
+        'Format “Sucursal Oeste” updated. Its headers overlap another format; review files matching both.',
+    });
+  });
+
+  it('muestra error localizado y bloquea el guardado cuando se asigna una columna solo de símbolos o encabezados de más de 500 caracteres', async () => {
+    const user = userEvent.setup();
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Nombre,SKU,%\nCafe,S1,19\n'], 'symbols.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('symbols.csv')).toBeInTheDocument();
+
+    // Open mapping selectors and map Tax rate to symbol-only column '%'
+    await user.click(screen.getByRole('button', { name: 'Review mapping' }));
+    await user.selectOptions(screen.getByLabelText('Tax rate'), '%');
+
+    await user.click(screen.getByRole('button', { name: 'Save as format' }));
+    const dialog = await screen.findByRole('dialog');
+    const alert = within(dialog).getByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Mapped columns must include at least one letter or number to save a format (%).'
+    );
+    expect(alert.textContent).not.toContain('Mapped headers must include');
+
+    await user.type(within(dialog).getByLabelText('Format name'), 'Con porcentaje');
+    expect(within(dialog).getByRole('button', { name: 'Save format' })).toBeDisabled();
+    expect(mocks.createFormatMutate).not.toHaveBeenCalled();
+
+    // Close modal and verify >500-char header is also blocked cleanly with localized message
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Start over' }));
+    const longHeader = 'A'.repeat(501);
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File([`Nombre,SKU,${longHeader}\nCafe,S1,1\n`], 'long-header.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('long-header.csv')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save as format' }));
+    const longDialog = await screen.findByRole('dialog');
+    expect(within(longDialog).getByRole('alert')).toHaveTextContent(
+      'File headers cannot exceed 500 characters when saving a format.'
+    );
+    expect(within(longDialog).getByRole('button', { name: 'Save format' })).toBeDisabled();
+    expect(mocks.createFormatMutate).not.toHaveBeenCalled();
+
+    // Update format also blocks symbol-only mapped header with localized error toast
+    await user.click(within(longDialog).getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: 'Start over' }));
+    mocks.savedFormats = [
+      {
+        id: 'fmt-sym-upd',
+        name: 'Formato con símbolo',
+        signature: ['Nombre', 'SKU', '%'],
+        mapping: { name: 'Nombre', sku: 'SKU' },
+        decimalFormat: 'auto',
+        version: 0,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Nombre,SKU,%\nCafe,S1,19\n'], 'symbols-upd.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('symbols-upd.csv')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Review mapping' }));
+    await user.selectOptions(screen.getByLabelText('Tax rate'), '%');
+    await user.click(screen.getByRole('button', { name: 'Update format' }));
+    expect(mocks.updateFormatMutate).not.toHaveBeenCalled();
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Could not update format',
+        description:
+          'Mapped columns must include at least one letter or number to save a format (%). Rename or unmap those columns before saving.',
+      })
+    );
+  });
+
+  it('invalida la lista de formatos guardados cuando actualizar desde el flujo falla con PRODUCT_IMPORT_FORMAT_NOT_FOUND', async () => {
+    const user = userEvent.setup();
+    mocks.savedFormats = [
+      {
+        id: 'fmt-deleted-remote',
+        name: 'Sucursal Norte',
+        signature: ['Artículo', 'Ref', 'Precio'],
+        mapping: { name: 'Artículo', sku: 'Ref', price: 'Precio' },
+        decimalFormat: 'auto',
+        version: 1,
+        createdAt: '2026-08-01T00:00:00.000Z',
+        updatedAt: '2026-08-01T00:00:00.000Z',
+      },
+    ];
+    mocks.updateFormatHandler = (_input, options) => {
+      options.onError?.({
+        data: { errorCode: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND' },
+        message: 'Not found',
+      });
+    };
+
+    render(<DataImportPage />);
+    await user.click(screen.getByRole('radio', { name: /Demo data/ }));
+    await user.upload(
+      screen.getByLabelText('Choose CSV or Excel'),
+      new File(['Artículo;Ref;Precio\nCafé;N-1;5000\n'], 'norte.csv', { type: 'text/csv' })
+    );
+    expect(await screen.findByText('norte.csv')).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText('Number format'), 'dot');
+    await user.click(screen.getByRole('button', { name: 'Update format' }));
+    expect(mocks.invalidateSavedFormats).toHaveBeenCalledTimes(1);
   });
 });

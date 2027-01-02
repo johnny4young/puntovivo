@@ -11,6 +11,8 @@ export type ProductImportPreviewRow = ProductImportPreview['rows'][number];
 export type ProductImportReport = RouterOutputs['launchMigration']['importProducts'];
 export type ProductImportIssue = ProductImportPreviewRow['issues'][number];
 export type ImportDecimalFormat = 'auto' | 'dot' | 'comma';
+export type SavedProductImportFormatItem =
+  RouterOutputs['launchMigration']['listProductImportFormats']['items'][number];
 
 export type CustomerImportPreview = RouterOutputs['launchMigration']['previewCustomers'];
 export type CustomerImportReport = RouterOutputs['launchMigration']['importCustomers'];

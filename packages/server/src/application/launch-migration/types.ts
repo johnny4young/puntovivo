@@ -1,6 +1,9 @@
 /** -123b — Structural context and result types for launch imports. */
 import type { DatabaseInstance } from '../../db/index.js';
 import type { UserRole } from '@puntovivo/shared/roles';
+import { PRODUCT_IMPORT_FIELDS, type ProductImportField } from '@puntovivo/shared/product-import';
+
+export { PRODUCT_IMPORT_FIELDS, type ProductImportField };
 
 export interface LaunchMigrationContext {
   db: DatabaseInstance;
@@ -10,26 +13,6 @@ export interface LaunchMigrationContext {
   envelope?: { operationId: string; idempotencyKey?: string } | null;
   deviceId?: string | null;
 }
-
-export const PRODUCT_IMPORT_FIELDS = [
-  'name',
-  'sku',
-  'description',
-  'barcode',
-  'unit',
-  'price',
-  'price2',
-  'price3',
-  'cost',
-  'stock',
-  'minStock',
-  'taxName',
-  'taxRate',
-  'tracksStock',
-  'tracksLots',
-] as const;
-
-export type ProductImportField = (typeof PRODUCT_IMPORT_FIELDS)[number];
 
 export type ProductImportIssueCode =
   | 'required'

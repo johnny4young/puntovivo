@@ -1398,6 +1398,18 @@
     "output": "inferred"
   },
   {
+    "path": "launchMigration.createProductImportFormat",
+    "kind": "mutation",
+    "input": "object{decimalFormat?:enum(\"auto\"|\"dot\"|\"comma\"),headers:array<string[minLength=1,maxLength=500]>[minItems=1,maxItems=50],mapping:object{barcode?:string[minLength=1,maxLength=500],cost?:string[minLength=1,maxLength=500],description?:string[minLength=1,maxLength=500],minStock?:string[minLength=1,maxLength=500],name:string[minLength=1,maxLength=500],price?:string[minLength=1,maxLength=500],price2?:string[minLength=1,maxLength=500],price3?:string[minLength=1,maxLength=500],sku:string[minLength=1,maxLength=500],stock?:string[minLength=1,maxLength=500],taxName?:string[minLength=1,maxLength=500],taxRate?:string[minLength=1,maxLength=500],tracksLots?:string[minLength=1,maxLength=500],tracksStock?:string[minLength=1,maxLength=500],unit?:string[minLength=1,maxLength=500]},name:string[minLength=1,maxLength=120]}",
+    "output": "inferred"
+  },
+  {
+    "path": "launchMigration.deleteProductImportFormat",
+    "kind": "mutation",
+    "input": "object{id:string[minLength=1,maxLength=64]}",
+    "output": "inferred"
+  },
+  {
     "path": "launchMigration.importCustomerBalances",
     "kind": "mutation",
     "input": "object{confirmedRealData:literal(true),dataMode:literal(\"real\"),decimalFormat?:enum(\"auto\"|\"dot\"|\"comma\"),previewHash:string,rows:array<object>[minItems=1,maxItems=500],sourceName:string[minLength=1,maxLength=240]}",
@@ -1434,6 +1446,12 @@
     "output": "inferred"
   },
   {
+    "path": "launchMigration.listProductImportFormats",
+    "kind": "query",
+    "input": "void",
+    "output": "inferred"
+  },
+  {
     "path": "launchMigration.previewCustomerBalances",
     "kind": "mutation",
     "input": "object{dataMode:enum(\"demo\"|\"real\"),decimalFormat?:enum(\"auto\"|\"dot\"|\"comma\"),rows:array<object>[minItems=1,maxItems=500],sourceName:string[minLength=1,maxLength=240]}",
@@ -1467,6 +1485,12 @@
     "path": "launchMigration.previewProviders",
     "kind": "mutation",
     "input": "object{dataMode:enum(\"demo\"|\"real\"),rows:array<object>[minItems=1,maxItems=500],sourceName:string[minLength=1,maxLength=240]}",
+    "output": "inferred"
+  },
+  {
+    "path": "launchMigration.updateProductImportFormat",
+    "kind": "mutation",
+    "input": "object{decimalFormat?:enum(\"auto\"|\"dot\"|\"comma\"),headers?:array<string[minLength=1,maxLength=500]>[minItems=1,maxItems=50],id:string[minLength=1,maxLength=64],mapping?:object{barcode?:string[minLength=1,maxLength=500],cost?:string[minLength=1,maxLength=500],description?:string[minLength=1,maxLength=500],minStock?:string[minLength=1,maxLength=500],name:string[minLength=1,maxLength=500],price?:string[minLength=1,maxLength=500],price2?:string[minLength=1,maxLength=500],price3?:string[minLength=1,maxLength=500],sku:string[minLength=1,maxLength=500],stock?:string[minLength=1,maxLength=500],taxName?:string[minLength=1,maxLength=500],taxRate?:string[minLength=1,maxLength=500],tracksLots?:string[minLength=1,maxLength=500],tracksStock?:string[minLength=1,maxLength=500],unit?:string[minLength=1,maxLength=500]},name?:string[minLength=1,maxLength=120],version:integer[min=0,max=9007199254740991]}",
     "output": "inferred"
   },
   {

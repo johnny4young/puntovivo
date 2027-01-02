@@ -1,0 +1,70 @@
+{
+  "server": {
+    "PRODUCT_IMPORT_FORMAT_NOT_FOUND": "The saved import format no longer exists.",
+    "PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE": "A saved import format with this name already exists.",
+    "PRODUCT_IMPORT_FORMAT_LIMIT_REACHED": "You have reached the maximum of 100 saved import formats."
+  },
+  "tabs": {
+    "ariaLabel": "Data import sections",
+    "import": "Import file",
+    "savedFormats": "Saved formats"
+  },
+  "profiles": {
+    "groups": {
+      "builtIn": "Built-in formats",
+      "saved": "Saved formats"
+    },
+    "savedDetected": "Saved format detected",
+    "savedDetails": "Signature columns: {{headers}}."
+  },
+  "warnings": {
+    "formatsLoadError": "Saved formats could not be loaded. Auto-detection is paused; review the mapping before continuing.",
+    "ambiguousFormat": "This file matches more than one format ({{formats}}). Review and select the mapping before continuing."
+  },
+  "actions": {
+    "saveAsFormat": "Save as format",
+    "updateFormat": "Update format",
+    "save": "Save format",
+    "saving": "Saving…",
+    "rename": "Rename",
+    "delete": "Delete",
+    "confirmUpdate": "Overwrite format"
+  },
+  "saveModal": {
+    "title": "Save import format",
+    "nameLabel": "Format name",
+    "namePlaceholder": "Mónica – downtown branch",
+    "signatureLabel": "Headers saved for auto-detection",
+    "conflictWarning": "These headers overlap with {{formats}}. When a file matches more than one format, Puntovivo requires manual review."
+  },
+  "saveValidation": {
+    "symbolOnlyMappedHeader": "Mapped columns must include at least one letter or number to save a format ({{headers}}). Rename or unmap those columns before saving.",
+    "headerTooLong": "File headers cannot exceed {{max}} characters when saving a format."
+  },
+  "updateConfirm": {
+    "title": "Update saved format",
+    "message": "The current file omits some columns from the saved format ({{columns}}). Continuing will remove them from the format."
+  },
+  "manage": {
+    "title": "Saved formats",
+    "emptyTitle": "No saved formats yet",
+    "emptyDescription": "Map columns under Import file and select Save as format to reuse that configuration.",
+    "columnsLabel": "Mapped columns",
+    "signatureLabel": "Header signature",
+    "decimalLabel": "Number format",
+    "renameTitle": "Rename format",
+    "deleteTitle": "Delete saved format",
+    "deleteMessage": "Delete “{{name}}”? Future files with these headers will require manual review again."
+  },
+  "toast": {
+    "saved": "Format “{{name}}” saved",
+    "savedWithConflict": "Format “{{name}}” saved. Its headers overlap another format; review files matching both.",
+    "updated": "Format “{{name}}” updated",
+    "updatedWithConflict": "Format “{{name}}” updated. Its headers overlap another format; review files matching both.",
+    "renamed": "Format renamed to “{{name}}”",
+    "deleted": "Format “{{name}}” deleted",
+    "saveError": "Could not save format",
+    "updateError": "Could not update format",
+    "deleteError": "Could not delete format"
+  }
+}

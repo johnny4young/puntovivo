@@ -1,0 +1,70 @@
+{
+  "server": {
+    "PRODUCT_IMPORT_FORMAT_NOT_FOUND": "El formato de importación guardado ya no existe.",
+    "PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE": "Ya existe un formato de importación guardado con ese nombre.",
+    "PRODUCT_IMPORT_FORMAT_LIMIT_REACHED": "Se alcanzó el máximo de 100 formatos de importación guardados."
+  },
+  "tabs": {
+    "ariaLabel": "Secciones de importación de datos",
+    "import": "Importar archivo",
+    "savedFormats": "Formatos guardados"
+  },
+  "profiles": {
+    "groups": {
+      "builtIn": "Formatos incluidos",
+      "saved": "Formatos guardados"
+    },
+    "savedDetected": "Formato guardado detectado",
+    "savedDetails": "Columnas de la huella: {{headers}}."
+  },
+  "warnings": {
+    "formatsLoadError": "No se pudieron cargar los formatos guardados. La detección automática se pausó; revise la asignación antes de continuar.",
+    "ambiguousFormat": "Este archivo coincide con más de un formato ({{formats}}). Revise y elija la asignación antes de continuar."
+  },
+  "actions": {
+    "saveAsFormat": "Guardar como formato",
+    "updateFormat": "Actualizar formato",
+    "save": "Guardar formato",
+    "saving": "Guardando…",
+    "rename": "Renombrar",
+    "delete": "Eliminar",
+    "confirmUpdate": "Sobrescribir formato"
+  },
+  "saveModal": {
+    "title": "Guardar formato de importación",
+    "nameLabel": "Nombre del formato",
+    "namePlaceholder": "Mónica – sucursal centro",
+    "signatureLabel": "Encabezados guardados para la detección automática",
+    "conflictWarning": "Estos encabezados se cruzan con {{formats}}. Si un archivo coincide con más de un formato, Puntovivo pedirá revisión manual."
+  },
+  "saveValidation": {
+    "symbolOnlyMappedHeader": "Las columnas asignadas deben incluir al menos una letra o un número para guardar un formato ({{headers}}). Renombre o quite la asignación de esas columnas antes de guardar.",
+    "headerTooLong": "Los encabezados del archivo no pueden superar los {{max}} caracteres al guardar un formato."
+  },
+  "updateConfirm": {
+    "title": "Actualizar formato guardado",
+    "message": "El archivo actual no incluye algunas columnas del formato guardado ({{columns}}). Si continúa, esas columnas se quitarán del formato."
+  },
+  "manage": {
+    "title": "Formatos guardados",
+    "emptyTitle": "Aún no hay formatos guardados",
+    "emptyDescription": "Asigne las columnas en Importar archivo y pulse Guardar como formato para reutilizar esa configuración.",
+    "columnsLabel": "Columnas asignadas",
+    "signatureLabel": "Huella de encabezados",
+    "decimalLabel": "Formato numérico",
+    "renameTitle": "Renombrar formato",
+    "deleteTitle": "Eliminar formato guardado",
+    "deleteMessage": "¿Desea eliminar «{{name}}»? Los archivos futuros con estos encabezados volverán a requerir revisión manual."
+  },
+  "toast": {
+    "saved": "Formato «{{name}}» guardado",
+    "savedWithConflict": "Formato «{{name}}» guardado. Sus encabezados se cruzan con otro formato; revise los archivos que coincidan con ambos.",
+    "updated": "Formato «{{name}}» actualizado",
+    "updatedWithConflict": "Formato «{{name}}» actualizado. Sus encabezados se cruzan con otro formato; revise los archivos que coincidan con ambos.",
+    "renamed": "Formato renombrado a «{{name}}»",
+    "deleted": "Formato «{{name}}» eliminado",
+    "saveError": "No se pudo guardar el formato",
+    "updateError": "No se pudo actualizar el formato",
+    "deleteError": "No se pudo eliminar el formato"
+  }
+}

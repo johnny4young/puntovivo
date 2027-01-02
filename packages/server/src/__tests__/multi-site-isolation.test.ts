@@ -1066,6 +1066,8 @@ describe('Multi-site device pairing & x-site-id enforcement', () => {
       /^(auth|companies|countries|identificationTypes|personTypes|regimeTypes|clientTypes|commercialActivities|departments|cities|logos|providers|units|vatRates|categories|products|customers|locations|sites|sync|quotations|receiptTemplates|auditLogs|users|ai|fiscalSettings|modules|registerZones|events|authority|paymentSettings|whatsNew|operations|managerApprovals|transfers|reports\.fiscal|workforce\.(shiftSwaps|availability|payroll))\./;
     const single = new Set([
       'externalOrders.receive',
+      'launchMigration.deleteProductImportFormat',
+      'launchMigration.updateProductImportFormat',
       'pharmacy.affectedSales',
       'pharmacy.approveEvidence',
       'pharmacy.closeRecall',

@@ -310,6 +310,12 @@ export const SERVER_ERROR_CODES_A = {
   PRODUCT_BUNDLE_TRACKS_STOCK: 'PRODUCT_BUNDLE_TRACKS_STOCK',
   /** A combo component must stay a plain stock product without lot or serial custody. */
   PRODUCT_BUNDLE_COMPONENT_CUSTODY: 'PRODUCT_BUNDLE_COMPONENT_CUSTODY',
+  /** Saved product import format id does not exist for this tenant. */
+  PRODUCT_IMPORT_FORMAT_NOT_FOUND: 'PRODUCT_IMPORT_FORMAT_NOT_FOUND',
+  /** Another saved product import format already uses this normalized name. */
+  PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE: 'PRODUCT_IMPORT_FORMAT_NAME_DUPLICATE',
+  /** Tenant has reached the maximum number of saved product import formats. */
+  PRODUCT_IMPORT_FORMAT_LIMIT_REACHED: 'PRODUCT_IMPORT_FORMAT_LIMIT_REACHED',
 
   // --- pharmacy policy, evidence and lot safety ---
   /** A medicine must use stock + lot tracking and cannot use serial tracking. */
