@@ -1,33 +1,49 @@
 //! Transactional purchasing and purchase-order mutations:
 //! - `orders.{create,submitDraft,void}`
-//! - `purchases.create` (aggregate retail fast path)
-//! - `purchases.createFromOrder` (aggregate full/partial receipt fast path)
+//! - `purchases.{create,createFromOrder,returnPurchase,void}`
 //!
-//! Lot-tracked and serialized receipts delegate cleanly to upstream Fastify
-//! before reserving the idempotency key so lot/serial custody stays single-sourced.
+//! Handles aggregate, lot-tracked, and serialized stock natively with full
+//! integer-cent valuation, pharmacy lot-event/recall custody, and FNE ledger parity.
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::Utc;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{
     Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
 };
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::audit::{AuditAnchorKey, WriteAuditLogArgs, write_audit_log_in_tx};
-use crate::dashboard::parse_supported_timezone;
 use crate::idempotency::{CommandIdentity, IdempotencyLookup, complete_command_in_tx};
 use crate::inventory::ensure_inventory_balances_for_site_in_tx;
+use crate::inventory_lots::{
+    ExactLotAllocation, InventoryLotsError, ReceiveInventoryLotParams,
+    consume_exact_inventory_lots_in_tx, enqueue_inventory_lot_snapshots_in_tx,
+    receive_inventory_lot_in_tx,
+};
 use crate::inventory_write::{
-    InventoryWriteError, ValueDeltaCents, apply_inventory_balance_delta_in_tx,
+    InventoryWriteError, ValueDeltaCents, apply_inventory_balance_delta_full_in_tx,
     assert_aggregate_stock_mutation_allowed, ensure_primary_inventory_balance_snapshot,
-    get_product_stock_total_in_tx, get_site_on_hand_in_tx, plan_receipt_reversal_cents,
-    prepare_product_receipt_in_tx, read_product_valuation,
+    from_cents_f64, get_product_stock_total_in_tx, get_site_on_hand_in_tx,
+    plan_receipt_reversal_cents, prepare_product_receipt_in_tx, read_product_valuation,
     resolve_write_site_id_or_reject_multi_site, round_quantity, settle_debited_balance,
     sync_catalog_cost_from_pools_in_tx, to_cents_i128,
 };
-use crate::locale::resolve_tenant_locale;
+use crate::locale::{
+    BusinessClockError, assert_tenant_business_clock_current, resolve_tenant_business_clock,
+};
 use crate::money::round_money;
+use crate::pharmacy::{
+    InventoryLotEventSnapshot, PharmacyCommandMeta, PharmacyError,
+    read_lot_events_page_newest_first, write_inventory_lot_event_in_tx,
+};
+use crate::pharmacy_compliance::{
+    FneLedgerMovement, FneLedgerScope, append_fne_ledger_entries_in_tx,
+    find_effective_fne_authorization,
+};
+use crate::product_serials::normalize_serial_number;
 use crate::provider_payables::find_linked_payable_invoice_id;
 use crate::purchasing::{
     OrderDetailRecord, PurchaseDetailRecord, get_order_record, get_purchase_record,
@@ -37,10 +53,16 @@ use crate::sync::{EnqueueSyncArgs, enqueue_sync_in_tx};
 use crate::{DbError, nanoid_21, now_iso_utc};
 
 const QUANTITY_EPSILON: f64 = 1e-6;
+const STOCK_EPSILON: f64 = 1e-9;
 
 #[derive(Debug)]
 pub enum PurchasingWriteError {
     NotFound(String),
+    NotFoundWithCode {
+        error_code: &'static str,
+        message: String,
+        details: Option<Value>,
+    },
     BadRequest {
         error_code: Option<&'static str>,
         message: String,
@@ -71,6 +93,126 @@ impl From<DbError> for PurchasingWriteError {
 impl From<rusqlite::Error> for PurchasingWriteError {
     fn from(value: rusqlite::Error) -> Self {
         Self::Db(DbError::from(value))
+    }
+}
+
+impl From<BusinessClockError> for PurchasingWriteError {
+    fn from(err: BusinessClockError) -> Self {
+        match err {
+            BusinessClockError::InvalidTimezone => Self::PreconditionFailed {
+                error_code: "TENANT_TIMEZONE_INVALID",
+                message: "Tenant business timezone is unsupported".to_string(),
+            },
+            BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => {
+                Self::Conflict {
+                    error_code: Some("STALE_VERSION"),
+                    message: "Tenant business clock changed before transaction acquired"
+                        .to_string(),
+                    details: None,
+                }
+            }
+            BusinessClockError::Db(e) => Self::Db(e),
+        }
+    }
+}
+
+impl From<InventoryLotsError> for PurchasingWriteError {
+    fn from(err: InventoryLotsError) -> Self {
+        match err {
+            InventoryLotsError::NotFound {
+                error_code,
+                message,
+                details,
+            } => Self::NotFoundWithCode {
+                error_code,
+                message,
+                details,
+            },
+            InventoryLotsError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            InventoryLotsError::Forbidden {
+                error_code,
+                message,
+            } => Self::Forbidden {
+                error_code: Some(error_code),
+                message,
+            },
+            InventoryLotsError::Conflict {
+                error_code,
+                message,
+                details,
+            } => Self::Conflict {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            InventoryLotsError::PreconditionFailed {
+                error_code,
+                message,
+            } => Self::PreconditionFailed {
+                error_code,
+                message,
+            },
+            InventoryLotsError::Db(e) => Self::Db(e),
+        }
+    }
+}
+
+impl From<PharmacyError> for PurchasingWriteError {
+    fn from(err: PharmacyError) -> Self {
+        match err {
+            PharmacyError::NotFound {
+                error_code,
+                message,
+                details,
+            } => Self::NotFoundWithCode {
+                error_code,
+                message,
+                details,
+            },
+            PharmacyError::BadRequest {
+                error_code,
+                message,
+                details,
+            } => Self::BadRequest {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            PharmacyError::Forbidden {
+                error_code,
+                message,
+                ..
+            } => Self::Forbidden {
+                error_code: Some(error_code),
+                message,
+            },
+            PharmacyError::Conflict {
+                error_code,
+                message,
+                details,
+            } => Self::Conflict {
+                error_code: Some(error_code),
+                message,
+                details,
+            },
+            PharmacyError::PreconditionFailed {
+                error_code,
+                message,
+                ..
+            } => Self::PreconditionFailed {
+                error_code,
+                message,
+            },
+            PharmacyError::Db(e) => Self::Db(e),
+        }
     }
 }
 
@@ -110,6 +252,590 @@ impl From<InventoryWriteError> for PurchasingWriteError {
             InventoryWriteError::Db(e) => Self::Db(e),
         }
     }
+}
+
+// ============================================================================
+// Shared lot/serial/pharmacy helpers (also reused by `transfers`)
+// ============================================================================
+
+pub(crate) fn partition_inventory_value_cents(
+    total_cents: i128,
+    quantities: &[f64],
+) -> Option<Vec<i128>> {
+    if total_cents < 0 {
+        return None;
+    }
+    if quantities.is_empty() {
+        return if total_cents == 0 {
+            Some(Vec::new())
+        } else {
+            None
+        };
+    }
+    for &q in quantities {
+        if !q.is_finite() || round_quantity(q, 12) <= 0.0 {
+            return None;
+        }
+    }
+    let mut remaining_qty = quantities
+        .iter()
+        .fold(0.0_f64, |sum, &q| round_quantity(sum + q, 12));
+    let mut remaining_cents = total_cents;
+    let mut out = Vec::with_capacity(quantities.len());
+    for &q in quantities {
+        let consumed = allocate_inventory_value_cents(remaining_cents, remaining_qty, q)?;
+        remaining_qty = round_quantity(remaining_qty - q, 12);
+        remaining_cents -= consumed;
+        out.push(consumed);
+    }
+    Some(out)
+}
+
+pub(crate) fn is_pharmacy_product_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    product_id: &str,
+) -> Result<bool, DbError> {
+    let found: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM pharmacy_product_profiles
+             WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
+            params![tenant_id, product_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+pub(crate) struct ControlledFneMovement {
+    pub lot_id: Option<String>,
+    pub lot_number: Option<String>,
+    pub movement_type: &'static str,
+    pub quantity_delta: f64,
+    pub notes: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_controlled_stock_movements_in_fne_ledger_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    product_id: &str,
+    business_date: &str,
+    actor_id: &str,
+    occurred_at: &str,
+    movements: &[ControlledFneMovement],
+) -> Result<Vec<String>, PharmacyError> {
+    if movements.is_empty() {
+        return Ok(Vec::new());
+    }
+    let classification: Option<String> = tx
+        .query_row(
+            "SELECT classification FROM pharmacy_product_profiles
+             WHERE tenant_id = ?1 AND product_id = ?2 LIMIT 1",
+            params![tenant_id, product_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(DbError::from)?;
+    if classification.as_deref() != Some("controlled") {
+        return Ok(Vec::new());
+    }
+    let country_code: String = tx
+        .query_row(
+            "SELECT country_code FROM tenant_locale_settings WHERE tenant_id = ?1 LIMIT 1",
+            params![tenant_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(DbError::from)?
+        .unwrap_or_else(|| "CO".to_string())
+        .to_uppercase();
+    let fne_auth = find_effective_fne_authorization(
+        tx,
+        tenant_id,
+        Some(site_id),
+        &country_code,
+        business_date,
+    )?;
+    let fne_auth_id = fne_auth.map(|a| a.id);
+    let fne_rows: Vec<FneLedgerMovement<'_>> = movements
+        .iter()
+        .map(|m| FneLedgerMovement {
+            lot_id: m.lot_id.as_deref(),
+            lot_number: m.lot_number.as_deref(),
+            movement_type: m.movement_type,
+            quantity_delta: m.quantity_delta,
+            fne_authorization_id: fne_auth_id.as_deref(),
+            sale_id: None,
+            evidence_id: None,
+            retained_formula_digest: None,
+            notes: m.notes.as_deref(),
+        })
+        .collect();
+    let ids = append_fne_ledger_entries_in_tx(
+        tx,
+        &FneLedgerScope {
+            tenant_id,
+            site_id,
+            product_id,
+            business_date,
+            actor_id,
+            occurred_at,
+        },
+        &fne_rows,
+    )?;
+    Ok(ids)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RecallOverlay {
+    pub id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TransferLotCustody {
+    pub incoming_status: String,
+    pub recall_overlays: Vec<RecallOverlay>,
+}
+
+pub(crate) fn find_active_recall_overlays_for_lot_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    lot_id: &str,
+    provider_id: Option<&str>,
+) -> Result<Vec<RecallOverlay>, DbError> {
+    let lot: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT l.product_id, p.sanitary_registration_normalized
+             FROM inventory_lots l
+             INNER JOIN pharmacy_product_profiles p
+               ON p.product_id = l.product_id AND p.tenant_id = ?1
+             WHERE l.id = ?2 AND l.tenant_id = ?1
+             LIMIT 1",
+            params![tenant_id, lot_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((product_id, sanitary_reg)) = lot else {
+        return Ok(Vec::new());
+    };
+
+    let mut sql_params: Vec<SqlValue> = vec![
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Text(lot_id.to_string()),
+        SqlValue::Text(product_id),
+    ];
+    let mut clauses = vec![
+        "(scope_type = 'lot' AND lot_id = ?2)".to_string(),
+        "(scope_type = 'product' AND product_id = ?3)".to_string(),
+    ];
+    if let Some(reg) = sanitary_reg.filter(|s| !s.is_empty()) {
+        sql_params.push(SqlValue::Text(reg));
+        clauses.push(format!(
+            "(scope_type = 'sanitary_registration' AND sanitary_registration = ?{})",
+            sql_params.len()
+        ));
+    }
+    if let Some(pid) = provider_id.filter(|s| !s.is_empty()) {
+        sql_params.push(SqlValue::Text(pid.to_string()));
+        clauses.push(format!(
+            "(scope_type = 'provider' AND provider_id = ?{})",
+            sql_params.len()
+        ));
+    }
+    let scope_expr = clauses.join(" OR ");
+    let mut stmt = tx.prepare(&format!(
+        "SELECT id, reason FROM pharmacy_recalls
+         WHERE tenant_id = ?1 AND status = 'active' AND ({scope_expr})
+         ORDER BY initiated_at ASC, id ASC"
+    ))?;
+    let rows = stmt
+        .query_map(params_from_iter(sql_params.iter()), |r| {
+            Ok(RecallOverlay {
+                id: r.get(0)?,
+                reason: r.get(1)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub(crate) fn resolve_transfer_lot_custody_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    source_lot_id: &str,
+) -> Result<TransferLotCustody, PharmacyError> {
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM inventory_lots WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![source_lot_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(DbError::from)?;
+    let Some(status) = status else {
+        return Err(PharmacyError::Conflict {
+            error_code: "LOT_STOCK_INCONSISTENT",
+            message: "Transfer source lot is missing during receipt".to_string(),
+            details: Some(json!({ "lotId": source_lot_id })),
+        });
+    };
+    if status != "recalled" {
+        return Ok(TransferLotCustody {
+            incoming_status: status,
+            recall_overlays: Vec::new(),
+        });
+    }
+
+    let mut recall_ids_newest_first: Vec<String> = Vec::new();
+    let mut underlying_status: Option<String> = None;
+    let mut offset: i64 = 0;
+    'outer: loop {
+        let page = read_lot_events_page_newest_first(tx, tenant_id, source_lot_id, offset)?;
+        if page.is_empty() {
+            break;
+        }
+        let page_len = page.len() as i64;
+        for event in page {
+            if event.next_status != "recalled" {
+                break 'outer;
+            }
+            if event.event_type == "recall"
+                && event.reference_type.as_deref() == Some("pharmacy_recall")
+                && let Some(ref_id) = event.reference_id
+            {
+                recall_ids_newest_first.push(ref_id);
+            }
+            if let Some(prev) = event.previous_status
+                && prev != "recalled"
+            {
+                underlying_status = Some(prev);
+                break 'outer;
+            }
+        }
+        offset += page_len;
+    }
+
+    let mut recall_ids: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for id in recall_ids_newest_first.into_iter().rev() {
+        if seen.insert(id.clone()) {
+            recall_ids.push(id);
+        }
+    }
+
+    let Some(underlying_status) = underlying_status else {
+        return Err(PharmacyError::Conflict {
+            error_code: "PHARMACY_LOT_STATE_INVALID",
+            message: "The recalled transfer lot has no provable recall custody chain".to_string(),
+            details: Some(json!({ "lotId": source_lot_id })),
+        });
+    };
+    if recall_ids.is_empty() {
+        return Err(PharmacyError::Conflict {
+            error_code: "PHARMACY_LOT_STATE_INVALID",
+            message: "The recalled transfer lot has no provable recall custody chain".to_string(),
+            details: Some(json!({ "lotId": source_lot_id })),
+        });
+    }
+
+    let mut recall_by_id: HashMap<String, RecallOverlay> = HashMap::new();
+    for chunk in recall_ids.chunks(500) {
+        let ph: String = (0..chunk.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(tenant_id.to_string())];
+        for id in chunk {
+            p.push(SqlValue::Text(id.clone()));
+        }
+        let mut stmt = tx
+            .prepare(&format!(
+                "SELECT id, reason FROM pharmacy_recalls
+                 WHERE tenant_id = ?1 AND id IN ({ph})"
+            ))
+            .map_err(DbError::from)?;
+        for row in stmt
+            .query_map(params_from_iter(p.iter()), |r| {
+                Ok(RecallOverlay {
+                    id: r.get(0)?,
+                    reason: r.get(1)?,
+                })
+            })
+            .map_err(DbError::from)?
+        {
+            let overlay = row.map_err(DbError::from)?;
+            recall_by_id.insert(overlay.id.clone(), overlay);
+        }
+    }
+
+    let mut recall_overlays = Vec::with_capacity(recall_ids.len());
+    for id in &recall_ids {
+        let Some(overlay) = recall_by_id.remove(id) else {
+            return Err(PharmacyError::Conflict {
+                error_code: "PHARMACY_LOT_STATE_INVALID",
+                message: "The recalled transfer lot references an unavailable recall campaign"
+                    .to_string(),
+                details: Some(json!({ "lotId": source_lot_id })),
+            });
+        };
+        recall_overlays.push(overlay);
+    }
+
+    Ok(TransferLotCustody {
+        incoming_status: underlying_status,
+        recall_overlays,
+    })
+}
+
+pub(crate) fn pharmacy_lot_event_meta<'a>(
+    tenant_id: &'a str,
+    actor_id: &'a str,
+    device_id: &'a str,
+    operation_id: &'a str,
+    idempotency_key: &'a str,
+) -> PharmacyCommandMeta<'a> {
+    PharmacyCommandMeta {
+        tenant_id,
+        site_id: None,
+        actor_id,
+        actor_role: "",
+        device_id,
+        operation_id,
+        idempotency_key,
+        operation_kind: "",
+        reservation_id: "",
+        request_hash: "",
+        identity: CommandIdentity {
+            user_id: actor_id,
+            role: "",
+            session_version: 0,
+            device_identity_version: 0,
+        },
+    }
+}
+
+pub(crate) fn apply_recall_custody_overlays_in_tx(
+    tx: &Transaction<'_>,
+    meta: &PharmacyCommandMeta<'_>,
+    destination_lot_id: &str,
+    recall_overlays: &[RecallOverlay],
+    actor_id: &str,
+    occurred_at: &str,
+) -> Result<String, PharmacyError> {
+    for recall in recall_overlays {
+        struct LotSnap {
+            id: String,
+            site_id: String,
+            product_id: String,
+            on_hand: f64,
+            status: String,
+            sync_version: Option<i64>,
+        }
+        let lot = tx
+            .query_row(
+                "SELECT id, site_id, product_id, on_hand, status, sync_version
+                 FROM inventory_lots WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+                params![destination_lot_id, meta.tenant_id],
+                |r| {
+                    Ok(LotSnap {
+                        id: r.get(0)?,
+                        site_id: r.get(1)?,
+                        product_id: r.get(2)?,
+                        on_hand: r.get(3)?,
+                        status: r.get(4)?,
+                        sync_version: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(DbError::from)?
+            .ok_or_else(|| PharmacyError::Conflict {
+                error_code: "LOT_STOCK_INCONSISTENT",
+                message: "Transfer destination lot disappeared before recall inheritance"
+                    .to_string(),
+                details: Some(json!({ "lotId": destination_lot_id })),
+            })?;
+
+        let existing_link: Option<String> = tx
+            .query_row(
+                "SELECT recall_id FROM pharmacy_recall_lots
+                 WHERE tenant_id = ?1 AND recall_id = ?2 AND lot_id = ?3 LIMIT 1",
+                params![meta.tenant_id, recall.id, lot.id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(DbError::from)?;
+        if existing_link.is_none() {
+            tx.execute(
+                "INSERT INTO pharmacy_recall_lots (
+                    recall_id, lot_id, tenant_id, previous_status, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![recall.id, lot.id, meta.tenant_id, lot.status, occurred_at],
+            )
+            .map_err(DbError::from)?;
+            enqueue_sync_in_tx(
+                tx,
+                &EnqueueSyncArgs {
+                    tenant_id: meta.tenant_id,
+                    entity_type: "pharmacy_recall_lots",
+                    entity_id: &format!("{}:{}", recall.id, lot.id),
+                    operation: "create",
+                    data: &json!({
+                        "recallId": recall.id,
+                        "lotId": lot.id,
+                        "previousStatus": lot.status,
+                    }),
+                    device_id: Some(meta.device_id),
+                    idempotency_key: Some(meta.idempotency_key),
+                    operation_id: Some(meta.operation_id),
+                },
+            )?;
+        } else if lot.status == "recalled" {
+            continue;
+        }
+
+        let next_sv = lot.sync_version.unwrap_or(0) + 1;
+        let changed = match lot.sync_version {
+            Some(sv) => tx
+                .execute(
+                    "UPDATE inventory_lots
+                     SET status = 'recalled', sync_status = 'pending', sync_version = ?1, updated_at = ?2
+                     WHERE id = ?3 AND tenant_id = ?4 AND status = ?5 AND sync_version = ?6",
+                    params![next_sv, occurred_at, lot.id, meta.tenant_id, lot.status, sv],
+                )
+                .map_err(DbError::from)?,
+            None => tx
+                .execute(
+                    "UPDATE inventory_lots
+                     SET status = 'recalled', sync_status = 'pending', sync_version = ?1, updated_at = ?2
+                     WHERE id = ?3 AND tenant_id = ?4 AND status = ?5 AND sync_version IS NULL",
+                    params![next_sv, occurred_at, lot.id, meta.tenant_id, lot.status],
+                )
+                .map_err(DbError::from)?,
+        };
+        if changed != 1 {
+            return Err(PharmacyError::Conflict {
+                error_code: "PHARMACY_LOT_STATE_INVALID",
+                message: "Transfer destination lot changed during recall inheritance".to_string(),
+                details: Some(json!({ "lotId": lot.id, "recallId": recall.id })),
+            });
+        }
+        write_inventory_lot_event_in_tx(
+            tx,
+            meta,
+            &InventoryLotEventSnapshot {
+                tenant_id: meta.tenant_id,
+                site_id: &lot.site_id,
+                product_id: &lot.product_id,
+                lot_id: &lot.id,
+                event_type: "recall",
+                previous_status: Some(&lot.status),
+                next_status: "recalled",
+                quantity_snapshot: lot.on_hand,
+                reason: &recall.reason,
+                reference_type: Some("pharmacy_recall"),
+                reference_id: Some(&recall.id),
+                actor_id,
+                occurred_at,
+            },
+        )?;
+    }
+
+    let final_status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM inventory_lots WHERE id = ?1 AND tenant_id = ?2 LIMIT 1",
+            params![destination_lot_id, meta.tenant_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(DbError::from)?;
+    final_status.ok_or_else(|| PharmacyError::Conflict {
+        error_code: "LOT_STOCK_INCONSISTENT",
+        message: "Transfer destination lot is missing after recall inheritance".to_string(),
+        details: Some(json!({ "lotId": destination_lot_id })),
+    })
+}
+
+pub(crate) fn assert_catalog_stock_mutation_allowed(
+    catalog_type: &str,
+    delta: f64,
+) -> Result<(), InventoryWriteError> {
+    if delta.abs() <= STOCK_EPSILON {
+        return Ok(());
+    }
+    if catalog_type == "variant_parent" {
+        return Err(InventoryWriteError::BadRequest {
+            error_code: Some("PRODUCT_VARIANT_PARENT_NOT_SELLABLE"),
+            message: "A variant matrix parent cannot hold stock".to_string(),
+            details: None,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn is_whole_positive_count(quantity: f64) -> Option<usize> {
+    if !quantity.is_finite() || quantity <= 0.0 || quantity.fract() != 0.0 {
+        return None;
+    }
+    if quantity > (usize::MAX as f64) {
+        return None;
+    }
+    Some(quantity as usize)
+}
+
+pub(crate) struct SerialSyncRow {
+    pub id: String,
+    pub tenant_id: String,
+    pub current_site_id: String,
+    pub product_id: String,
+    pub source_purchase_item_id: Option<String>,
+    pub serial_number: String,
+    pub status: String,
+    pub custody_version: i64,
+    pub stock_status_before_missing: Option<String>,
+    pub sale_item_id: Option<String>,
+    pub unit_cost: f64,
+    pub warranty_expires_at: Option<String>,
+    pub received_at: String,
+    pub sold_at: Option<String>,
+    pub returned_at: Option<String>,
+    pub notes: Option<String>,
+    pub sync_version: Option<i64>,
+    pub created_at: String,
+}
+
+pub(crate) fn serial_row_to_sync_json(
+    row: &SerialSyncRow,
+    next_site_id: &str,
+    next_status: &str,
+    next_sync_version: i64,
+    updated_at: &str,
+) -> Value {
+    json!({
+        "id": row.id,
+        "tenantId": row.tenant_id,
+        "currentSiteId": next_site_id,
+        "productId": row.product_id,
+        "sourcePurchaseItemId": row.source_purchase_item_id,
+        "serialNumber": row.serial_number,
+        "status": next_status,
+        "custodyVersion": row.custody_version,
+        "stockStatusBeforeMissing": row.stock_status_before_missing,
+        "saleItemId": row.sale_item_id,
+        "unitCost": row.unit_cost,
+        "warrantyExpiresAt": row.warranty_expires_at,
+        "receivedAt": row.received_at,
+        "soldAt": row.sold_at,
+        "returnedAt": row.returned_at,
+        "notes": row.notes,
+        "syncStatus": "pending",
+        "syncVersion": next_sync_version,
+        "createdAt": row.created_at,
+        "updatedAt": updated_at,
+    })
 }
 
 // ============================================================================
@@ -301,20 +1027,6 @@ pub fn build_voided_order_notes(existing_notes: Option<&str>, reason: Option<&st
         Some(r) if !r.is_empty() => format!("{prefix}Voided: {r}"),
         _ => format!("{prefix}Voided"),
     }
-}
-
-fn check_tenant_business_timezone(
-    conn: &Connection,
-    tenant_id: &str,
-) -> Result<(), PurchasingWriteError> {
-    let locale = resolve_tenant_locale(conn, tenant_id)?;
-    if parse_supported_timezone(&locale.timezone).is_none() {
-        return Err(PurchasingWriteError::PreconditionFailed {
-            error_code: "TENANT_TIMEZONE_INVALID",
-            message: "Tenant business timezone is unsupported".to_string(),
-        });
-    }
-    Ok(())
 }
 
 // ============================================================================
@@ -931,70 +1643,974 @@ pub fn void_order_tx(
 }
 
 // ============================================================================
-// Fast-path eligibility checks for purchases.create & purchases.createFromOrder
+// Purchase lot & serial helpers
 // ============================================================================
 
-/// Returns `true` when all referenced products are standard aggregate items
-/// (not lot-tracked and not serial-tracked). Lot/serial receipts fall back to
-/// Fastify before idempotency reservation so lot/serial custody stays single-sourced.
-pub fn are_products_aggregate_only(
-    conn: &Connection,
-    tenant_id: &str,
-    product_ids: &[String],
-) -> Result<bool, DbError> {
-    if product_ids.is_empty() {
-        return Ok(true);
+#[derive(Debug, Clone)]
+pub struct PurchaseLotReceiptInput {
+    pub lot_number: String,
+    pub expires_at: Option<String>,
+    pub base_quantity: f64,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReturnPurchaseLotAllocationInput {
+    pub purchase_item_lot_id: String,
+    pub base_quantity: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolvedReturnLotAllocation {
+    purchase_item_lot_id: String,
+    inventory_lot_id: String,
+    lot_number_snapshot: String,
+    expires_at_snapshot: Option<String>,
+    base_quantity: f64,
+    unit_cost: f64,
+    total_cost_cents: Option<i64>,
+}
+
+fn assert_lot_tracking_matches_provenance(
+    tracks_lots: bool,
+    has_lot_provenance: bool,
+    reference_id: &str,
+) -> Result<(), PurchasingWriteError> {
+    if tracks_lots == has_lot_provenance {
+        return Ok(());
     }
-    let unique: Vec<&String> = product_ids
+    Err(PurchasingWriteError::Conflict {
+        error_code: Some("LOT_STOCK_INCONSISTENT"),
+        message: "Frozen lot provenance does not match the current product tracking mode"
+            .to_string(),
+        details: Some(json!({
+            "referenceId": reference_id,
+            "tracksLots": tracks_lots,
+            "hasLotProvenance": has_lot_provenance,
+        })),
+    })
+}
+
+fn normalize_serial_receipt_numbers(
+    tracks_serials: bool,
+    normalized_quantity: f64,
+    raw_serials: &[String],
+) -> Result<Vec<String>, PurchasingWriteError> {
+    let serials: Vec<String> = raw_serials
         .iter()
-        .collect::<HashSet<_>>()
-        .into_iter()
+        .map(|s| normalize_serial_number(s))
         .collect();
-    let placeholders: String = (0..unique.len())
-        .map(|i| format!("?{}", i + 2))
+    if !tracks_serials {
+        if !serials.is_empty() {
+            return Err(PurchasingWriteError::BadRequest {
+                error_code: Some("PRODUCT_SERIAL_TRACKING_REQUIRED"),
+                message: "Serial numbers can only be supplied for a serialized product".to_string(),
+                details: None,
+            });
+        }
+        return Ok(Vec::new());
+    }
+    let Some(required_count) = is_whole_positive_count(normalized_quantity) else {
+        return Err(PurchasingWriteError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED"),
+            message: "Serialized products must be sold as whole base units".to_string(),
+            details: Some(json!({ "quantity": normalized_quantity })),
+        });
+    };
+    let mut seen = HashSet::with_capacity(serials.len());
+    for s in &serials {
+        if s.is_empty() || !seen.insert(s.as_str()) {
+            return Err(PurchasingWriteError::BadRequest {
+                error_code: Some("PRODUCT_SERIAL_DUPLICATE"),
+                message: "Serial numbers must be non-empty and unique within a receipt".to_string(),
+                details: None,
+            });
+        }
+    }
+    if serials.len() != required_count {
+        return Err(PurchasingWriteError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_SELECTION_REQUIRED"),
+            message: "Provide exactly one serial number per received serialized unit".to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "suppliedCount": serials.len(),
+            })),
+        });
+    }
+    Ok(serials)
+}
+
+fn resolve_lot_receipts(
+    tracks_lots: bool,
+    normalized_quantity: f64,
+    raw_receipts: &[PurchaseLotReceiptInput],
+) -> Result<Vec<PurchaseLotReceiptInput>, PurchasingWriteError> {
+    if !tracks_lots {
+        if !raw_receipts.is_empty() {
+            return Err(PurchasingWriteError::BadRequest {
+                error_code: Some("PRODUCT_LOT_TRACKING_REQUIRED"),
+                message: "Lot receipts can only be supplied for lot-tracked products".to_string(),
+                details: None,
+            });
+        }
+        return Ok(Vec::new());
+    }
+    if raw_receipts.is_empty() {
+        return Err(PurchasingWriteError::BadRequest {
+            error_code: Some("LOT_ALLOCATION_REQUIRED"),
+            message: "Every lot-tracked purchase line requires exact received batches".to_string(),
+            details: None,
+        });
+    }
+    let mut seen = HashSet::with_capacity(raw_receipts.len());
+    let mut allocated = 0.0_f64;
+    let mut normalized = Vec::with_capacity(raw_receipts.len());
+    for r in raw_receipts {
+        let lot_number = r.lot_number.trim().to_string();
+        if !seen.insert(lot_number.clone()) {
+            return Err(PurchasingWriteError::BadRequest {
+                error_code: Some("LOT_ALLOCATION_DUPLICATE"),
+                message: "The same lot number can only appear once on a purchase line".to_string(),
+                details: None,
+            });
+        }
+        allocated = round_quantity(allocated + r.base_quantity, 12);
+        normalized.push(PurchaseLotReceiptInput {
+            lot_number,
+            expires_at: r.expires_at.clone(),
+            base_quantity: r.base_quantity,
+            notes: r
+                .notes
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string),
+        });
+    }
+    if (allocated - normalized_quantity).abs() > QUANTITY_EPSILON {
+        return Err(PurchasingWriteError::BadRequest {
+            error_code: Some("LOT_ALLOCATION_QUANTITY_MISMATCH"),
+            message: "Lot receipt quantities must equal the purchase line base quantity"
+                .to_string(),
+            details: Some(json!({
+                "allocated": allocated,
+                "required": normalized_quantity,
+            })),
+        });
+    }
+    Ok(normalized)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_product_serial_units_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    product_id: &str,
+    serial_numbers: &[String],
+    unit_cost: f64,
+    total_cost_cents: i128,
+    notes: &str,
+    source_purchase_item_id: &str,
+    now: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(), PurchasingWriteError> {
+    if serial_numbers.is_empty() {
+        return Ok(());
+    }
+    let normalized: Vec<String> = serial_numbers
+        .iter()
+        .map(|s| normalize_serial_number(s))
+        .collect();
+    let mut seen = HashSet::with_capacity(normalized.len());
+    for s in &normalized {
+        if s.is_empty() || !seen.insert(s.as_str()) {
+            return Err(PurchasingWriteError::BadRequest {
+                error_code: Some("PRODUCT_SERIAL_DUPLICATE"),
+                message: "Serial numbers must be non-empty and unique within a receipt".to_string(),
+                details: None,
+            });
+        }
+    }
+
+    let ph = (0..normalized.len())
+        .map(|i| format!("?{}", i + 3))
         .collect::<Vec<_>>()
         .join(", ");
-    let mut sql_params: Vec<SqlValue> = vec![SqlValue::Text(tenant_id.to_string())];
-    for pid in unique {
-        sql_params.push(SqlValue::Text(pid.clone()));
+    let mut dup_params: Vec<SqlValue> = vec![
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Text(product_id.to_string()),
+    ];
+    for s in &normalized {
+        dup_params.push(SqlValue::Text(s.clone()));
     }
-    let non_aggregate: Option<i64> = conn
-        .query_row(
-            &format!(
-                "SELECT 1 FROM products
-                 WHERE tenant_id = ?1 AND id IN ({placeholders})
-                   AND (tracks_lots = 1 OR tracks_serials = 1)
-                 LIMIT 1"
-            ),
-            params_from_iter(sql_params.iter()),
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(non_aggregate.is_none())
+    let existing: Vec<String> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT serial_number FROM product_serials
+             WHERE tenant_id = ?1 AND product_id = ?2 AND serial_number IN ({ph})"
+        ))?;
+        stmt.query_map(params_from_iter(dup_params.iter()), |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    if !existing.is_empty() {
+        return Err(PurchasingWriteError::Conflict {
+            error_code: Some("PRODUCT_SERIAL_DUPLICATE"),
+            message: "One or more serial numbers already exist for this product".to_string(),
+            details: Some(json!({ "serialNumbers": existing })),
+        });
+    }
+
+    let unit_weights = vec![1.0_f64; normalized.len()];
+    let partitioned_cents = partition_inventory_value_cents(total_cost_cents, &unit_weights)
+        .ok_or_else(|| PurchasingWriteError::Conflict {
+            error_code: Some("INVENTORY_VALUE_INVALID"),
+            message: "Unable to partition serial receipt carrying value".to_string(),
+            details: None,
+        })?;
+
+    for (serial_number, cents) in normalized.iter().zip(partitioned_cents.iter()) {
+        let serial_unit_cost = from_cents_f64(*cents)?;
+        let _ = unit_cost;
+        let id = nanoid_21();
+        tx.execute(
+            "INSERT INTO product_serials (
+                id, tenant_id, current_site_id, product_id, source_purchase_item_id,
+                serial_number, status, sale_item_id, unit_cost, warranty_expires_at,
+                received_at, sold_at, returned_at, notes, sync_status, sync_version,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'in_stock', NULL, ?7, NULL, ?8, NULL, NULL, ?9, 'pending', 1, ?8, ?8)",
+            params![
+                id,
+                tenant_id,
+                site_id,
+                product_id,
+                source_purchase_item_id,
+                serial_number,
+                serial_unit_cost,
+                now,
+                notes,
+            ],
+        )?;
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serials",
+                entity_id: &id,
+                operation: "create",
+                data: &json!({
+                    "id": id,
+                    "tenantId": tenant_id,
+                    "currentSiteId": site_id,
+                    "productId": product_id,
+                    "sourcePurchaseItemId": source_purchase_item_id,
+                    "serialNumber": serial_number,
+                    "status": "in_stock",
+                    "saleItemId": Value::Null,
+                    "unitCost": serial_unit_cost,
+                    "warrantyExpiresAt": Value::Null,
+                    "receivedAt": now,
+                    "soldAt": Value::Null,
+                    "returnedAt": Value::Null,
+                    "notes": notes,
+                    "syncStatus": "pending",
+                    "syncVersion": 1,
+                    "createdAt": now,
+                    "updatedAt": now,
+                }),
+                device_id: Some(device_id),
+                idempotency_key: Some(idempotency_key),
+                operation_id: Some(operation_id),
+            },
+        )?;
+    }
+    Ok(())
 }
 
-pub fn is_order_aggregate_only(
-    conn: &Connection,
+#[allow(clippy::too_many_arguments)]
+fn return_purchased_product_serials_in_tx(
+    tx: &Transaction<'_>,
     tenant_id: &str,
-    order_id: &str,
-) -> Result<bool, DbError> {
-    let non_aggregate: Option<i64> = conn
-        .query_row(
-            "SELECT 1
-             FROM order_items oi
-             INNER JOIN products p ON p.id = oi.product_id AND p.tenant_id = ?1
-             WHERE oi.order_id = ?2
-               AND (p.tracks_lots = 1 OR p.tracks_serials = 1)
-             LIMIT 1",
-            params![tenant_id, order_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(non_aggregate.is_none())
+    site_id: &str,
+    purchase_item_id: &str,
+    product_id: &str,
+    serial_ids: Option<&[String]>,
+    quantity: f64,
+    now: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<i128, PurchasingWriteError> {
+    let Some(required_count) = is_whole_positive_count(quantity) else {
+        return Err(PurchasingWriteError::BadRequest {
+            error_code: Some("PRODUCT_SERIAL_QUANTITY_WHOLE_REQUIRED"),
+            message: "Serialized products must be sold as whole base units".to_string(),
+            details: Some(json!({ "quantity": quantity })),
+        });
+    };
+
+    let mut sql_params: Vec<SqlValue> = vec![
+        SqlValue::Text(tenant_id.to_string()),
+        SqlValue::Text(site_id.to_string()),
+        SqlValue::Text(product_id.to_string()),
+        SqlValue::Text(purchase_item_id.to_string()),
+    ];
+    let id_clause = if let Some(ids) = serial_ids {
+        let mut unique = HashSet::with_capacity(ids.len());
+        for id in ids {
+            unique.insert(id.as_str());
+        }
+        if unique.len() != required_count || unique.len() != ids.len() {
+            return Err(PurchasingWriteError::BadRequest {
+                error_code: Some("PRODUCT_SERIAL_SELECTION_REQUIRED"),
+                message: "Select exactly one unique serial number per returned unit".to_string(),
+                details: Some(json!({
+                    "requiredCount": required_count,
+                    "selectedCount": unique.len(),
+                })),
+            });
+        }
+        let ph = (0..ids.len())
+            .map(|i| format!("?{}", i + 5))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for id in ids {
+            sql_params.push(SqlValue::Text(id.clone()));
+        }
+        format!("AND id IN ({ph})")
+    } else {
+        String::new()
+    };
+
+    let rows: Vec<SerialSyncRow> = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id, tenant_id, current_site_id, product_id, source_purchase_item_id,
+                    serial_number, status, custody_version, stock_status_before_missing,
+                    sale_item_id, unit_cost, warranty_expires_at, received_at, sold_at,
+                    returned_at, notes, sync_version, created_at
+             FROM product_serials
+             WHERE tenant_id = ?1
+               AND current_site_id = ?2
+               AND product_id = ?3
+               AND source_purchase_item_id = ?4
+               AND status IN ('in_stock', 'returned')
+               {id_clause}"
+        ))?;
+        stmt.query_map(params_from_iter(sql_params.iter()), |r| {
+            Ok(SerialSyncRow {
+                id: r.get(0)?,
+                tenant_id: r.get(1)?,
+                current_site_id: r.get(2)?,
+                product_id: r.get(3)?,
+                source_purchase_item_id: r.get(4)?,
+                serial_number: r.get(5)?,
+                status: r.get(6)?,
+                custody_version: r.get(7)?,
+                stock_status_before_missing: r.get(8)?,
+                sale_item_id: r.get(9)?,
+                unit_cost: r.get(10)?,
+                warranty_expires_at: r.get(11)?,
+                received_at: r.get(12)?,
+                sold_at: r.get(13)?,
+                returned_at: r.get(14)?,
+                notes: r.get(15)?,
+                sync_version: r.get(16)?,
+                created_at: r.get(17)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    if rows.len() != required_count {
+        return Err(PurchasingWriteError::Conflict {
+            error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+            message: "Purchased serial identities are no longer available at the receiving site"
+                .to_string(),
+            details: Some(json!({
+                "requiredCount": required_count,
+                "availableCount": rows.len(),
+            })),
+        });
+    }
+
+    let mut total_cents: i128 = 0;
+    for serial in &rows {
+        let next_sv = serial.sync_version.unwrap_or(0) + 1;
+        let changed = tx.execute(
+            "UPDATE product_serials
+             SET status = 'returned_to_supplier',
+                 sync_status = 'pending',
+                 sync_version = ?1,
+                 updated_at = ?2
+             WHERE id = ?3
+               AND tenant_id = ?4
+               AND current_site_id = ?5
+               AND product_id = ?6
+               AND source_purchase_item_id = ?7
+               AND status IN ('in_stock', 'returned')",
+            params![
+                next_sv,
+                now,
+                serial.id,
+                tenant_id,
+                site_id,
+                product_id,
+                purchase_item_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(PurchasingWriteError::Conflict {
+                error_code: Some("PRODUCT_SERIAL_UNAVAILABLE"),
+                message: "A serialized unit changed while returning it to the supplier".to_string(),
+                details: None,
+            });
+        }
+        let snap = serial_row_to_sync_json(
+            serial,
+            &serial.current_site_id,
+            "returned_to_supplier",
+            next_sv,
+            now,
+        );
+        enqueue_sync_in_tx(
+            tx,
+            &EnqueueSyncArgs {
+                tenant_id,
+                entity_type: "product_serials",
+                entity_id: &serial.id,
+                operation: "update",
+                data: &snap,
+                device_id: Some(device_id),
+                idempotency_key: Some(idempotency_key),
+                operation_id: Some(operation_id),
+            },
+        )?;
+        let unit_cents = to_cents_i128(round_money(serial.unit_cost)).ok_or_else(|| {
+            PurchasingWriteError::Conflict {
+                error_code: Some("INVENTORY_VALUE_INVALID"),
+                message: "Serialized unit cost exceeds exact cent range".to_string(),
+                details: None,
+            }
+        })?;
+        total_cents += unit_cents;
+    }
+
+    let _ = from_cents_f64(total_cents)?;
+    Ok(total_cents)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_purchase_item_lots_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    purchase_item_id: &str,
+    product_id: &str,
+    lot_receipts: &[PurchaseLotReceiptInput],
+    base_unit_cost: f64,
+    total_cost_cents: i128,
+    purchase_number: &str,
+    now: &str,
+    business_date: &str,
+    provider_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<Vec<String>, PurchasingWriteError> {
+    let pharmacy_product = is_pharmacy_product_in_tx(tx, tenant_id, product_id)?;
+    let quantities: Vec<f64> = lot_receipts.iter().map(|r| r.base_quantity).collect();
+    let partitioned_cents = partition_inventory_value_cents(total_cost_cents, &quantities)
+        .ok_or_else(|| PurchasingWriteError::Conflict {
+            error_code: Some("INVENTORY_VALUE_INVALID"),
+            message: "Unable to partition purchase lot carrying value".to_string(),
+            details: None,
+        })?;
+
+    let meta = pharmacy_lot_event_meta(
+        tenant_id,
+        actor_id,
+        device_id,
+        operation_id,
+        idempotency_key,
+    );
+    let default_reason = format!("Purchase {purchase_number}");
+    let mut lot_ids = Vec::with_capacity(lot_receipts.len());
+
+    for (receipt, &lot_cents) in lot_receipts.iter().zip(partitioned_cents.iter()) {
+        let lot_total_cost = from_cents_f64(lot_cents)?;
+        let lot_cents_i64 =
+            i64::try_from(lot_cents).map_err(|_| PurchasingWriteError::Conflict {
+                error_code: Some("INVENTORY_VALUE_INVALID"),
+                message: "Purchase lot carrying value overflow".to_string(),
+                details: None,
+            })?;
+        let mut lot = receive_inventory_lot_in_tx(
+            tx,
+            &ReceiveInventoryLotParams {
+                tenant_id,
+                site_id,
+                product_id,
+                lot_number: &receipt.lot_number,
+                expires_at: receipt.expires_at.as_deref(),
+                quantity: receipt.base_quantity,
+                unit_cost: base_unit_cost,
+                total_cost: Some(lot_total_cost),
+                notes: receipt.notes.as_deref().or(Some(purchase_number)),
+                incoming_status: None,
+                require_exact_expiry: false,
+                now,
+                business_date: Some(business_date),
+            },
+        )?;
+        tx.execute(
+            "INSERT INTO purchase_item_lots (
+                id, tenant_id, purchase_item_id, inventory_lot_id,
+                lot_number_snapshot, expires_at_snapshot, base_quantity,
+                unit_cost, total_cost_cents, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                purchase_item_id,
+                lot.lot_id,
+                receipt.lot_number,
+                lot.expires_at,
+                receipt.base_quantity,
+                base_unit_cost,
+                lot_cents_i64,
+                now,
+            ],
+        )?;
+        if pharmacy_product {
+            let reason = receipt.notes.as_deref().unwrap_or(&default_reason);
+            write_inventory_lot_event_in_tx(
+                tx,
+                &meta,
+                &InventoryLotEventSnapshot {
+                    tenant_id,
+                    site_id,
+                    product_id,
+                    lot_id: &lot.lot_id,
+                    event_type: "activation",
+                    previous_status: lot.previous_status.as_deref(),
+                    next_status: &lot.status,
+                    quantity_snapshot: lot.on_hand,
+                    reason,
+                    reference_type: Some("purchase_item"),
+                    reference_id: Some(purchase_item_id),
+                    actor_id,
+                    occurred_at: now,
+                },
+            )?;
+            let recall_overlays = find_active_recall_overlays_for_lot_in_tx(
+                tx,
+                tenant_id,
+                &lot.lot_id,
+                Some(provider_id),
+            )?;
+            if !recall_overlays.is_empty() {
+                lot.status = apply_recall_custody_overlays_in_tx(
+                    tx,
+                    &meta,
+                    &lot.lot_id,
+                    &recall_overlays,
+                    actor_id,
+                    now,
+                )?;
+            }
+            record_controlled_stock_movements_in_fne_ledger_in_tx(
+                tx,
+                tenant_id,
+                site_id,
+                product_id,
+                business_date,
+                actor_id,
+                now,
+                &[ControlledFneMovement {
+                    lot_id: Some(lot.lot_id.clone()),
+                    lot_number: Some(receipt.lot_number.clone()),
+                    movement_type: "receipt",
+                    quantity_delta: receipt.base_quantity,
+                    notes: Some(reason.to_string()),
+                }],
+            )?;
+        }
+        lot_ids.push(lot.lot_id);
+    }
+
+    Ok(lot_ids)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn return_purchase_item_lots_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    purchase_return_item_id: &str,
+    product_id: &str,
+    allocations: &[ResolvedReturnLotAllocation],
+    now: &str,
+    business_date: &str,
+    actor_id: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(Vec<String>, i128), PurchasingWriteError> {
+    let exact_allocs: Vec<ExactLotAllocation> = allocations
+        .iter()
+        .map(|a| ExactLotAllocation {
+            lot_id: a.inventory_lot_id.clone(),
+            quantity: a.base_quantity,
+        })
+        .collect();
+    let consumed = consume_exact_inventory_lots_in_tx(
+        tx,
+        tenant_id,
+        site_id,
+        product_id,
+        &exact_allocs,
+        now,
+        Some(business_date),
+    )?;
+    let pharmacy_product = is_pharmacy_product_in_tx(tx, tenant_id, product_id)?;
+    let consumed_by_id: HashMap<&str, &_> =
+        consumed.iter().map(|c| (c.lot_id.as_str(), c)).collect();
+    let meta = pharmacy_lot_event_meta(
+        tenant_id,
+        actor_id,
+        device_id,
+        operation_id,
+        idempotency_key,
+    );
+    let mut fne_movements: Vec<ControlledFneMovement> = Vec::new();
+    let mut total_cents: i128 = 0;
+
+    for alloc in allocations {
+        let has_exact_val = match alloc.total_cost_cents {
+            None => false,
+            Some(c) if c < 0 => {
+                return Err(PurchasingWriteError::Conflict {
+                    error_code: Some("INVENTORY_VALUE_INVALID"),
+                    message: "Receipt value cannot be negative".to_string(),
+                    details: None,
+                });
+            }
+            Some(c) => {
+                let _ = from_cents_f64(i128::from(c))?;
+                true
+            }
+        };
+        let Some(&consumed_lot) = consumed_by_id.get(alloc.inventory_lot_id.as_str()) else {
+            return Err(PurchasingWriteError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message:
+                    "A returned purchase lot no longer matches its frozen receipt identity or cost"
+                        .to_string(),
+                details: Some(json!({ "inventoryLotId": alloc.inventory_lot_id })),
+            });
+        };
+        if consumed_lot.lot_number != alloc.lot_number_snapshot
+            || consumed_lot.expires_at != alloc.expires_at_snapshot
+            || (!has_exact_val
+                && round_money(consumed_lot.unit_cost) != round_money(alloc.unit_cost))
+        {
+            return Err(PurchasingWriteError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message:
+                    "A returned purchase lot no longer matches its frozen receipt identity or cost"
+                        .to_string(),
+                details: Some(json!({ "inventoryLotId": alloc.inventory_lot_id })),
+            });
+        }
+        let consumed_cents = to_cents_i128(consumed_lot.total_cost).ok_or_else(|| {
+            PurchasingWriteError::Conflict {
+                error_code: Some("INVENTORY_VALUE_INVALID"),
+                message: "Consumed lot cost exceeds exact cent range".to_string(),
+                details: None,
+            }
+        })?;
+        let consumed_cents_i64 =
+            i64::try_from(consumed_cents).map_err(|_| PurchasingWriteError::Conflict {
+                error_code: Some("INVENTORY_VALUE_INVALID"),
+                message: "Consumed lot cost overflow".to_string(),
+                details: None,
+            })?;
+        total_cents += consumed_cents;
+
+        tx.execute(
+            "INSERT INTO purchase_return_item_lots (
+                id, tenant_id, purchase_return_item_id, purchase_item_lot_id,
+                inventory_lot_id, base_quantity, unit_cost, total_cost_cents, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                nanoid_21(),
+                tenant_id,
+                purchase_return_item_id,
+                alloc.purchase_item_lot_id,
+                alloc.inventory_lot_id,
+                alloc.base_quantity,
+                consumed_lot.unit_cost,
+                consumed_cents_i64,
+                now,
+            ],
+        )?;
+
+        if pharmacy_product {
+            let (next_status, new_on_hand): (String, f64) = tx.query_row(
+                "SELECT status, on_hand FROM inventory_lots WHERE tenant_id = ?1 AND id = ?2",
+                params![tenant_id, consumed_lot.lot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            write_inventory_lot_event_in_tx(
+                tx,
+                &meta,
+                &InventoryLotEventSnapshot {
+                    tenant_id,
+                    site_id,
+                    product_id,
+                    lot_id: &consumed_lot.lot_id,
+                    event_type: "supplier_return",
+                    previous_status: Some(&consumed_lot.source_status),
+                    next_status: &next_status,
+                    quantity_snapshot: new_on_hand,
+                    reason: "Purchase return to supplier",
+                    reference_type: Some("purchase_return_item"),
+                    reference_id: Some(purchase_return_item_id),
+                    actor_id,
+                    occurred_at: now,
+                },
+            )?;
+            fne_movements.push(ControlledFneMovement {
+                lot_id: Some(consumed_lot.lot_id.clone()),
+                lot_number: Some(consumed_lot.lot_number.clone()),
+                movement_type: "supplier_return",
+                quantity_delta: -alloc.base_quantity,
+                notes: Some("Purchase return to supplier".to_string()),
+            });
+        }
+    }
+
+    record_controlled_stock_movements_in_fne_ledger_in_tx(
+        tx,
+        tenant_id,
+        site_id,
+        product_id,
+        business_date,
+        actor_id,
+        now,
+        &fne_movements,
+    )?;
+
+    let _ = from_cents_f64(total_cents)?;
+    let lot_ids = consumed.into_iter().map(|c| c.lot_id).collect();
+    Ok((lot_ids, total_cents))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn void_purchase_item_lots_in_tx(
+    tx: &Transaction<'_>,
+    tenant_id: &str,
+    site_id: &str,
+    purchase_item_id: &str,
+    product_id: &str,
+    expected_base_quantity: f64,
+    now: &str,
+    business_date: &str,
+    actor_id: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+) -> Result<(Vec<String>, i128), PurchasingWriteError> {
+    struct ProvenanceRow {
+        inventory_lot_id: String,
+        lot_number_snapshot: String,
+        expires_at_snapshot: Option<String>,
+        base_quantity: f64,
+        unit_cost: f64,
+        total_cost_cents: Option<i64>,
+    }
+    let rows: Vec<ProvenanceRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT inventory_lot_id, lot_number_snapshot, expires_at_snapshot,
+                    base_quantity, unit_cost, total_cost_cents
+             FROM purchase_item_lots
+             WHERE tenant_id = ?1 AND purchase_item_id = ?2",
+        )?;
+        stmt.query_map(params![tenant_id, purchase_item_id], |r| {
+            Ok(ProvenanceRow {
+                inventory_lot_id: r.get(0)?,
+                lot_number_snapshot: r.get(1)?,
+                expires_at_snapshot: r.get(2)?,
+                base_quantity: r.get(3)?,
+                unit_cost: r.get(4)?,
+                total_cost_cents: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+
+    let allocated = rows
+        .iter()
+        .fold(0.0_f64, |sum, r| round_quantity(sum + r.base_quantity, 12));
+    if rows.is_empty() || (allocated - expected_base_quantity).abs() > QUANTITY_EPSILON {
+        return Err(PurchasingWriteError::Conflict {
+            error_code: Some("LOT_STOCK_INCONSISTENT"),
+            message: "Purchase lot provenance does not reconcile to the line being voided"
+                .to_string(),
+            details: Some(json!({
+                "purchaseItemId": purchase_item_id,
+                "allocated": allocated,
+                "expected": expected_base_quantity,
+            })),
+        });
+    }
+
+    let exact_allocs: Vec<ExactLotAllocation> = rows
+        .iter()
+        .map(|r| ExactLotAllocation {
+            lot_id: r.inventory_lot_id.clone(),
+            quantity: r.base_quantity,
+        })
+        .collect();
+    let consumed = consume_exact_inventory_lots_in_tx(
+        tx,
+        tenant_id,
+        site_id,
+        product_id,
+        &exact_allocs,
+        now,
+        Some(business_date),
+    )?;
+
+    let provenance_by_lot_id: HashMap<&str, &ProvenanceRow> = rows
+        .iter()
+        .map(|r| (r.inventory_lot_id.as_str(), r))
+        .collect();
+    for lot in &consumed {
+        let Some(&prov) = provenance_by_lot_id.get(lot.lot_id.as_str()) else {
+            return Err(PurchasingWriteError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message: "Purchase lot identity or unit cost changed and cannot be voided exactly"
+                    .to_string(),
+                details: Some(json!({ "lotId": lot.lot_id })),
+            });
+        };
+        let has_exact_val = match prov.total_cost_cents {
+            None => false,
+            Some(c) if c < 0 => {
+                return Err(PurchasingWriteError::Conflict {
+                    error_code: Some("INVENTORY_VALUE_INVALID"),
+                    message: "Receipt value cannot be negative".to_string(),
+                    details: None,
+                });
+            }
+            Some(c) => {
+                let _ = from_cents_f64(i128::from(c))?;
+                true
+            }
+        };
+        if prov.lot_number_snapshot != lot.lot_number
+            || prov.expires_at_snapshot != lot.expires_at
+            || (!has_exact_val && round_money(prov.unit_cost) != round_money(lot.unit_cost))
+        {
+            return Err(PurchasingWriteError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message: "Purchase lot identity or unit cost changed and cannot be voided exactly"
+                    .to_string(),
+                details: Some(json!({ "lotId": lot.lot_id })),
+            });
+        }
+        if matches!(
+            lot.source_status.as_str(),
+            "expired" | "quarantined" | "recalled"
+        ) {
+            return Err(PurchasingWriteError::Conflict {
+                error_code: Some("LOT_STOCK_INCONSISTENT"),
+                message: "A non-vendable purchase lot cannot be erased by voiding its receipt"
+                    .to_string(),
+                details: Some(json!({
+                    "lotId": lot.lot_id,
+                    "status": lot.source_status,
+                })),
+            });
+        }
+    }
+
+    if is_pharmacy_product_in_tx(tx, tenant_id, product_id)? {
+        let meta = pharmacy_lot_event_meta(
+            tenant_id,
+            actor_id,
+            device_id,
+            operation_id,
+            idempotency_key,
+        );
+        let mut fne_movements = Vec::with_capacity(consumed.len());
+        for lot in &consumed {
+            let (next_status, new_on_hand): (String, f64) = tx.query_row(
+                "SELECT status, on_hand FROM inventory_lots WHERE tenant_id = ?1 AND id = ?2",
+                params![tenant_id, lot.lot_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            write_inventory_lot_event_in_tx(
+                tx,
+                &meta,
+                &InventoryLotEventSnapshot {
+                    tenant_id,
+                    site_id,
+                    product_id,
+                    lot_id: &lot.lot_id,
+                    event_type: "supplier_return",
+                    previous_status: Some(&lot.source_status),
+                    next_status: &next_status,
+                    quantity_snapshot: new_on_hand,
+                    reason: "Purchase receipt voided",
+                    reference_type: Some("purchase_item"),
+                    reference_id: Some(purchase_item_id),
+                    actor_id,
+                    occurred_at: now,
+                },
+            )?;
+            fne_movements.push(ControlledFneMovement {
+                lot_id: Some(lot.lot_id.clone()),
+                lot_number: Some(lot.lot_number.clone()),
+                movement_type: "supplier_return",
+                quantity_delta: -lot.quantity,
+                notes: Some("Purchase receipt voided".to_string()),
+            });
+        }
+        record_controlled_stock_movements_in_fne_ledger_in_tx(
+            tx,
+            tenant_id,
+            site_id,
+            product_id,
+            business_date,
+            actor_id,
+            now,
+            &fne_movements,
+        )?;
+    }
+
+    let mut total_cents: i128 = 0;
+    let mut lot_ids = Vec::with_capacity(consumed.len());
+    for lot in consumed {
+        let c = to_cents_i128(lot.total_cost).ok_or_else(|| PurchasingWriteError::Conflict {
+            error_code: Some("INVENTORY_VALUE_INVALID"),
+            message: "Consumed lot cost exceeds exact cent range".to_string(),
+            details: None,
+        })?;
+        total_cents += c;
+        lot_ids.push(lot.lot_id);
+    }
+    let _ = from_cents_f64(total_cents)?;
+    Ok((lot_ids, total_cents))
 }
 
 // ============================================================================
-// purchases.create (aggregate fast path)
+// purchases.create
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -1003,6 +2619,8 @@ pub struct CreatePurchaseItemInput {
     pub unit_id: String,
     pub quantity: f64,
     pub cost_per_unit: f64,
+    pub serial_numbers: Vec<String>,
+    pub lot_receipts: Vec<PurchaseLotReceiptInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -1025,12 +2643,17 @@ pub struct CreatePurchaseArgs<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_aggregate_purchase_line_in_tx(
+fn apply_purchase_line_in_tx(
     tx: &Transaction<'_>,
     tenant_id: &str,
     user_id: &str,
+    device_id: &str,
+    operation_id: &str,
+    idempotency_key: &str,
+    provider_id: &str,
     site_id: &str,
     purchase_id: &str,
+    purchase_number: &str,
     purchase_item_id: &str,
     source_order_item_id: Option<&str>,
     product_id: &str,
@@ -1041,23 +2664,34 @@ fn apply_aggregate_purchase_line_in_tx(
     cost_per_unit: f64,
     base_unit_cost: f64,
     line_total: f64,
+    tracks_lots: bool,
+    tracks_serials: bool,
+    serial_numbers: &[String],
+    lot_receipts: &[PurchaseLotReceiptInput],
+    serial_notes: &str,
     revalue_source: &str,
     movement_notes: &str,
-    operation_id: &str,
     now: &str,
+    business_date: &str,
     product_stock_state: &mut HashMap<String, f64>,
     site_balance_state: &mut HashMap<String, f64>,
+    mutated_lot_ids: &mut Vec<String>,
     anchor_key: Option<&AuditAnchorKey>,
 ) -> Result<(), PurchasingWriteError> {
+    let value_err_code = if tracks_lots {
+        "LOT_COST_INVALID"
+    } else {
+        "INVENTORY_VALUE_INVALID"
+    };
     let receipt_value_cents =
         to_cents_i128(line_total).ok_or_else(|| PurchasingWriteError::Conflict {
-            error_code: Some("INVENTORY_VALUE_INVALID"),
+            error_code: Some(value_err_code),
             message: "Invalid inventory value".to_string(),
             details: None,
         })?;
     let receipt_cents_i64 =
         i64::try_from(receipt_value_cents).map_err(|_| PurchasingWriteError::Conflict {
-            error_code: Some("INVENTORY_VALUE_INVALID"),
+            error_code: Some(value_err_code),
             message: "Inventory value cents overflow".to_string(),
             details: None,
         })?;
@@ -1082,6 +2716,45 @@ fn apply_aggregate_purchase_line_in_tx(
             receipt_cents_i64,
         ],
     )?;
+
+    if tracks_serials {
+        receive_product_serial_units_in_tx(
+            tx,
+            tenant_id,
+            site_id,
+            product_id,
+            serial_numbers,
+            base_unit_cost,
+            receipt_value_cents,
+            serial_notes,
+            purchase_item_id,
+            now,
+            device_id,
+            operation_id,
+            idempotency_key,
+        )?;
+    }
+    if tracks_lots {
+        let received_lot_ids = receive_purchase_item_lots_in_tx(
+            tx,
+            tenant_id,
+            site_id,
+            purchase_item_id,
+            product_id,
+            lot_receipts,
+            base_unit_cost,
+            receipt_value_cents,
+            purchase_number,
+            now,
+            business_date,
+            provider_id,
+            user_id,
+            device_id,
+            operation_id,
+            idempotency_key,
+        )?;
+        mutated_lot_ids.extend(received_lot_ids);
+    }
 
     let previous_stock = match product_stock_state.get(product_id) {
         Some(&v) => v,
@@ -1125,7 +2798,7 @@ fn apply_aggregate_purchase_line_in_tx(
         anchor_key,
     )?;
 
-    apply_inventory_balance_delta_in_tx(
+    apply_inventory_balance_delta_full_in_tx(
         tx,
         tenant_id,
         site_id,
@@ -1136,6 +2809,8 @@ fn apply_aggregate_purchase_line_in_tx(
             inventory_cents: receipt_value_cents,
             cogs_cents: receipt_value_cents,
         }),
+        tracks_lots,
+        tracks_serials,
         now,
     )?;
 
@@ -1167,13 +2842,14 @@ fn apply_aggregate_purchase_line_in_tx(
     Ok(())
 }
 
-pub fn create_aggregate_purchase_tx(
+pub fn create_purchase_tx(
     conn: &mut Connection,
     args: &CreatePurchaseArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
 ) -> Result<PurchaseDetailRecord, PurchasingWriteError> {
     validate_active_provider(conn, args.tenant_id, args.provider_id)?;
-    check_tenant_business_timezone(conn, args.tenant_id)?;
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
 
     let seq_ctx = resolve_document_sequential(
         conn,
@@ -1211,9 +2887,9 @@ pub fn create_aggregate_purchase_tx(
         });
     }
 
-    let now = now_iso_utc();
     let purchase_id = nanoid_21();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
 
     struct ResolvedLine {
         id: String,
@@ -1225,6 +2901,10 @@ pub fn create_aggregate_purchase_tx(
         cost_per_unit: f64,
         base_unit_cost: f64,
         total: f64,
+        tracks_lots: bool,
+        tracks_serials: bool,
+        serial_numbers: Vec<String>,
+        lot_receipts: Vec<PurchaseLotReceiptInput>,
     }
 
     let mut subtotal = 0.0_f64;
@@ -1308,13 +2988,21 @@ pub fn create_aggregate_purchase_tx(
             });
         }
 
-        assert_aggregate_stock_mutation_allowed(
-            &catalog_type,
-            tracks_stock,
-            tracks_lots,
-            tracks_serials,
-            normalized_qty,
-        )?;
+        let serial_numbers =
+            normalize_serial_receipt_numbers(tracks_serials, normalized_qty, &item.serial_numbers)?;
+        let lot_receipts = resolve_lot_receipts(tracks_lots, normalized_qty, &item.lot_receipts)?;
+
+        if tracks_serials || tracks_lots {
+            assert_catalog_stock_mutation_allowed(&catalog_type, normalized_qty)?;
+        } else {
+            assert_aggregate_stock_mutation_allowed(
+                &catalog_type,
+                tracks_stock,
+                tracks_lots,
+                tracks_serials,
+                normalized_qty,
+            )?;
+        }
 
         let cost_per_unit = round_money(item.cost_per_unit);
         let base_unit_cost = round_money(cost_per_unit / equivalence);
@@ -1332,6 +3020,10 @@ pub fn create_aggregate_purchase_tx(
             cost_per_unit,
             base_unit_cost,
             total: line_total,
+            tracks_lots,
+            tracks_serials,
+            serial_numbers,
+            lot_receipts,
         });
     }
 
@@ -1362,15 +3054,22 @@ pub fn create_aggregate_purchase_tx(
 
     let mut product_stock_state: HashMap<String, f64> = HashMap::new();
     let mut site_balance_state: HashMap<String, f64> = HashMap::new();
+    let mut mutated_lot_ids: Vec<String> = Vec::new();
     let movement_notes = format!("Purchase {purchase_number} · {site_name}");
+    let serial_notes = format!("Purchase {purchase_number}");
 
     for line in &lines {
-        apply_aggregate_purchase_line_in_tx(
+        apply_purchase_line_in_tx(
             &tx,
             args.tenant_id,
             args.user_id,
+            args.device_id,
+            args.operation_id,
+            args.idempotency_key,
+            args.provider_id,
             &site_id,
             &purchase_id,
+            &purchase_number,
             &line.id,
             None,
             &line.product_id,
@@ -1381,12 +3080,18 @@ pub fn create_aggregate_purchase_tx(
             line.cost_per_unit,
             line.base_unit_cost,
             line.total,
+            line.tracks_lots,
+            line.tracks_serials,
+            &line.serial_numbers,
+            &line.lot_receipts,
+            &serial_notes,
             "purchase",
             &movement_notes,
-            args.operation_id,
             &now,
+            &clock.business_date,
             &mut product_stock_state,
             &mut site_balance_state,
+            &mut mutated_lot_ids,
             anchor_key,
         )?;
     }
@@ -1468,6 +3173,20 @@ pub fn create_aggregate_purchase_tx(
         },
     )?;
 
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("purchaseId".into(), json!(purchase_id));
+    lot_evidence.insert("purchaseNumber".into(), json!(purchase_number));
+    lot_evidence.insert("source".into(), json!("direct"));
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
+    )?;
+
     let result = get_purchase_record(&tx, args.tenant_id, &purchase_id)?
         .ok_or_else(|| PurchasingWriteError::NotFound("Purchase not found".to_string()))?;
     let result_val = serde_json::to_value(&result).unwrap_or(Value::Null);
@@ -1491,13 +3210,15 @@ pub fn create_aggregate_purchase_tx(
 }
 
 // ============================================================================
-// purchases.createFromOrder (aggregate fast path)
+// purchases.createFromOrder
 // ============================================================================
 
 #[derive(Debug, Clone)]
 pub struct ReceiveOrderLineInput {
     pub order_item_id: String,
     pub quantity: f64,
+    pub serial_numbers: Vec<String>,
+    pub lot_receipts: Vec<PurchaseLotReceiptInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -1518,7 +3239,7 @@ pub struct CreatePurchaseFromOrderArgs<'a> {
     pub document_number: Option<&'a str>,
 }
 
-pub fn create_aggregate_purchase_from_order_tx(
+pub fn create_purchase_from_order_tx(
     conn: &mut Connection,
     args: &CreatePurchaseFromOrderArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -1589,7 +3310,8 @@ pub fn create_aggregate_purchase_from_order_tx(
         });
     }
 
-    check_tenant_business_timezone(conn, args.tenant_id)?;
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
     let seq_ctx = resolve_document_sequential(
         conn,
         args.tenant_id,
@@ -1603,11 +3325,11 @@ pub fn create_aggregate_purchase_from_order_tx(
         args.paired_site_id,
     )?;
 
-    let now = now_iso_utc();
     let purchase_id = nanoid_21();
     let next_order_sync_version = order.sync_version.unwrap_or(0) + 1;
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
 
     let tx_order: Option<(String, Option<i64>)> = tx
         .query_row(
@@ -1718,6 +3440,8 @@ pub fn create_aggregate_purchase_from_order_tx(
                     Some(ReceiveOrderLineInput {
                         order_item_id: l.id.clone(),
                         quantity: rem,
+                        serial_numbers: Vec::new(),
+                        lot_receipts: Vec::new(),
                     })
                 } else {
                     None
@@ -1744,6 +3468,10 @@ pub fn create_aggregate_purchase_from_order_tx(
         cost_per_unit: f64,
         base_unit_cost: f64,
         total: f64,
+        tracks_lots: bool,
+        tracks_serials: bool,
+        serial_numbers: Vec<String>,
+        lot_receipts: Vec<PurchaseLotReceiptInput>,
     }
 
     let mut seen_ids = HashSet::new();
@@ -1797,13 +3525,25 @@ pub fn create_aggregate_purchase_from_order_tx(
             });
         }
 
-        assert_aggregate_stock_mutation_allowed(
-            &line.catalog_type,
-            line.tracks_stock,
-            line.tracks_lots,
+        let serial_numbers = normalize_serial_receipt_numbers(
             line.tracks_serials,
             normalized_qty,
+            &req.serial_numbers,
         )?;
+        let lot_receipts =
+            resolve_lot_receipts(line.tracks_lots, normalized_qty, &req.lot_receipts)?;
+
+        if line.tracks_serials || line.tracks_lots {
+            assert_catalog_stock_mutation_allowed(&line.catalog_type, normalized_qty)?;
+        } else {
+            assert_aggregate_stock_mutation_allowed(
+                &line.catalog_type,
+                line.tracks_stock,
+                line.tracks_lots,
+                line.tracks_serials,
+                normalized_qty,
+            )?;
+        }
 
         let cost_per_unit = round_money(line.cost_per_unit);
         let base_unit_cost = round_money(line.base_unit_cost);
@@ -1822,6 +3562,10 @@ pub fn create_aggregate_purchase_from_order_tx(
             cost_per_unit,
             base_unit_cost,
             total: line_total,
+            tracks_lots: line.tracks_lots,
+            tracks_serials: line.tracks_serials,
+            serial_numbers,
+            lot_receipts,
         });
         received_map.insert(line.id.clone(), round_quantity(already + req.quantity, 12));
     }
@@ -1918,18 +3662,25 @@ pub fn create_aggregate_purchase_from_order_tx(
 
     let mut product_stock_state: HashMap<String, f64> = HashMap::new();
     let mut site_balance_state: HashMap<String, f64> = HashMap::new();
+    let mut mutated_lot_ids: Vec<String> = Vec::new();
     let movement_notes = format!(
         "Purchase {purchase_number} · received from order {}",
         order.order_number
     );
+    let serial_notes = format!("Purchase {purchase_number} · order {}", order.order_number);
 
     for line in &resolved {
-        apply_aggregate_purchase_line_in_tx(
+        apply_purchase_line_in_tx(
             &tx,
             args.tenant_id,
             args.user_id,
+            args.device_id,
+            args.operation_id,
+            args.idempotency_key,
+            &order.provider_id,
             &order.site_id,
             &purchase_id,
+            &purchase_number,
             &line.id,
             Some(&line.source_order_item_id),
             &line.product_id,
@@ -1940,12 +3691,18 @@ pub fn create_aggregate_purchase_from_order_tx(
             line.cost_per_unit,
             line.base_unit_cost,
             line.total,
+            line.tracks_lots,
+            line.tracks_serials,
+            &line.serial_numbers,
+            &line.lot_receipts,
+            &serial_notes,
             "order_receipt",
             &movement_notes,
-            args.operation_id,
             &now,
+            &clock.business_date,
             &mut product_stock_state,
             &mut site_balance_state,
+            &mut mutated_lot_ids,
             anchor_key,
         )?;
     }
@@ -2047,6 +3804,21 @@ pub fn create_aggregate_purchase_from_order_tx(
         },
     )?;
 
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("purchaseId".into(), json!(purchase_id));
+    lot_evidence.insert("purchaseNumber".into(), json!(purchase_number));
+    lot_evidence.insert("orderId".into(), json!(args.order_id));
+    lot_evidence.insert("source".into(), json!("order"));
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
+    )?;
+
     let result = get_purchase_record(&tx, args.tenant_id, &purchase_id)?
         .ok_or_else(|| PurchasingWriteError::NotFound("Purchase not found".to_string()))?;
     let result_val = serde_json::to_value(&result).unwrap_or(Value::Null);
@@ -2070,44 +3842,8 @@ pub fn create_aggregate_purchase_from_order_tx(
 }
 
 // ============================================================================
-// Purchase reversal helpers: returnPurchase & void (aggregate fast path)
+// Purchase reversal helpers: returnPurchase & void
 // ============================================================================
-
-/// Returns `true` when all lines of a purchase are aggregate-only (not lot-tracked,
-/// not serial-tracked, and without historical lot provenance rows).
-pub fn is_purchase_aggregate_only(
-    conn: &Connection,
-    tenant_id: &str,
-    purchase_id: &str,
-) -> Result<bool, DbError> {
-    let non_aggregate: Option<i64> = conn
-        .query_row(
-            "SELECT 1
-             FROM purchase_items pi
-             INNER JOIN products p ON p.id = pi.product_id AND p.tenant_id = ?1
-             WHERE pi.purchase_id = ?2
-               AND (p.tracks_lots = 1 OR p.tracks_serials = 1)
-             LIMIT 1",
-            params![tenant_id, purchase_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if non_aggregate.is_some() {
-        return Ok(false);
-    }
-    let has_lot_provenance: Option<i64> = conn
-        .query_row(
-            "SELECT 1
-             FROM purchase_item_lots pil
-             INNER JOIN purchase_items pi ON pil.purchase_item_id = pi.id
-             WHERE pil.tenant_id = ?1 AND pi.purchase_id = ?2
-             LIMIT 1",
-            params![tenant_id, purchase_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(has_lot_provenance.is_none())
-}
 
 pub fn build_returned_purchase_notes(
     existing_notes: Option<&str>,
@@ -2187,6 +3923,8 @@ fn freeze_outbound_purchase_value(
 pub struct ReturnPurchaseLineInput {
     pub purchase_item_id: String,
     pub quantity: f64,
+    pub serial_ids: Vec<String>,
+    pub lot_allocations: Vec<ReturnPurchaseLotAllocationInput>,
 }
 
 #[derive(Debug, Clone)]
@@ -2204,7 +3942,7 @@ pub struct ReturnPurchaseArgs<'a> {
     pub reason: Option<&'a str>,
 }
 
-pub fn return_aggregate_purchase_tx(
+pub fn return_purchase_tx(
     conn: &mut Connection,
     args: &ReturnPurchaseArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -2222,18 +3960,12 @@ pub fn return_aggregate_purchase_tx(
         ));
     };
     validate_returnable_purchase_status(&st)?;
-    check_tenant_business_timezone(conn, args.tenant_id)?;
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
 
-    let now = now_iso_utc();
     let purchase_return_id = nanoid_21();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !is_purchase_aggregate_only(&tx, args.tenant_id, args.purchase_id)? {
-        return Err(PurchasingWriteError::Conflict {
-            error_code: Some("PURCHASE_PROVENANCE_CHANGED"),
-            message: "Purchase lot/serial provenance changed concurrently; retry".to_string(),
-            details: None,
-        });
-    }
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
 
     struct PurchaseHead {
         purchase_number: String,
@@ -2349,6 +4081,80 @@ pub fn return_aggregate_purchase_tx(
     }
     drop(ret_stmt);
 
+    struct PurchaseLotRow {
+        id: String,
+        purchase_item_id: String,
+        inventory_lot_id: String,
+        lot_number_snapshot: String,
+        expires_at_snapshot: Option<String>,
+        base_quantity: f64,
+        unit_cost: f64,
+        total_cost_cents: Option<i64>,
+    }
+    let purchase_lot_rows: Vec<PurchaseLotRow> = if args.items.is_empty() {
+        Vec::new()
+    } else {
+        let ph = (0..args.items.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(args.tenant_id.to_string())];
+        for item in args.items {
+            p.push(SqlValue::Text(item.purchase_item_id.clone()));
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT id, purchase_item_id, inventory_lot_id, lot_number_snapshot,
+                    expires_at_snapshot, base_quantity, unit_cost, total_cost_cents
+             FROM purchase_item_lots
+             WHERE tenant_id = ?1 AND purchase_item_id IN ({ph})"
+        ))?;
+        stmt.query_map(params_from_iter(p.iter()), |r| {
+            Ok(PurchaseLotRow {
+                id: r.get(0)?,
+                purchase_item_id: r.get(1)?,
+                inventory_lot_id: r.get(2)?,
+                lot_number_snapshot: r.get(3)?,
+                expires_at_snapshot: r.get(4)?,
+                base_quantity: r.get(5)?,
+                unit_cost: r.get(6)?,
+                total_cost_cents: r.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    let purchase_lot_by_id: HashMap<&str, &PurchaseLotRow> = purchase_lot_rows
+        .iter()
+        .map(|r| (r.id.as_str(), r))
+        .collect();
+    let purchase_lot_item_ids: HashSet<&str> = purchase_lot_rows
+        .iter()
+        .map(|r| r.purchase_item_id.as_str())
+        .collect();
+
+    let mut returned_base_by_purchase_lot: HashMap<String, f64> = HashMap::new();
+    if !purchase_lot_rows.is_empty() {
+        let ph = (0..purchase_lot_rows.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(args.tenant_id.to_string())];
+        for row in &purchase_lot_rows {
+            p.push(SqlValue::Text(row.id.clone()));
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT purchase_item_lot_id, coalesce(sum(base_quantity), 0)
+             FROM purchase_return_item_lots
+             WHERE tenant_id = ?1 AND purchase_item_lot_id IN ({ph})
+             GROUP BY purchase_item_lot_id"
+        ))?;
+        for row in stmt.query_map(params_from_iter(p.iter()), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        })? {
+            let (pil_id, qty) = row?;
+            returned_base_by_purchase_lot.insert(pil_id, qty);
+        }
+    }
+
     let line_by_id: HashMap<&str, &PurchaseLineRow> =
         purchase_lines.iter().map(|l| (l.id.as_str(), l)).collect();
 
@@ -2365,6 +4171,10 @@ pub fn return_aggregate_purchase_tx(
         total: f64,
         normalized_quantity: f64,
         frozen_value: Option<ValueDeltaCents>,
+        tracks_lots: bool,
+        tracks_serials: bool,
+        serial_ids: Vec<String>,
+        lot_allocations: Vec<ResolvedReturnLotAllocation>,
     }
 
     let mut resolved_rows = Vec::with_capacity(args.items.len());
@@ -2408,13 +4218,152 @@ pub fn return_aggregate_purchase_tx(
                 details: None,
             });
         }
-        assert_aggregate_stock_mutation_allowed(
-            &line.catalog_type,
-            line.tracks_stock,
+
+        assert_lot_tracking_matches_provenance(
             line.tracks_lots,
-            line.tracks_serials,
-            -normalized_qty,
+            purchase_lot_item_ids.contains(line.id.as_str()),
+            &line.id,
         )?;
+
+        let mut resolved_lot_allocs: Vec<ResolvedReturnLotAllocation> = Vec::new();
+        if line.tracks_serials {
+            assert_catalog_stock_mutation_allowed(&line.catalog_type, -normalized_qty)?;
+            let unique_serials: HashSet<&str> =
+                input_item.serial_ids.iter().map(String::as_str).collect();
+            if is_whole_positive_count(normalized_qty) != Some(input_item.serial_ids.len())
+                || unique_serials.len() != input_item.serial_ids.len()
+            {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: None,
+                    message: "Select exactly one unique serial number per returned serialized unit"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            if !input_item.lot_allocations.is_empty() {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: Some("PRODUCT_LOT_TRACKING_REQUIRED"),
+                    message: "Serialized purchase returns cannot include lot allocations"
+                        .to_string(),
+                    details: None,
+                });
+            }
+        } else if line.tracks_lots {
+            if !input_item.serial_ids.is_empty() {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: None,
+                    message: "Serial identities cannot be returned for lot-tracked products"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            if input_item.lot_allocations.is_empty() {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: Some("LOT_ALLOCATION_REQUIRED"),
+                    message: "Select the exact purchase lots being returned to the provider"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            let mut seen_pil = HashSet::with_capacity(input_item.lot_allocations.len());
+            let mut allocated_base = 0.0_f64;
+            for alloc in &input_item.lot_allocations {
+                if !seen_pil.insert(alloc.purchase_item_lot_id.as_str()) {
+                    return Err(PurchasingWriteError::BadRequest {
+                        error_code: Some("LOT_ALLOCATION_DUPLICATE"),
+                        message: "A purchase lot can only appear once in one return line"
+                            .to_string(),
+                        details: None,
+                    });
+                }
+                let Some(&purchase_lot) =
+                    purchase_lot_by_id.get(alloc.purchase_item_lot_id.as_str())
+                else {
+                    return Err(PurchasingWriteError::NotFoundWithCode {
+                        error_code: "LOT_NOT_FOUND",
+                        message: "The selected lot does not belong to this purchase line"
+                            .to_string(),
+                        details: Some(json!({
+                            "purchaseItemLotId": alloc.purchase_item_lot_id,
+                        })),
+                    });
+                };
+                if purchase_lot.purchase_item_id != line.id {
+                    return Err(PurchasingWriteError::NotFoundWithCode {
+                        error_code: "LOT_NOT_FOUND",
+                        message: "The selected lot does not belong to this purchase line"
+                            .to_string(),
+                        details: Some(json!({
+                            "purchaseItemLotId": alloc.purchase_item_lot_id,
+                        })),
+                    });
+                }
+                let already_ret = returned_base_by_purchase_lot
+                    .get(&purchase_lot.id)
+                    .copied()
+                    .unwrap_or(0.0);
+                let remaining_base = purchase_lot.base_quantity - already_ret;
+                if alloc.base_quantity - remaining_base > QUANTITY_EPSILON {
+                    return Err(PurchasingWriteError::Conflict {
+                        error_code: Some("LOT_ALLOCATION_PROVENANCE_EXCEEDED"),
+                        message:
+                            "The selected lot return exceeds the quantity received by this purchase"
+                                .to_string(),
+                        details: Some(json!({
+                            "purchaseItemLotId": purchase_lot.id,
+                            "remainingBaseQuantity": remaining_base,
+                            "requestedBaseQuantity": alloc.base_quantity,
+                        })),
+                    });
+                }
+                allocated_base = round_quantity(allocated_base + alloc.base_quantity, 12);
+                resolved_lot_allocs.push(ResolvedReturnLotAllocation {
+                    purchase_item_lot_id: purchase_lot.id.clone(),
+                    inventory_lot_id: purchase_lot.inventory_lot_id.clone(),
+                    lot_number_snapshot: purchase_lot.lot_number_snapshot.clone(),
+                    expires_at_snapshot: purchase_lot.expires_at_snapshot.clone(),
+                    base_quantity: alloc.base_quantity,
+                    unit_cost: purchase_lot.unit_cost,
+                    total_cost_cents: purchase_lot.total_cost_cents,
+                });
+            }
+            if (allocated_base - normalized_qty).abs() > QUANTITY_EPSILON {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: Some("LOT_ALLOCATION_QUANTITY_MISMATCH"),
+                    message: "Returned lot quantities must equal the purchase return line quantity"
+                        .to_string(),
+                    details: Some(json!({
+                        "allocated": allocated_base,
+                        "required": normalized_qty,
+                    })),
+                });
+            }
+            assert_catalog_stock_mutation_allowed(&line.catalog_type, -normalized_qty)?;
+        } else {
+            if !input_item.serial_ids.is_empty() {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: None,
+                    message: "Serial identities can only be returned for serialized products"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            if !input_item.lot_allocations.is_empty() {
+                return Err(PurchasingWriteError::BadRequest {
+                    error_code: Some("PRODUCT_LOT_TRACKING_REQUIRED"),
+                    message: "Lot allocations can only be returned for lot-tracked products"
+                        .to_string(),
+                    details: None,
+                });
+            }
+            assert_aggregate_stock_mutation_allowed(
+                &line.catalog_type,
+                line.tracks_stock,
+                line.tracks_lots,
+                line.tracks_serials,
+                -normalized_qty,
+            )?;
+        }
 
         let cost_per_unit = round_money(line.cost_per_unit);
         let base_unit_cost = round_money(line.base_unit_cost);
@@ -2445,6 +4394,10 @@ pub fn return_aggregate_purchase_tx(
             total,
             normalized_quantity: normalized_qty,
             frozen_value,
+            tracks_lots: line.tracks_lots,
+            tracks_serials: line.tracks_serials,
+            serial_ids: input_item.serial_ids.clone(),
+            lot_allocations: resolved_lot_allocs,
         });
     }
 
@@ -2464,6 +4417,7 @@ pub fn return_aggregate_purchase_tx(
     ensure_inventory_balances_for_site_in_tx(&tx, args.tenant_id, &current.site_id)?;
     let mut tenant_stock_state: HashMap<String, f64> = HashMap::new();
     let mut site_balance_state: HashMap<String, f64> = HashMap::new();
+    let mut mutated_lot_ids: Vec<String> = Vec::new();
 
     tx.execute(
         "INSERT INTO purchase_returns (
@@ -2483,6 +4437,7 @@ pub fn return_aggregate_purchase_tx(
 
     let mut returned_values: HashMap<String, (i64, i64)> = HashMap::new();
     for item in &resolved_rows {
+        let mut value_delta: (Option<i64>, Option<i64>) = (None, None);
         let previous_stock = match tenant_stock_state.get(&item.product_id) {
             Some(&v) => v,
             None => get_product_stock_total_in_tx(&tx, args.tenant_id, &item.product_id)?,
@@ -2542,13 +4497,65 @@ pub fn return_aggregate_purchase_tx(
             ],
         )?;
 
+        if item.tracks_serials {
+            let returned_cents = return_purchased_product_serials_in_tx(
+                &tx,
+                args.tenant_id,
+                &current.site_id,
+                &item.purchase_item_id,
+                &item.product_id,
+                Some(&item.serial_ids),
+                item.normalized_quantity,
+                &now,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+            let neg =
+                -i64::try_from(returned_cents).map_err(|_| PurchasingWriteError::Conflict {
+                    error_code: Some("INVENTORY_VALUE_INVALID"),
+                    message: "Returned serial value overflow".to_string(),
+                    details: None,
+                })?;
+            value_delta = (Some(neg), Some(neg));
+        }
+        if item.tracks_lots {
+            let (lot_ids, returned_cents) = return_purchase_item_lots_in_tx(
+                &tx,
+                args.tenant_id,
+                &current.site_id,
+                &item.id,
+                &item.product_id,
+                &item.lot_allocations,
+                &now,
+                &clock.business_date,
+                args.user_id,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+            mutated_lot_ids.extend(lot_ids);
+            let neg =
+                -i64::try_from(returned_cents).map_err(|_| PurchasingWriteError::Conflict {
+                    error_code: Some("INVENTORY_VALUE_INVALID"),
+                    message: "Returned lot value overflow".to_string(),
+                    details: None,
+                })?;
+            value_delta = (Some(neg), Some(neg));
+        }
+
         let debit = round_quantity(current_site_balance - new_site_balance, 12);
-        let explicit_val = match item.frozen_value {
-            Some(frozen) => read_product_valuation(&tx, args.tenant_id, &item.product_id)?
-                .map(|val| plan_receipt_reversal_cents(&val, debit, frozen)),
+        let frozen = if item.tracks_lots || item.tracks_serials {
+            None
+        } else {
+            item.frozen_value
+        };
+        let explicit_val = match frozen {
+            Some(f) => read_product_valuation(&tx, args.tenant_id, &item.product_id)?
+                .map(|val| plan_receipt_reversal_cents(&val, debit, f)),
             None => None,
         };
-        let applied_delta = apply_inventory_balance_delta_in_tx(
+        let applied = apply_inventory_balance_delta_full_in_tx(
             &tx,
             args.tenant_id,
             &current.site_id,
@@ -2556,11 +4563,20 @@ pub fn return_aggregate_purchase_tx(
             new_site_balance - current_site_balance,
             current_site_balance,
             explicit_val,
+            item.tracks_lots,
+            item.tracks_serials,
             &now,
         )?;
+        if applied.inventory_value_delta_cents.is_some() && applied.cogs_value_delta_cents.is_some()
+        {
+            value_delta = (
+                applied.inventory_value_delta_cents,
+                applied.cogs_value_delta_cents,
+            );
+        }
         sync_catalog_cost_from_pools_in_tx(&tx, args.tenant_id, &item.product_id, &now)?;
 
-        let (inv_cents, cogs_cents) = freeze_outbound_purchase_value(applied_delta)?;
+        let (inv_cents, cogs_cents) = freeze_outbound_purchase_value(value_delta)?;
         returned_values.insert(item.id.clone(), (inv_cents, cogs_cents));
 
         tx.execute(
@@ -2690,7 +4706,7 @@ pub fn return_aggregate_purchase_tx(
                     "quantity": item.quantity,
                     "unitId": item.unit_id,
                     "total": item.total,
-                    "lots": [],
+                    "lots": item.lot_allocations,
                     "inventoryValueCents": inv_c,
                     "cogsValueCents": cogs_c,
                 }),
@@ -2735,6 +4751,20 @@ pub fn return_aggregate_purchase_tx(
             idempotency_key: Some(args.idempotency_key),
             operation_id: Some(args.operation_id),
         },
+    )?;
+
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("purchaseId".into(), json!(args.purchase_id));
+    lot_evidence.insert("purchaseReturnId".into(), json!(purchase_return_id));
+    lot_evidence.insert("source".into(), json!("supplier_return"));
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
     )?;
 
     let result = get_purchase_record(&tx, args.tenant_id, args.purchase_id)?
@@ -2785,7 +4815,7 @@ fn validate_returnable_purchase_status(status: &str) -> Result<(), PurchasingWri
 }
 
 // ============================================================================
-// purchases.void (aggregate fast path, admin only)
+// purchases.void (admin only)
 // ============================================================================
 
 #[derive(Debug, Clone)]
@@ -2820,7 +4850,7 @@ fn validate_voidable_purchase_status(status: &str) -> Result<(), PurchasingWrite
     Ok(())
 }
 
-pub fn void_aggregate_purchase_tx(
+pub fn void_purchase_tx(
     conn: &mut Connection,
     args: &VoidPurchaseArgs<'_>,
     anchor_key: Option<&AuditAnchorKey>,
@@ -2838,17 +4868,11 @@ pub fn void_aggregate_purchase_tx(
         ));
     };
     validate_voidable_purchase_status(&st)?;
-    check_tenant_business_timezone(conn, args.tenant_id)?;
+    let clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
+    let now = clock.now_iso.clone();
 
-    let now = now_iso_utc();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !is_purchase_aggregate_only(&tx, args.tenant_id, args.purchase_id)? {
-        return Err(PurchasingWriteError::Conflict {
-            error_code: Some("PURCHASE_PROVENANCE_CHANGED"),
-            message: "Purchase lot/serial provenance changed concurrently; retry".to_string(),
-            details: None,
-        });
-    }
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &clock, Utc::now())?;
 
     struct PurchaseVoidHead {
         purchase_number: String,
@@ -2895,6 +4919,7 @@ pub fn void_aggregate_purchase_tx(
     }
 
     struct VoidLineRow {
+        id: String,
         product_id: String,
         quantity: f64,
         unit_equivalence: f64,
@@ -2902,17 +4927,18 @@ pub fn void_aggregate_purchase_tx(
         cogs_value_cents: Option<i64>,
     }
     let mut pi_stmt = tx.prepare(
-        "SELECT product_id, quantity, unit_equivalence, inventory_value_cents, cogs_value_cents
+        "SELECT id, product_id, quantity, unit_equivalence, inventory_value_cents, cogs_value_cents
          FROM purchase_items WHERE purchase_id = ?1",
     )?;
     let lines: Vec<VoidLineRow> = pi_stmt
         .query_map(params![args.purchase_id], |r| {
             Ok(VoidLineRow {
-                product_id: r.get(0)?,
-                quantity: r.get(1)?,
-                unit_equivalence: r.get(2)?,
-                inventory_value_cents: r.get(3)?,
-                cogs_value_cents: r.get(4)?,
+                id: r.get(0)?,
+                product_id: r.get(1)?,
+                quantity: r.get(2)?,
+                unit_equivalence: r.get(3)?,
+                inventory_value_cents: r.get(4)?,
+                cogs_value_cents: r.get(5)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -2926,11 +4952,30 @@ pub fn void_aggregate_purchase_tx(
         });
     }
 
+    let lot_provenance_item_ids: HashSet<String> = {
+        let ph = (0..lines.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut p: Vec<SqlValue> = vec![SqlValue::Text(args.tenant_id.to_string())];
+        for l in &lines {
+            p.push(SqlValue::Text(l.id.clone()));
+        }
+        let mut stmt = tx.prepare(&format!(
+            "SELECT DISTINCT purchase_item_id FROM purchase_item_lots
+             WHERE tenant_id = ?1 AND purchase_item_id IN ({ph})"
+        ))?;
+        stmt.query_map(params_from_iter(p.iter()), |r| r.get(0))?
+            .collect::<Result<HashSet<_>, _>>()?
+    };
+
     ensure_inventory_balances_for_site_in_tx(&tx, args.tenant_id, &current.site_id)?;
     let mut tenant_stock_state: HashMap<String, f64> = HashMap::new();
     let mut site_balance_state: HashMap<String, f64> = HashMap::new();
+    let mut mutated_lot_ids: Vec<String> = Vec::new();
 
     for line in &lines {
+        let mut value_delta: (Option<i64>, Option<i64>) = (None, None);
         let normalized_qty = line.quantity * line.unit_equivalence;
         if !normalized_qty.is_finite() || normalized_qty <= 0.0 {
             return Err(PurchasingWriteError::BadRequest {
@@ -2963,13 +5008,21 @@ pub fn void_aggregate_purchase_tx(
                 line.product_id
             )));
         };
-        assert_aggregate_stock_mutation_allowed(
-            &catalog_type,
-            tracks_stock,
+
+        assert_lot_tracking_matches_provenance(
             tracks_lots,
-            tracks_serials,
-            -normalized_qty,
+            lot_provenance_item_ids.contains(&line.id),
+            &line.id,
         )?;
+        if !tracks_serials && !tracks_lots {
+            assert_aggregate_stock_mutation_allowed(
+                &catalog_type,
+                tracks_stock,
+                tracks_lots,
+                tracks_serials,
+                -normalized_qty,
+            )?;
+        }
 
         let previous_stock = match tenant_stock_state.get(&line.product_id) {
             Some(&v) => v,
@@ -3009,20 +5062,70 @@ pub fn void_aggregate_purchase_tx(
         tenant_stock_state.insert(line.product_id.clone(), new_stock);
         site_balance_state.insert(line.product_id.clone(), new_site_balance);
 
+        if tracks_serials {
+            let returned_cents = return_purchased_product_serials_in_tx(
+                &tx,
+                args.tenant_id,
+                &current.site_id,
+                &line.id,
+                &line.product_id,
+                None,
+                normalized_qty,
+                &now,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+            let neg =
+                -i64::try_from(returned_cents).map_err(|_| PurchasingWriteError::Conflict {
+                    error_code: Some("INVENTORY_VALUE_INVALID"),
+                    message: "Voided serial value overflow".to_string(),
+                    details: None,
+                })?;
+            value_delta = (Some(neg), Some(neg));
+        }
+        if tracks_lots {
+            let (lot_ids, voided_cents) = void_purchase_item_lots_in_tx(
+                &tx,
+                args.tenant_id,
+                &current.site_id,
+                &line.id,
+                &line.product_id,
+                normalized_qty,
+                &now,
+                &clock.business_date,
+                args.user_id,
+                args.device_id,
+                args.operation_id,
+                args.idempotency_key,
+            )?;
+            mutated_lot_ids.extend(lot_ids);
+            let neg = -i64::try_from(voided_cents).map_err(|_| PurchasingWriteError::Conflict {
+                error_code: Some("INVENTORY_VALUE_INVALID"),
+                message: "Voided lot value overflow".to_string(),
+                details: None,
+            })?;
+            value_delta = (Some(neg), Some(neg));
+        }
+
         let debit = round_quantity(current_site_balance - new_site_balance, 12);
-        let frozen = frozen_receipt_slice_cents(
-            line.inventory_value_cents,
-            line.cogs_value_cents,
-            normalized_qty,
-            0.0,
-            normalized_qty,
-        )?;
+        let frozen = if tracks_lots || tracks_serials {
+            None
+        } else {
+            frozen_receipt_slice_cents(
+                line.inventory_value_cents,
+                line.cogs_value_cents,
+                normalized_qty,
+                0.0,
+                normalized_qty,
+            )?
+        };
         let explicit_val = match frozen {
             Some(f) => read_product_valuation(&tx, args.tenant_id, &line.product_id)?
                 .map(|val| plan_receipt_reversal_cents(&val, debit, f)),
             None => None,
         };
-        let applied_delta = apply_inventory_balance_delta_in_tx(
+        let applied = apply_inventory_balance_delta_full_in_tx(
             &tx,
             args.tenant_id,
             &current.site_id,
@@ -3030,11 +5133,20 @@ pub fn void_aggregate_purchase_tx(
             new_site_balance - current_site_balance,
             current_site_balance,
             explicit_val,
+            tracks_lots,
+            tracks_serials,
             &now,
         )?;
+        if applied.inventory_value_delta_cents.is_some() && applied.cogs_value_delta_cents.is_some()
+        {
+            value_delta = (
+                applied.inventory_value_delta_cents,
+                applied.cogs_value_delta_cents,
+            );
+        }
         sync_catalog_cost_from_pools_in_tx(&tx, args.tenant_id, &line.product_id, &now)?;
 
-        let (inv_cents, cogs_cents) = freeze_outbound_purchase_value(applied_delta)?;
+        let (inv_cents, cogs_cents) = freeze_outbound_purchase_value(value_delta)?;
         tx.execute(
             "INSERT INTO inventory_movements (
                 id, tenant_id, product_id, site_id, type,
@@ -3245,6 +5357,19 @@ pub fn void_aggregate_purchase_tx(
             },
         )?;
     }
+
+    let mut lot_evidence = Map::new();
+    lot_evidence.insert("purchaseId".into(), json!(args.purchase_id));
+    lot_evidence.insert("source".into(), json!("purchase_void"));
+    enqueue_inventory_lot_snapshots_in_tx(
+        &tx,
+        args.tenant_id,
+        args.device_id,
+        args.operation_id,
+        args.idempotency_key,
+        &mutated_lot_ids,
+        &lot_evidence,
+    )?;
 
     let result = get_purchase_record(&tx, args.tenant_id, args.purchase_id)?
         .ok_or_else(|| PurchasingWriteError::NotFound("Purchase not found".to_string()))?;
