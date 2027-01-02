@@ -901,6 +901,33 @@ async fn identity_validation_and_conflict_guards_match_ts_error_codes() {
     assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(error_code(&body), Some("LOT_ALLOCATION_REQUIRED"));
 
+    // An explicit null is not an omitted list.
+    for (key, path, input) in [
+        (
+            200,
+            "purchases.create",
+            json!({
+                "providerId": "prov-1",
+                "items": [{
+                    "productId": "prod-ser", "unitId": "unit-ea", "quantity": 1,
+                    "costPerUnit": 10.0, "serialNumbers": null
+                }]
+            }),
+        ),
+        (
+            201,
+            "transfers.create",
+            json!({
+                "fromSiteId": "s", "toSiteId": "s2",
+                "items": [{ "productId": "prod-lot", "quantity": 1, "lotAllocations": null }]
+            }),
+        ),
+    ] {
+        let (st, body) = call_mutation(&app, &admin, path, &input, key, Some("s")).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(error_code(&body), None, "{path}: {body}");
+    }
+
     // 2. Seed valid lot + serial purchase first
     let (st, ok_pur) = call_mutation(
         &app,

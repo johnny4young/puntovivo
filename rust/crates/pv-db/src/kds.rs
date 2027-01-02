@@ -2716,8 +2716,8 @@ fn build_kitchen_void_document(
     }
 }
 
-/// Mirrors `settleComandaForVoid` + `enqueueStationVoidTicketInTransaction`
-/// in `services/kds/comanda-printer.ts`.
+/// Looks only at the lines just voided. Before a sale void or discard uses it, it needs
+/// `readDishDemand`: a split dish may still be wanted by another check.
 #[allow(clippy::too_many_arguments)]
 fn settle_comanda_and_enqueue_void_ticket_in_tx(
     tx: &Transaction<'_>,
@@ -3771,7 +3771,7 @@ pub fn submit_kitchen_sale_in_tx(
         };
         let facts = json!({ "lineCount": snapshots.len(), "sourceSaleId": sale_id });
         insert_kitchen_event(tx, &order_row, "submitted", Some(actor_id), &facts, true)?;
-        let round_label = snapshots.iter().find_map(|s| s.round_label.as_deref());
+        let round_label = snapshots.first().and_then(|s| s.round_label.as_deref());
         enqueue_station_comanda_in_tx(
             tx,
             tenant_id,

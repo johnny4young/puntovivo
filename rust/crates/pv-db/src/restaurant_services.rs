@@ -1728,11 +1728,14 @@ fn precheck_to_receipt_document(doc: &EscPosReceiptDocument) -> ReceiptDocument 
     }
 }
 
+/// Without `has_print_worker` the caller prints from the browser: the answer is stored before a
+/// direct print could fail.
 pub fn print_browser_precheck_tx(
     conn: &mut Connection,
     anchor: Option<&AuditAnchorKey>,
     args: &PrecheckBuildArgs<'_>,
     mark_bill_requested: bool,
+    has_print_worker: bool,
     operation_id: &str,
     idem_guard: &TxIdempotencyGuard<'_>,
 ) -> Result<PrintPrecheckResult, RestaurantServiceError> {
@@ -1780,7 +1783,8 @@ pub fn print_browser_precheck_tx(
 
     let mut outbox_id: Option<String> = None;
     let mut printed_via: &'static str = "browser";
-    if let Some((printer_id, driver, config_raw)) = active_printer
+    if has_print_worker
+        && let Some((printer_id, driver, config_raw)) = active_printer
         && driver == "escpos"
     {
         let cfg = config_raw
@@ -2097,8 +2101,9 @@ mod tests {
             reservation_id: "res-1",
             request_hash: "hash-1",
         };
-        let res = print_browser_precheck_tx(&mut conn, None, &args, true, "op-1", &idem_guard)
-            .expect("escpos precheck should succeed natively");
+        let res =
+            print_browser_precheck_tx(&mut conn, None, &args, true, true, "op-1", &idem_guard)
+                .expect("escpos precheck should succeed natively");
         assert_eq!(res.printed_via, "hardware_outbox");
         let outbox_id = res.outbox_id.expect("outbox_id should be present");
 

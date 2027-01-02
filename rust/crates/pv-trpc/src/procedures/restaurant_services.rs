@@ -33,6 +33,7 @@ use crate::envelope::{
 };
 use crate::error::{TrpcCode, TrpcError};
 use crate::procedures::kds::map_kds_err;
+use crate::procedures::peripherals::dispatch_restaurant_print_jobs;
 use crate::procedures::sales::map_create_sale_error;
 use crate::procedures::sales_drafts::settle_failed_sale_command;
 use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
@@ -163,6 +164,10 @@ fn map_order_err(err: RestaurantOrderError) -> TrpcError {
             }
             e
         }
+        RestaurantOrderError::PreconditionFailed {
+            error_code,
+            message,
+        } => TrpcError::new(TrpcCode::PreconditionFailed, message).with_error_code(error_code),
         RestaurantOrderError::Kds(e) => map_kds_err(e),
         RestaurantOrderError::CreateSale(e) => map_create_sale_error(e),
         RestaurantOrderError::Db(e) => TrpcError::from(e),
@@ -817,8 +822,10 @@ pub async fn print_precheck(
     let check_id = parsed.check_id;
     let tip_percent = parsed.tip_percent;
     let mark_bill_requested = parsed.mark_bill_requested;
+    let has_print_worker = state.proxy.is_some();
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
+    let ticket_tenant = tenant_id.clone();
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
         let idem_guard = TxIdempotencyGuard {
             device_id: &cmd.device_id,
@@ -842,6 +849,7 @@ pub async fn print_precheck(
                 anchor.as_ref(),
                 &build_args,
                 mark_bill_requested,
+                has_print_worker,
                 &cmd.envelope.operation_id,
                 &idem_guard,
             )
@@ -875,7 +883,12 @@ pub async fn print_precheck(
     .await;
 
     match res {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if matches!(outcome, ProcedureOutcome::Handled(Ok(_))) {
+                dispatch_restaurant_print_jobs(state, ticket_tenant);
+            }
+            outcome
+        }
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -1367,6 +1380,7 @@ pub async fn open_check(
     let site_id = ctx.site_id.clone();
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
+    let ticket_tenant = tenant_id.clone();
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
         let idem_guard = TxIdempotencyGuard {
             device_id: &cmd.device_id,
@@ -1440,7 +1454,12 @@ pub async fn open_check(
     .await;
 
     match res {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if matches!(outcome, ProcedureOutcome::Handled(Ok(_))) {
+                dispatch_restaurant_print_jobs(state, ticket_tenant);
+            }
+            outcome
+        }
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),
@@ -1487,6 +1506,7 @@ pub async fn add_round(
     let site_id = ctx.site_id.clone();
     let db = state.db.clone();
     let anchor = state.audit_anchor.clone();
+    let ticket_tenant = tenant_id.clone();
     let res = tokio::task::spawn_blocking(move || -> ProcedureOutcome {
         let idem_guard = TxIdempotencyGuard {
             device_id: &cmd.device_id,
@@ -1535,7 +1555,12 @@ pub async fn add_round(
     .await;
 
     match res {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if matches!(outcome, ProcedureOutcome::Handled(Ok(_))) {
+                dispatch_restaurant_print_jobs(state, ticket_tenant);
+            }
+            outcome
+        }
         Err(e) => ProcedureOutcome::Handled(Err(TrpcError::new(
             TrpcCode::InternalServerError,
             format!("task join: {e}"),

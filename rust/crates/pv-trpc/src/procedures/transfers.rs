@@ -17,7 +17,7 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{CriticalCommandGate, begin_critical_command, finish_critical_command_err};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn require_manager_or_admin(
     state: &AppState,
@@ -275,7 +275,9 @@ struct RawTransferLotAllocationInput {
 struct RawTransferItemInput {
     product_id: String,
     quantity: f64,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     serial_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     lot_allocations: Option<Vec<RawTransferLotAllocationInput>>,
 }
 
@@ -538,6 +540,7 @@ struct RawReceiveTransferLotAllocationInput {
 struct RawReceiveTransferLineInput {
     item_id: String,
     received_quantity: f64,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     lot_allocations: Option<Vec<RawReceiveTransferLotAllocationInput>>,
 }
 

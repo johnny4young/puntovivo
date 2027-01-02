@@ -27,7 +27,8 @@ use crate::inventory_lots::{
 use crate::inventory_write::to_cents_i128;
 use crate::kds::{KdsError, submit_kitchen_sale_in_tx};
 use crate::locale::{
-    assert_tenant_business_clock_current, resolve_tenant_business_clock, resolve_tenant_locale,
+    BusinessClockError, assert_tenant_business_clock_current, resolve_tenant_business_clock,
+    resolve_tenant_locale,
 };
 use crate::modules::is_module_active_for_tenant;
 use crate::money::round_money;
@@ -71,6 +72,10 @@ pub enum RestaurantOrderError {
         message: String,
         details: Option<Value>,
     },
+    PreconditionFailed {
+        error_code: &'static str,
+        message: String,
+    },
     Kds(KdsError),
     CreateSale(CreateSaleError),
     Db(DbError),
@@ -87,6 +92,22 @@ impl From<rusqlite::Error> for RestaurantOrderError {
         match CreateSaleError::from(value) {
             CreateSaleError::Db(err) => Self::Db(err),
             err => Self::CreateSale(err),
+        }
+    }
+}
+
+impl From<BusinessClockError> for RestaurantOrderError {
+    fn from(err: BusinessClockError) -> Self {
+        match err {
+            BusinessClockError::InvalidTimezone => Self::PreconditionFailed {
+                error_code: "TENANT_TIMEZONE_INVALID",
+                message: "Tenant business timezone is unsupported".to_string(),
+            },
+            BusinessClockError::StaleLocale | BusinessClockError::StaleBusinessDate => conflict(
+                "STALE_VERSION",
+                "Tenant business clock changed before transaction acquired",
+            ),
+            BusinessClockError::Db(e) => Self::Db(e),
         }
     }
 }
@@ -171,6 +192,11 @@ fn trimmed_option<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::
     Ok(Option::<String>::deserialize(d)?.map(|id| id.trim().to_string()))
 }
 
+/// An omitted field is `None`, an explicit `null` is invalid.
+fn non_null<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReservationRefInput {
@@ -241,7 +267,7 @@ pub struct OrderItemInput {
     pub tax_components: Option<Vec<Value>>,
     #[serde(default)]
     pub notes: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "non_null")]
     pub serial_ids: Option<Vec<String>>,
     #[serde(default)]
     pub source_quotation_item_id: Option<String>,
@@ -387,10 +413,9 @@ fn map_inventory_lots_error(err: InventoryLotsError) -> RestaurantOrderError {
         InventoryLotsError::PreconditionFailed {
             error_code,
             message,
-        } => RestaurantOrderError::Conflict {
+        } => RestaurantOrderError::PreconditionFailed {
             error_code,
             message,
-            details: None,
         },
         InventoryLotsError::Db(e) => RestaurantOrderError::Db(e),
     }
@@ -2164,12 +2189,10 @@ fn resolve_order_lines(
         }
 
         let total_tax_rate: f64 = defs.iter().map(|d| d.3).sum();
-        let line_discount = round_money(raw.discount);
-
         let (line_base, line_tax, line_total, _) = split_line_tax(
             eff_unit_price,
             raw.quantity,
-            line_discount,
+            raw.discount,
             total_tax_rate,
             price_includes_tax,
         );
@@ -2232,7 +2255,7 @@ fn resolve_order_lines(
             cat_price1: catalog_price(1),
             cat_price2: catalog_price(2),
             cat_price3: catalog_price(3),
-            discount: line_discount,
+            discount: round_money(raw.discount),
             tax_rate: total_tax_rate,
             tax_kind: primary_tax_kind,
             tax_amount: line_tax,
@@ -2372,27 +2395,12 @@ pub fn open_restaurant_check_tx(
         args.actor_id,
         &locale.locale,
     )?;
-    let now_dt = Utc::now();
-    let business_clock =
-        resolve_tenant_business_clock(conn, args.tenant_id, now_dt).map_err(|_| {
-            RestaurantOrderError::Conflict {
-                error_code: "TENANT_TIMEZONE_INVALID",
-                message: "Tenant timezone configuration is invalid".to_string(),
-                details: None,
-            }
-        })?;
+    let business_clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
     let now = now_iso_utc();
     let sale_id = nanoid_21();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if assert_tenant_business_clock_current(&tx, args.tenant_id, &business_clock, Utc::now())
-        .is_err()
-    {
-        return Err(conflict(
-            "TENANT_LOCALE_STALE",
-            "Tenant locale changed while opening the restaurant check",
-        ));
-    }
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &business_clock, Utc::now())?;
     let (resolved_lines, subtotal, tax_amount) = resolve_order_lines(
         &tx,
         args.tenant_id,
@@ -3419,26 +3427,11 @@ pub fn add_restaurant_round_tx(
         .unwrap_or(true);
 
     let locale = resolve_tenant_locale(conn, args.tenant_id)?;
-    let now_dt = Utc::now();
-    let business_clock =
-        resolve_tenant_business_clock(conn, args.tenant_id, now_dt).map_err(|_| {
-            RestaurantOrderError::Conflict {
-                error_code: "TENANT_TIMEZONE_INVALID",
-                message: "Tenant timezone configuration is invalid".to_string(),
-                details: None,
-            }
-        })?;
+    let business_clock = resolve_tenant_business_clock(conn, args.tenant_id, Utc::now())?;
     let now = now_iso_utc();
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if assert_tenant_business_clock_current(&tx, args.tenant_id, &business_clock, Utc::now())
-        .is_err()
-    {
-        return Err(conflict(
-            "TENANT_LOCALE_STALE",
-            "Tenant locale changed while adding the restaurant round",
-        ));
-    }
+    assert_tenant_business_clock_current(&tx, args.tenant_id, &business_clock, Utc::now())?;
     let (resolved_lines, added_subtotal, added_tax) = resolve_order_lines(
         &tx,
         args.tenant_id,

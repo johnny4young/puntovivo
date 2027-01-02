@@ -28,7 +28,7 @@ use crate::AppState;
 use crate::context::{AuthUser, RequestContext, require_tenant};
 use crate::envelope::{CriticalCommandGate, begin_critical_command, finish_critical_command_err};
 use crate::error::{TrpcCode, TrpcError};
-use crate::procedures::{ProcedureOutcome, ProcedureOutput};
+use crate::procedures::{ProcedureOutcome, ProcedureOutput, deserialize_non_null_option};
 
 fn map_purchasing_write_err(err: PurchasingWriteError) -> TrpcError {
     match err {
@@ -1077,7 +1077,9 @@ struct RawCreatePurchaseItemInput {
     unit_id: String,
     quantity: f64,
     cost_per_unit: f64,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     serial_numbers: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     lot_receipts: Option<Vec<RawPurchaseLotReceiptInput>>,
 }
 
@@ -1286,7 +1288,9 @@ pub async fn purchases_create(
 struct RawReceiveOrderItemInput {
     order_item_id: String,
     quantity: f64,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     serial_numbers: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     lot_receipts: Option<Vec<RawPurchaseLotReceiptInput>>,
 }
 
@@ -1498,7 +1502,9 @@ struct RawReturnPurchaseLotAllocationInput {
 struct RawReturnPurchaseItemInput {
     purchase_item_id: String,
     quantity: f64,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     serial_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     lot_allocations: Option<Vec<RawReturnPurchaseLotAllocationInput>>,
 }
 

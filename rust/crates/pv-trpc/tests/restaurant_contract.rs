@@ -3,6 +3,7 @@
 
 #[path = "../../pv-db/tests/common/mod.rs"]
 mod common;
+mod support;
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -17,6 +18,7 @@ use http_body_util::BodyExt;
 use pv_trpc::{AppState, ServerConfig, build_router, edge, security};
 use rusqlite::{Connection, backup::Backup};
 use serde_json::{Value, json};
+use support::mock_upstream;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -2081,9 +2083,34 @@ async fn precheck_null_site_guard_escpos_zero_write_fallback_and_paired_confinem
         }
     }
 
-    // 2) printPrecheck at ESC/POS site executes natively, enqueuing hardware_outbox and marking billRequestedAt.
-    let (st, ok_body) = call_mutation(
+    // 2) Without an upstream nothing drains the outbox, so the caller prints from the browser.
+    let precheck = json!({ "tableId": "tbl-a", "tipPercent": 10, "markBillRequested": false });
+    let (st, body) = call_mutation(
         &app,
+        &cashier,
+        "restaurantServices.printPrecheck",
+        &precheck,
+        "rs-print-escpos-standalone",
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["data"]["printedVia"], json!("browser"));
+    let queued: i64 = Connection::open(&shop.config.db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM hardware_outbox", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 0);
+
+    // With one, it is queued for the ESC/POS printer and billRequestedAt is marked.
+    let hybrid = build_router(
+        AppState::open(ServerConfig {
+            upstream_fastify_url: Some(mock_upstream().await),
+            ..shop.config.clone()
+        })
+        .unwrap(),
+    );
+    let (st, ok_body) = call_mutation(
+        &hybrid,
         &cashier,
         "restaurantServices.printPrecheck",
         &json!({ "tableId": "tbl-a", "tipPercent": 10, "markBillRequested": true }),

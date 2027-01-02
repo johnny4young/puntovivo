@@ -1,8 +1,7 @@
-//! HTTP contract tests for native Rust restaurant ordering parity (Wave B3):
+//! HTTP contract tests for native Rust restaurant ordering parity:
 //! - `restaurantServices.openCheck` and `addRound` with manual discounts, custom tax rates,
 //!   FEFO lot consumption, serial reservation, bundle component deduction, and KDS thermal
 //!   station comanda outbox enqueue (`hardware_outbox`).
-//! - `restaurantServices.printPrecheck` native ESC/POS outbox enqueue.
 //! - Native `BAD_REQUEST` validation on `splitEqual`, `splitSharedLine`, `regroupChecks`,
 //!   `openCheck`, and `addRound` with `proxy = None`.
 
@@ -179,6 +178,27 @@ async fn mutate_cmd(
     (st, body)
 }
 
+/// Statuses of every restaurant ticket once none is waiting or being printed.
+async fn settled_ticket_statuses(shop: &Shop) -> Vec<String> {
+    for _ in 0..600 {
+        let statuses: Vec<String> = {
+            let conn = shop.open_db();
+            let mut stmt = conn
+                .prepare("SELECT status FROM hardware_outbox ORDER BY rowid")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        if !statuses.iter().any(|s| s == "queued" || s == "submitting") {
+            return statuses;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("restaurant tickets were never dispatched");
+}
+
 #[tokio::test]
 async fn open_check_and_add_round_handle_lots_serials_bundles_discount_and_comanda_outbox() {
     let extra_sql = r#"
@@ -195,7 +215,7 @@ async fn open_check_and_add_round_handle_lots_serials_bundles_discount_and_coman
             id, tenant_id, site_id, display_name, kind, driver, config_json, is_active, created_at, updated_at
         ) VALUES (
             'prt-kitchen', 't', 's', 'Cocina Thermal', 'printer', 'escpos',
-            '{"paperWidth":"80mm","characterSet":"cp858"}', 1,
+            '{"channel":"mock","paperWidth":"80mm","characterSet":"cp858"}', 1,
             '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
         );
 
@@ -301,6 +321,7 @@ async fn open_check_and_add_round_handle_lots_serials_bundles_discount_and_coman
                     "unitId": "un",
                     "quantity": 1,
                     "unitPrice": 35000,
+                    "discount": 33.335,
                     "courseKey": "main"
                 }
             ]
@@ -309,8 +330,8 @@ async fn open_check_and_add_round_handle_lots_serials_bundles_discount_and_coman
     )
     .await;
     assert_eq!(st, StatusCode::OK, "openCheck failed: {opened}");
-    // 2 * 50000 * 0.90 = 90000 + 35000 = 125000
-    assert_eq!(opened["result"]["data"]["total"], 125000.0);
+    // 2 * 50000 * 0.90 = 90000, plus 35000 - 11667.25: the percent is not rounded first.
+    assert_eq!(opened["result"]["data"]["total"], 113332.75);
 
     let (check_id, sale_id): (String, String) = {
         let conn = shop.open_db();
@@ -401,7 +422,7 @@ async fn open_check_and_add_round_handle_lots_serials_bundles_discount_and_coman
     )
     .await;
     assert_eq!(st_r2, StatusCode::OK, "addRound serial failed: {r2}");
-    assert_eq!(r2["result"]["data"]["total"], 245000.0);
+    assert_eq!(r2["result"]["data"]["total"], 233332.75);
 
     {
         let conn = shop.open_db();
@@ -430,6 +451,8 @@ async fn open_check_and_add_round_handle_lots_serials_bundles_discount_and_coman
             .unwrap();
         assert_eq!(outbox_copies, 4);
     }
+    // No upstream runs the outbox worker, so the tickets print from here.
+    assert_eq!(settled_ticket_statuses(&shop).await, vec!["printed"; 4]);
 
     // 3. Invalid inputs return BAD_REQUEST natively without fallback (regroupChecks as admin)
     let admin_sess = login_with_device(&app, "admin@t.co").await;
@@ -489,7 +512,7 @@ async fn restaurant_lot_exact_valuation_serial_guards_multitax_and_kds_void() {
              version, created_at, updated_at
          ) VALUES (
              'st-void', 't', 's', 'main', 'Cocina', 1, 0,
-             '{\"mode\":\"tcp\",\"host\":\"192.168.1.99\",\"port\":9100,\"paperWidth\":\"80mm\",\"characterSet\":\"cp858\",\"copies\":2}',
+             '{\"mode\":\"site_printer\",\"paperWidth\":\"80mm\",\"characterSet\":\"cp858\",\"copies\":2}',
              1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
          );
          -- Exact-carrying-value lot (5000 cents across 3 units = 16.67 / unit)
@@ -569,6 +592,34 @@ async fn restaurant_lot_exact_valuation_serial_guards_multitax_and_kds_void() {
     );
     let app = shop.app();
     let sess = login_with_device(&app, "u@t.co").await;
+
+    // 0. A tenant timezone nobody can read is a failed precondition, not a conflict.
+    shop.open_db()
+        .execute_batch(
+            "INSERT INTO tenant_locale_settings (tenant_id, country_code, timezone_override)
+             VALUES ('t', 'CO', 'Nowhere/Nope')",
+        )
+        .unwrap();
+    let (st, body) = mutate_cmd(
+        &app,
+        &sess,
+        "restaurantServices.openCheck",
+        json!({
+            "tableId": "tbl-2",
+            "guestCount": 2,
+            "items": [{ "productId": "p-val-lot", "unitId": "un", "quantity": 1, "unitPrice": 100 }]
+        }),
+        "20000000-0000-4000-8000-000000000000",
+    )
+    .await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED, "{body}");
+    assert_eq!(
+        body["error"]["data"]["errorCode"],
+        "TENANT_TIMEZONE_INVALID"
+    );
+    shop.open_db()
+        .execute("DELETE FROM tenant_locale_settings", [])
+        .unwrap();
 
     // 1. Reject serialIds on non-serialized product
     let (st, body) = mutate_cmd(
@@ -773,6 +824,8 @@ async fn restaurant_lot_exact_valuation_serial_guards_multitax_and_kds_void() {
     .await;
     assert_eq!(st, StatusCode::OK, "second lot round failed: {r2}");
 
+    // The station prints on the site printer and the site has none: visible, never silent.
+    assert_eq!(settled_ticket_statuses(&shop).await, vec!["dead_letter"; 4]);
     {
         let mut conn = shop.open_db();
         let (oh, val_qty, cents, status): (f64, Option<f64>, Option<i64>, String) = conn
@@ -804,6 +857,12 @@ async fn restaurant_lot_exact_valuation_serial_guards_multitax_and_kds_void() {
             "UPDATE hardware_outbox SET status = 'printed'
              WHERE tenant_id = 't' AND idempotency_key LIKE ?1",
             [format!("kds-comanda:{}:%", order_ids[0])],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE hardware_outbox SET status = 'queued', attempts = 0, last_error = NULL
+             WHERE tenant_id = 't' AND idempotency_key LIKE ?1",
+            [format!("kds-comanda:{}:%", order_ids[1])],
         )
         .unwrap();
 
@@ -848,4 +907,71 @@ async fn restaurant_lot_exact_valuation_serial_guards_multitax_and_kds_void() {
             .unwrap();
         assert_eq!(first_void_tickets, 2);
     }
+}
+
+/// Only tickets that still print as stored are taken; the rest need the outbox worker.
+#[test]
+fn a_print_claim_skips_stale_tickets_and_a_failure_leaves_its_trace() {
+    use pv_db::peripherals::{claim_restaurant_print_job, settle_print_job};
+    let shop = Shop::new(
+        r#"PRAGMA foreign_keys = OFF;
+           INSERT INTO kds_orders (id, tenant_id, site_id, sale_id, sale_number, station, dispatch_key, items_json)
+           VALUES ('ord', 't', 's', 'sale-x', 'V-X', 'main', 'dk', '[]');
+           INSERT INTO kds_order_lines (id, tenant_id, order_id, source_sale_item_id, product_id, product_name, quantity, current_sale_id, modifiers, status)
+           VALUES ('line', 't', 'ord', 'item-x', 'p', 'Sopa', 1, 'sale-x', '[]', 'voided');"#,
+    );
+    let conn = shop.open_db();
+    let add = |id: &str, tenant: &str, order: &str, kind: &str, created: &str, attempts: i64| {
+        let payload = json!({
+            "siteId": "s", "orderId": order, "ticketKind": kind, "escposBytes": [27, 64],
+            "stationPrinterConfig": { "mode": "tcp", "host": "10.0.0.9" },
+        });
+        conn.execute(
+            "INSERT INTO hardware_outbox (id, tenant_id, status, kind, payload, attempts, created_at, updated_at)
+             VALUES (?1, ?2, 'queued', 'print-kitchen-ticket', ?3, ?4, ?5, ?5)",
+            rusqlite::params![id, tenant, payload.to_string(), attempts, created],
+        )
+        .unwrap();
+    };
+    let now = pv_db::now_iso_utc();
+    add("voided-dish", "t", "ord", "order", &now, 0);
+    add("void-ticket", "t", "ord-2", "void", &now, 0);
+    add("late", "t", "ord-2", "order", "2026-01-01T00:00:00.000Z", 0);
+    add("tried", "t", "ord-2", "order", &now, 1);
+    assert!(claim_restaurant_print_job(&conn, "t").unwrap().is_none());
+
+    add("fresh", "t", "ord-2", "order", &now, 0);
+    assert!(
+        claim_restaurant_print_job(&conn, "other")
+            .unwrap()
+            .is_none()
+    );
+    let job = claim_restaurant_print_job(&conn, "t").unwrap().unwrap();
+    assert_eq!(job.id, "fresh");
+    assert_eq!(job.bytes, [27, 64]);
+    assert_eq!(
+        job.printer.as_ref().unwrap().host.as_deref(),
+        Some("10.0.0.9")
+    );
+    // A second process finds it taken.
+    assert!(claim_restaurant_print_job(&conn, "t").unwrap().is_none());
+
+    let error = json!({ "errorCode": "PROTOCOL_ERROR" });
+    settle_print_job(
+        &conn,
+        "t",
+        &job,
+        Some(&error),
+        Some("2030-01-01T00:00:00.000Z"),
+    )
+    .unwrap();
+    let row: (String, i64, Option<String>, Option<i64>) = conn
+        .query_row(
+            "SELECT status, attempts, claim_token, json_extract(payload, '$.mayHavePrinted')
+             FROM hardware_outbox WHERE id = 'fresh'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, ("retrying".to_string(), 1, None, Some(1)));
 }

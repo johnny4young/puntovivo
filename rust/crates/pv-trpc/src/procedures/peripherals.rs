@@ -6,13 +6,14 @@ use std::time::Duration;
 use pv_db::peripherals::{
     ESCPOS_DRAWER_KICK, EscPosTransportConfig, PERIPHERAL_KINDS, PeripheralsError,
     active_peripherals_for_site, build_escpos_bytes, build_test_banner_document,
-    claim_cash_drawer_approval, enqueue_hardware_outbox, find_active_peripheral,
-    is_allowed_escpos_tcp_ip, leaves_paper_in_doubt, list_peripherals, load_peripheral,
-    parse_escpos_drawer_config, parse_escpos_printer_config, peek_hardware_outbox,
+    claim_cash_drawer_approval, claim_restaurant_print_job, enqueue_hardware_outbox,
+    find_active_peripheral, is_allowed_escpos_tcp_ip, leaves_paper_in_doubt, list_peripherals,
+    load_peripheral, parse_escpos_drawer_config, parse_escpos_printer_config, peek_hardware_outbox,
     record_cash_drawer_dispatch, register_peripheral, release_cash_drawer_approval,
     remove_peripheral, render_sale_receipt_escpos_bytes, render_sale_receipt_html_response,
     render_sale_receipt_share_response, retry_hardware_outbox, set_peripheral_active,
-    stamp_peripheral_test_result, update_peripheral, validate_escpos_tcp_target_config,
+    settle_print_job, stamp_peripheral_test_result, update_peripheral,
+    validate_escpos_tcp_target_config,
 };
 use pv_db::sales_read::{GetSaleRecordOutcome, get_sale_record};
 use pv_db::{ensure_tenant_site, epoch_ms_to_iso_utc, js_string_len, now_epoch_ms};
@@ -224,6 +225,85 @@ async fn write_escpos_transport(
             details: None,
         }),
     }
+}
+
+/// Prints the tickets a restaurant command just queued, without delaying its answer.
+/// Fastify's worker only looks every 30 seconds, and without an upstream there is none.
+pub(crate) fn dispatch_restaurant_print_jobs(state: &AppState, tenant_id: String) {
+    let db = state.db.clone();
+    let worker_can_retry = state.proxy.is_some();
+    tokio::spawn(async move {
+        loop {
+            let (db2, tid) = (db.clone(), tenant_id.clone());
+            let claimed = tokio::task::spawn_blocking(move || {
+                db2.with_conn(|conn| claim_restaurant_print_job(conn, &tid))
+            })
+            .await;
+            let job = match claimed {
+                Ok(Ok(Some(job))) => job,
+                Ok(Ok(None)) => return,
+                Ok(Err(err)) => {
+                    tracing::warn!(?err, "could not claim a queued restaurant ticket");
+                    return;
+                }
+                Err(_) => return,
+            };
+            let sent = match &job.printer {
+                Ok(cfg) => tokio::time::timeout(
+                    Duration::from_secs(30),
+                    write_escpos_transport(cfg, &job.bytes),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(HardwareTransportError {
+                        kind: "UNKNOWN",
+                        message: "The printer stopped answering".into(),
+                        details: None,
+                    })
+                }),
+                Err(reason) => Err(HardwareTransportError {
+                    kind: "INVALID_CONFIG",
+                    message: reason.clone(),
+                    details: None,
+                }),
+            };
+            let failure = sent.err().map(|err| {
+                let recoverable = !matches!(err.kind, "INVALID_CONFIG" | "DRIVER_NOT_IMPLEMENTED");
+                tracing::warn!(
+                    error_code = err.kind,
+                    job_id = job.id,
+                    "restaurant ticket failed"
+                );
+                let error = json!({
+                    "errorCode": err.kind,
+                    "providerMessage": err.message,
+                    "recoverable": recoverable,
+                    "details": err.details,
+                });
+                let retry_at = (recoverable && worker_can_retry)
+                    .then(|| epoch_ms_to_iso_utc(now_epoch_ms() + 60_000));
+                (error, retry_at)
+            });
+            let (db2, tid) = (db.clone(), tenant_id.clone());
+            let settled = tokio::task::spawn_blocking(move || {
+                let (error, retry_at) = failure.unzip();
+                db2.with_conn(|conn| {
+                    settle_print_job(
+                        conn,
+                        &tid,
+                        &job,
+                        error.as_ref(),
+                        retry_at.flatten().as_deref(),
+                    )
+                })
+            })
+            .await;
+            if let Ok(Err(err)) = settled {
+                tracing::warn!(?err, "could not record a restaurant ticket outcome");
+                return;
+            }
+        }
+    });
 }
 
 // ============================================================================
