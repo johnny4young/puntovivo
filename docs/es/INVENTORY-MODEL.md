@@ -86,6 +86,19 @@ Aditiva, sin reescritura. Migración `0003_unit_dimension_standard_code`.
   el patrón que reemplaza. `dimensionsAreCoherent()` detecta conjuntos incoherentes.
 - `units.create` completa los tres datos omitidos desde catálogo: «KG» recibe
   metadatos estándar. La entrada explícita siempre prevalece.
+- **Libra comercial por país y conversión fiscal de masa** (migración
+  `0128_sale_item_unit_fiscal_factor`): en Colombia (y negocios `COP` aún sin
+  país configurado), `LB`/`LIBRA` usan `reference_factor = 500` con
+  `standard_code = null`, mientras que `LBI` (`Libra inglesa`) conserva
+  `453.59237 g` y `LBR`. Dado que en UN/ECE Rec 20 el código `LBR` equivale
+  estrictamente a `0.45359237 kg`, las unidades de masa sin código estándar o
+  con `LBR` distinto de la libra internacional congelan `unit_fiscal_factor` en
+  `sale_items` y `sale_return_items` al crear la venta y emiten `KGM`
+  (`factor = grams / 1000` para `>= 100 g`, p. ej. `0.5 KGM` por libra de 500 g) o `GRM`
+  (`factor = grams` para `< 100 g`), escalando cantidad y precio unitario fiscal sin
+  alterar totales, descuentos ni impuestos. Las filas históricas con
+  `unit_fiscal_factor IS NULL` siempre se emiten con factor `1` para preservar
+  la inmutabilidad de las notas crédito.
 
 ## Fase B: autoridad de existencias y códigos de empaque disponibles
 

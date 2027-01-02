@@ -1,6 +1,7 @@
 import { resolveSerialReturnValue } from './serial-return-value.js';
 import { allocateReturnTenderCents } from './return-tender-allocation.js';
 import { readCustomerBalance } from '../../services/credit-limit.js';
+import { resolveLegacyFiscalUnitMeasureCodes } from '../../services/fiscal/orchestrator/legacy-unit-code.js';
 /**
  * Pure, tenant-scoped planning for partial returns.
  *
@@ -109,6 +110,7 @@ export interface PlannedReturnLine {
   unitPrice: number;
   unitEquivalence: number;
   unitStandardCode: string | null;
+  unitFiscalFactor: number | null;
   discountRate: number;
   taxKind: 'iva' | 'inc';
   taxRate: number;
@@ -451,6 +453,7 @@ export function buildReturnPlan(
       unitPrice: saleItems.unitPrice,
       unitEquivalence: saleItems.unitEquivalence,
       unitStandardCode: saleItems.unitStandardCode,
+      unitFiscalFactor: saleItems.unitFiscalFactor,
       liveUnitStandardCode: units.standardCode,
       discount: saleItems.discount,
       taxRate: saleItems.taxRate,
@@ -476,6 +479,12 @@ export function buildReturnPlan(
   }
 
   const lineIds = lineRows.map(row => row.id);
+  const legacyUnitCodes = resolveLegacyFiscalUnitMeasureCodes(
+    db,
+    tenantId,
+    sale.id,
+    lineRows.filter(row => row.unitStandardCode === null)
+  );
   const priorRows = db
     .select({
       saleReturnId: saleReturnItems.saleReturnId,
@@ -933,7 +942,9 @@ export function buildReturnPlan(
       baseQuantity,
       unitPrice: line.unitPrice,
       unitEquivalence: line.unitEquivalence,
-      unitStandardCode: line.unitStandardCode ?? line.liveUnitStandardCode,
+      unitStandardCode:
+        line.unitStandardCode ?? legacyUnitCodes.get(line.id) ?? line.liveUnitStandardCode,
+      unitFiscalFactor: line.unitFiscalFactor,
       discountRate: line.discount,
       taxKind: line.taxKind,
       taxRate: line.taxRate,

@@ -257,7 +257,7 @@ export function hydrateLegacyHeaderCharges<
   };
 }
 
-const SALE_ORIGIN_DOCUMENT_KINDS: FiscalDocumentKind[] = ['DEE', 'FEV'];
+export const SALE_ORIGIN_DOCUMENT_KINDS: FiscalDocumentKind[] = ['DEE', 'FEV'];
 
 export interface OriginalSaleFiscalDocument {
   cufe: string;

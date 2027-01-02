@@ -76,6 +76,52 @@ describe('quantityForWeight', () => {
     expect(kilogramsOf(250, 1)).toBe(0.25);
     expect(kilogramsOf(0.208, 1000)).toBe(0.208);
   });
+
+  it('calcula 500 g = 1 lb y 1 kg = 2 lb en una libra colombiana de 500 g a $15.000/lb', () => {
+    const beefSelection: ProductSearchSelection = {
+      ...selection(
+        {
+          unitId: 'u-lb',
+          unitName: 'Libra',
+          equivalence: 1,
+          price: 15000,
+          unitReferenceFactor: 500,
+        },
+        { id: 'p-beef', name: 'Carne de res', price: 15000, fractionMinimum: 0.001 }
+      ),
+      price: 15000,
+    };
+    const halfKg = quantityForWeight(0.5, gramsPerUnit(beefSelection)!, beefSelection.product);
+    const oneKg = quantityForWeight(1, gramsPerUnit(beefSelection)!, beefSelection.product);
+    expect(halfKg).toEqual({ quantity: 1 });
+    expect(oneKg).toEqual({ quantity: 2 });
+    expect('quantity' in halfKg ? halfKg.quantity * beefSelection.price : 0).toBe(15000);
+    expect('quantity' in oneKg ? oneKg.quantity * beefSelection.price : 0).toBe(30000);
+  });
+
+  it('conserva la equivalencia por producto en un producto base KG vendido también en LB', () => {
+    // Cambiar el factor de masa de LB a 500 g ajusta el pesaje de báscula en LB,
+    // mientras que la equivalencia configurada en el producto (0.5 kg por LB) controla
+    // el descuento de inventario en productos base KG.
+    const kgBaseLbSelection = selection(
+      {
+        unitId: 'u-lb',
+        unitName: 'Libra',
+        equivalence: 0.5,
+        price: 15000,
+        isBase: false,
+        unitReferenceFactor: 500,
+      },
+      { id: 'p-kg-base', name: 'Carne base KG', price: 30000, fractionMinimum: 0.001 }
+    );
+    const weighed = quantityForWeight(
+      0.5,
+      gramsPerUnit(kgBaseLbSelection)!,
+      kgBaseLbSelection.product
+    );
+    expect(weighed).toEqual({ quantity: 1 });
+    expect(kgBaseLbSelection.unit.equivalence).toBe(0.5);
+  });
 });
 
 describe('applyWeighedQuantity', () => {

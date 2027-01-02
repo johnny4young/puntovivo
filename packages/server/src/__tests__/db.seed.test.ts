@@ -12,6 +12,7 @@ import {
   DEFAULT_ADMIN,
   DEFAULT_DEVELOPMENT_ADMIN_PASSWORD,
   DEVELOPMENT_ADMIN_PASSWORD_ENV,
+  seedDefaultData,
 } from '../db/seed.js';
 import { RING1_RETAIL_PROFILE } from '../services/modules/manifest.js';
 import { __withExpectedTestLogs } from '../logging/logger.js';
@@ -211,6 +212,37 @@ describe('database foundation seed', () => {
       await rm(dbPath, { force: true });
       await rm(`${dbPath}-wal`, { force: true });
       await rm(`${dbPath}-shm`, { force: true });
+    }
+  });
+
+  it('siembra Libra en 500 g sin código LBR en bases nuevas y nunca modifica una LB existente al reiniciar', async () => {
+    const db = await initDatabase({
+      dbPath: ':memory:',
+      runMigrations: true,
+      seedData: true,
+    });
+
+    const seededLb = await db.select().from(units).where(eq(units.abbreviation, 'LB')).get();
+    expect(seededLb).toBeDefined();
+    expect(seededLb?.dimension).toBe('mass');
+    expect(seededLb?.standardCode).toBeNull();
+    expect(seededLb?.referenceFactor).toBe(500);
+
+    // Simula filas LB heredadas en los 4 casos posibles y verifica que seedDefaultData no las toca
+    for (const legacyShape of [
+      { dimension: 'mass' as const, standardCode: 'LBR', referenceFactor: 453.59237 },
+      { dimension: 'mass' as const, standardCode: 'LBR', referenceFactor: null },
+      { dimension: null, standardCode: null, referenceFactor: 453.59237 },
+      { dimension: null, standardCode: null, referenceFactor: null },
+    ]) {
+      await db.update(units).set(legacyShape).where(eq(units.id, seededLb!.id));
+
+      await seedDefaultData(db);
+
+      const afterSeed = await db.select().from(units).where(eq(units.id, seededLb!.id)).get();
+      expect(afterSeed?.dimension).toBe(legacyShape.dimension);
+      expect(afterSeed?.standardCode).toBe(legacyShape.standardCode);
+      expect(afterSeed?.referenceFactor).toBe(legacyShape.referenceFactor);
     }
   });
 });

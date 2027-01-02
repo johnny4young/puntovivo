@@ -11,6 +11,7 @@
 import { and, eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { randomBytes } from 'crypto';
+import { METRIC_POUND_GRAMS, normalizeUnitKey } from '@puntovivo/shared/units';
 import { hashPasswordSecurely } from '../security/passwords.js';
 import type { DatabaseInstance } from './index.js';
 import { createModuleLogger } from '../logging/logger.js';
@@ -115,8 +116,8 @@ const DEFAULT_UNITS = [
     name: 'Libra',
     abbreviation: 'LB',
     dimension: 'mass',
-    standardCode: 'LBR',
-    referenceFactor: 453.59237,
+    standardCode: null,
+    referenceFactor: METRIC_POUND_GRAMS,
   },
   {
     name: 'Litro',
@@ -352,20 +353,21 @@ export async function seedDefaultData(db: DatabaseInstance): Promise<void> {
         updatedAt: now,
       });
       seededAnything = true;
-    } else if (existingUnit.dimension === null && existingUnit.name === defaultUnit.name) {
-      // Legacy rows predate the units foundation: backfill the additive
-      // metadata once - but ONLY when the row is recognizably the
-      // seeded unit (name AND abbreviation match). An operator-created
-      // unit that merely reuses an abbreviation (LT = Lote, GR =
-      // Granel) must never be stamped with a foreign dimension or a
-      // wrong UN/ECE code that would then serialize into legal fiscal
-      // documents. Any non-null dimension also skips this.
+    } else if (
+      normalizeUnitKey(defaultUnit.abbreviation) !== 'LB' &&
+      existingUnit.dimension === null &&
+      existingUnit.name === defaultUnit.name
+    ) {
+      // Legacy rows predate the units foundation: backfill additive metadata
+      // once when name and abbreviation match, skipping LB so existing
+      // tenants confirm any 453.592 g -> 500 g change explicitly and never
+      // overwriting an already populated referenceFactor.
       await db
         .update(units)
         .set({
           dimension: defaultUnit.dimension,
           standardCode: defaultUnit.standardCode,
-          referenceFactor: defaultUnit.referenceFactor,
+          referenceFactor: existingUnit.referenceFactor ?? defaultUnit.referenceFactor,
           updatedAt: now,
         })
         .where(and(eq(units.tenantId, tenantId), eq(units.id, existingUnit.id)));

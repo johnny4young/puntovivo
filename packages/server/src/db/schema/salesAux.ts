@@ -83,6 +83,9 @@ export const saleItems = sqliteTable(
     // catalog in between. Null for pre-foundation rows (readers fall
     // back to the live unit, then to the EA default).
     unitStandardCode: text('unit_standard_code'),
+    // Sale-time scaling factor into the frozen fiscal unit (e.g. 0.5 when a
+    // 500 g pound emits KGM). Null means unscaled (factor 1).
+    unitFiscalFactor: real('unit_fiscal_factor'),
     discount: real('discount').notNull().default(0),
     /** Operator-entered line discount before owner-authored promotions.
      * Historical rows are null and interpret `discount` as the manual rate. */
@@ -150,6 +153,10 @@ export const saleItems = sqliteTable(
     moneyTwoDecimalCheck('sale_items_discount', table.discount),
     // exchange rate must be strictly positive (mirror sales).
     check('chk_sale_items_exchange_rate_positive', sql`${table.exchangeRateAtSale} > 0`),
+    check(
+      'chk_sale_items_unit_fiscal_factor_positive',
+      sql`${table.unitFiscalFactor} IS NULL OR ${table.unitFiscalFactor} > 0`
+    ),
   ]
 );
 
@@ -932,6 +939,7 @@ export const saleReturnItems = sqliteTable(
     unitPrice: real('unit_price').notNull(),
     unitEquivalence: real('unit_equivalence').notNull(),
     unitStandardCode: text('unit_standard_code'),
+    unitFiscalFactor: real('unit_fiscal_factor'),
     discountRate: real('discount_rate').notNull().default(0),
     taxKind: text('tax_kind', { enum: taxKindEnum }).notNull().default('iva'),
     taxRate: real('tax_rate').notNull().default(0),
@@ -956,6 +964,10 @@ export const saleReturnItems = sqliteTable(
     check('chk_sale_return_items_quantity_positive', sql`${table.quantity} > 0`),
     check('chk_sale_return_items_base_quantity_positive', sql`${table.baseQuantity} > 0`),
     check('chk_sale_return_items_equivalence_positive', sql`${table.unitEquivalence} > 0`),
+    check(
+      'chk_sale_return_items_unit_fiscal_factor_positive',
+      sql`${table.unitFiscalFactor} IS NULL OR ${table.unitFiscalFactor} > 0`
+    ),
     ...moneyPositiveChecks('sale_return_items_price', table.unitPrice),
     ...moneyPositiveChecks('sale_return_items_subtotal', table.subtotal),
     ...moneyPositiveChecks('sale_return_items_discount', table.discountAmount),

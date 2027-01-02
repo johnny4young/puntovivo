@@ -282,6 +282,7 @@ export async function runCompleteDraft(
       taxAmount: saleItems.taxAmount,
       total: saleItems.total,
       unitStandardCode: saleItems.unitStandardCode,
+      unitFiscalFactor: saleItems.unitFiscalFactor,
       productNameSnapshot: saleItems.productNameSnapshot,
       productSkuSnapshot: saleItems.productSkuSnapshot,
       productName: products.name,
@@ -511,6 +512,7 @@ export async function runCompleteDraft(
       ...(taxComponents.length > 0 ? { taxComponents } : {}),
       lineTotal,
       unitStandardCode: item.unitStandardCode,
+      unitFiscalFactor: item.unitFiscalFactor,
     };
   });
   const preparedFiscalIntent = await prepareSaleFiscalIntent({

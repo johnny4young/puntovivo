@@ -796,4 +796,192 @@ describe('products.lookupByBarcode', () => {
       expect(event?.payload).toMatchObject({ barcode: stored });
     }
   });
+
+  it('valida etiquetas GS1 de peso sin alterar la masa pesada ni omitir mínimos o múltiplos', async () => {
+    const db = getDatabase();
+    const caller = appRouter.createCaller(makeContext('cashier'));
+
+    const buildWeightEan13 = (sku5: string, grams5: string): string => {
+      const body = `20${sku5}${grams5}`;
+      let sum = 0;
+      for (let i = 0; i < 12; i += 1) {
+        sum += Number(body[i]) * (i % 2 === 0 ? 1 : 3);
+      }
+      const checkDigit = (10 - (sum % 10)) % 10;
+      return `${body}${checkDigit}`;
+    };
+
+    const insertMassUnit = async (abbreviation: string, referenceFactor: number) => {
+      const id = nanoid();
+      await db.insert(units).values({
+        id,
+        tenantId,
+        name: `Unidad ${abbreviation}`,
+        abbreviation,
+        dimension: 'mass',
+        standardCode: null,
+        referenceFactor,
+        isActive: true,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+      return id;
+    };
+
+    const pound500Id = await insertMassUnit(`LB5_${nanoid(4)}`, 500);
+    const poundIntlId = await insertMassUnit(`LBI_${nanoid(4)}`, 453.59237);
+
+    try {
+      // Múltiplos exactos en libra de 500 g: 0.500 kg -> 1 lb, 0.250 kg -> 0.5 lb, 1.000 kg -> 2 lb
+      const p500 = await insertProduct({
+        tenantId,
+        barcode: '51001',
+        name: 'Carne 500 g',
+        sellByFraction: true,
+        fractionStep: 0.5,
+        fractionMinimum: 0.5,
+      });
+      await assignBaseUnit(p500, pound500Id);
+      const r500 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51001', '00500'),
+      });
+      expect(r500?.suggestedQuantity).toBe(1);
+
+      const r250 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51001', '00250'),
+      });
+      expect(r250?.suggestedQuantity).toBe(0.5);
+
+      const r1000 = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51001', '01000'),
+      });
+      expect(r1000?.suggestedQuantity).toBe(2);
+
+      // 0.125 kg (0.25 lb) con mínimo 0.5 lb NO puede subir silenciosamente a 0.5 lb
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51001', '00125') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_BELOW_MINIMUM' },
+      });
+
+      // 0.300 kg (0.6 lb) con paso 0.25 lb NO puede reducirse silenciosamente a 0.5 lb
+      const pStepQuarter = await insertProduct({
+        tenantId,
+        barcode: '51002',
+        name: 'Carne cuarto de libra',
+        sellByFraction: true,
+        fractionStep: 0.25,
+        fractionMinimum: 0.25,
+      });
+      await assignBaseUnit(pStepQuarter, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51002', '00300') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_NOT_ALIGNED' },
+      });
+
+      // 0.454 kg en libra internacional 453.59237 g (1.000898... lb) falla cerrado sin redondear peso
+      const pIntl = await insertProduct({
+        tenantId,
+        barcode: '51003',
+        name: 'Carne inglesa',
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      await assignBaseUnit(pIntl, poundIntlId);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51003', '00454') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_NOT_ALIGNED' },
+      });
+
+      // Producto no fraccionable -> SALE_QUANTITY_NOT_WHOLE
+      const pWhole = await insertProduct({
+        tenantId,
+        barcode: '51005',
+        name: 'Paquete entero',
+        sellByFraction: false,
+      });
+      await assignBaseUnit(pWhole, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51005', '00250') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_QUANTITY_NOT_WHOLE' },
+      });
+
+      // Política de fracción ausente -> SALE_FRACTION_POLICY_MISSING
+      const pMissingPolicy = await insertProduct({
+        tenantId,
+        barcode: '51006',
+        name: 'Sin paso fraccionario',
+        sellByFraction: true,
+        fractionStep: null,
+        fractionMinimum: null,
+      });
+      await assignBaseUnit(pMissingPolicy, pound500Id);
+      await expect(
+        caller.products.lookupByBarcode({ barcode: buildWeightEan13('51006', '01000') })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        cause: { errorCode: 'SALE_FRACTION_POLICY_MISSING' },
+      });
+
+      // Sin desbordamiento de precisión en cocientes grandes (16.001 kg en GR y 1.001 kg en factor 1e-6)
+      const pGramsLarge = await insertProduct({
+        tenantId,
+        barcode: '51007',
+        name: 'Granel en gramos',
+        sellByFraction: true,
+        fractionStep: 0.001,
+        fractionMinimum: 0.001,
+      });
+      await assignBaseUnit(pGramsLarge, gramUnitId);
+      const gramsLarge = await caller.products.lookupByBarcode({
+        barcode: buildWeightEan13('51007', '16001'),
+      });
+      expect(gramsLarge?.suggestedQuantity).toBe(16001);
+
+      const microUnitId = nanoid();
+      await db.insert(units).values({
+        id: microUnitId,
+        tenantId,
+        name: 'Microgramo',
+        abbreviation: 'UG',
+        dimension: 'mass',
+        referenceFactor: 1e-6,
+        isActive: true,
+        createdAt: now(),
+        updatedAt: now(),
+      });
+      try {
+        const pMicroWhole = await insertProduct({
+          tenantId,
+          barcode: '51008',
+          name: 'Dosis entera',
+          sellByFraction: false,
+        });
+        await assignBaseUnit(pMicroWhole, microUnitId);
+        const microRes = await caller.products.lookupByBarcode({
+          barcode: buildWeightEan13('51008', '01001'),
+        });
+        expect(microRes?.suggestedQuantity).toBe(1_001_000_000);
+      } finally {
+        await db.delete(unitXProduct).where(eq(unitXProduct.unitId, microUnitId));
+        await db.delete(units).where(eq(units.id, microUnitId));
+      }
+    } finally {
+      for (const productId of createdProductIds) {
+        await db.delete(unitXProduct).where(eq(unitXProduct.productId, productId));
+        await db.delete(products).where(eq(products.id, productId));
+      }
+      createdProductIds.clear();
+      await db.delete(units).where(eq(units.id, pound500Id));
+      await db.delete(units).where(eq(units.id, poundIntlId));
+    }
+  });
 });

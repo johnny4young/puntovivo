@@ -32,6 +32,7 @@ import {
 import { roundMoney } from '../../../lib/money.js';
 import { CONSUMIDOR_FINAL } from '../cufe.js';
 import type { FiscalBuyerProfile, FiscalPosRegister } from '../adapter.js';
+import { resolveLegacyFiscalUnitMeasureCodes } from './legacy-unit-code.js';
 import type { ResolvedBuyer, ResolvedLine } from './types.js';
 import type { FiscalDocumentSource } from '../../../db/schema.js';
 import { abbrToDianCode } from './helpers.js';
@@ -273,6 +274,7 @@ export async function resolveLines(
       // unit must not drop the line from a legal document - it just
       // falls back to the EA default.
       frozenUnitStandardCode: saleItems.unitStandardCode,
+      unitFiscalFactor: saleItems.unitFiscalFactor,
       liveUnitStandardCode: units.standardCode,
     })
     .from(saleItems)
@@ -321,6 +323,9 @@ export async function resolveLines(
     componentsByLine.set(component.saleItemId, group);
   }
 
+  const legacyLines = rows.filter(row => row.frozenUnitStandardCode === null);
+  const legacyUnitCodes = resolveLegacyFiscalUnitMeasureCodes(tx, tenantId, saleId, legacyLines);
+
   return rows.map((row, index) => {
     // Same gross-first rounding order as splitLineTax, so the frozen
     // document discount reconciles with the line total AND satisfies the
@@ -357,7 +362,12 @@ export async function resolveLines(
         },
       ],
       lineTotal: row.total,
-      unitStandardCode: row.frozenUnitStandardCode ?? row.liveUnitStandardCode ?? null,
+      unitStandardCode:
+        row.frozenUnitStandardCode ??
+        legacyUnitCodes.get(row.id) ??
+        row.liveUnitStandardCode ??
+        null,
+      unitFiscalFactor: row.unitFiscalFactor,
     };
   });
 }
@@ -434,6 +444,7 @@ async function resolveReturnLines(
       })),
       lineTotal: row.total,
       unitStandardCode: row.unitStandardCode,
+      unitFiscalFactor: row.unitFiscalFactor,
     };
   });
   return lines;

@@ -1,14 +1,23 @@
 import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import i18next from 'i18next';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { NavigationGuardProvider } from '@/components/navigation/NavigationGuardProvider';
 import { createNavigationGuardController } from '@/components/navigation/navigationGuardController';
+import { __localeStoreForTests } from '@/features/locale/LocaleProvider';
 import { assertNoA11yViolations } from '@/test/a11y';
 import { render } from '@/test/utils';
 import type { Unit } from '@/types';
 import { UnitFormModal, type UnitFormValues } from './UnitFormModal';
+
+const defaultLocaleState = __localeStoreForTests.getState();
+
+afterEach(() => {
+  act(() => {
+    __localeStoreForTests.setState(defaultLocaleState);
+  });
+});
 
 beforeAll(async () => {
   await i18next.changeLanguage('en');
@@ -180,6 +189,166 @@ describe('UnitFormModal', () => {
 
     expect(await screen.findByText('Unit name is required')).toBeInTheDocument();
     expect(screen.getByText('Abbreviation is required')).toBeInTheDocument();
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('muestra la equivalencia en vivo de 500 g en CO/respaldo COP, 453.592 g en MX y permite editar referenceFactor', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn<(values: UnitFormValues) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    act(() => {
+      __localeStoreForTests.setState({
+        resolved: {
+          ...defaultLocaleState.resolved,
+          locale: 'es-CO',
+          countryCode: 'CO',
+          currency: 'COP',
+          isFallback: false,
+        },
+      });
+    });
+
+    const { container, unmount } = renderModal({ onSubmit });
+    await user.type(await screen.findByLabelText('Unit Name'), 'Libra');
+    await user.type(screen.getByLabelText('Abbreviation'), 'LB');
+
+    expect(screen.getByText(/1 Libra = 500 g/)).toBeVisible();
+
+    const disclosure = screen.getByRole('button', { name: /Classification and e-invoicing/ });
+    await user.click(disclosure);
+    const factorInput = screen.getByLabelText(/Reference equivalence/i);
+    expect(factorInput).toBeVisible();
+    await user.type(factorInput, '250');
+    expect(screen.getByText(/1 Libra = 250 g/)).toBeVisible();
+    await assertNoA11yViolations(container);
+
+    await user.click(screen.getByRole('button', { name: 'Create Unit' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ referenceFactor: '250' }),
+      expect.anything()
+    );
+    unmount();
+
+    // En MX muestra 453.592 g para LB
+    act(() => {
+      __localeStoreForTests.setState({
+        resolved: {
+          ...defaultLocaleState.resolved,
+          locale: 'en-US',
+          countryCode: 'MX',
+          currency: 'MXN',
+          isFallback: false,
+        },
+      });
+    });
+    renderModal();
+    await user.type(await screen.findByLabelText('Unit Name'), 'Libra');
+    await user.type(screen.getByLabelText('Abbreviation'), 'LB');
+    expect(screen.getByText(/1 Libra = 453\.592 g/)).toBeVisible();
+  });
+
+  it('muestra aviso en línea al editar una libra heredada en Colombia y rellena 500 g sin guardar automáticamente', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn<(values: UnitFormValues) => Promise<void>>()
+      .mockResolvedValue(undefined);
+
+    act(() => {
+      __localeStoreForTests.setState({
+        resolved: {
+          ...defaultLocaleState.resolved,
+          locale: 'es-CO',
+          countryCode: 'CO',
+          currency: 'COP',
+          isFallback: false,
+        },
+      });
+    });
+
+    const legacyPound: Unit = {
+      ...existingUnit,
+      id: 'unit-lb',
+      name: 'Libra',
+      abbreviation: 'LB',
+      dimension: 'mass',
+      standardCode: 'LBR',
+      referenceFactor: 453.59237,
+    };
+
+    const { container } = renderModal({ unit: legacyPound, onSubmit });
+    const fillButton = await screen.findByRole('button', { name: /Set to 500 g/i });
+    await assertNoA11yViolations(container);
+
+    await user.click(fillButton);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText(/1 Libra = 500 g/)).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dimension: 'mass',
+        referenceFactor: '500',
+        standardCode: '',
+      }),
+      expect.anything()
+    );
+  });
+
+  it('usa placeholder numérico sin separadores locales en es-CO y aviso neutro cuando referenceFactor es nulo', async () => {
+    const user = userEvent.setup();
+    act(() => {
+      __localeStoreForTests.setState({
+        resolved: {
+          ...defaultLocaleState.resolved,
+          locale: 'es-CO',
+          countryCode: 'CO',
+          currency: 'COP',
+          isFallback: false,
+        },
+      });
+    });
+
+    const { unmount } = renderModal();
+    await user.type(await screen.findByLabelText('Abbreviation'), 'GAL');
+    await user.click(screen.getByRole('button', { name: /Classification and e-invoicing/ }));
+    const factorInput = screen.getByLabelText(/Reference equivalence/i);
+    expect(factorInput).toHaveAttribute('placeholder', '3785.41');
+    unmount();
+
+    const nullFactorPound: Unit = {
+      ...existingUnit,
+      id: 'unit-lb-null',
+      name: 'Libra',
+      abbreviation: 'LB',
+      dimension: null,
+      standardCode: null,
+      referenceFactor: null,
+    };
+    renderModal({ unit: nullFactorPound });
+    expect(await screen.findByText(/has no 500 g equivalence set yet/i)).toBeVisible();
+    expect(screen.queryByText(/453\.592 g/)).not.toBeInTheDocument();
+  });
+
+  it('usa noValidate y muestra el rango permitido cuando referenceFactor supera el máximo', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn<(values: UnitFormValues) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    renderModal({ onSubmit });
+
+    await user.type(await screen.findByLabelText('Unit Name'), 'Mega');
+    expect(document.querySelector('form')).toHaveAttribute('novalidate');
+    await user.type(screen.getByLabelText('Abbreviation'), 'MGX');
+    await user.click(screen.getByRole('button', { name: /Classification and e-invoicing/ }));
+    const factorInput = screen.getByLabelText(/Reference equivalence/i);
+    await user.type(factorInput, '2000000000');
+    await user.click(screen.getByRole('button', { name: 'Create Unit' }));
+
+    expect(await screen.findByText(/0\.000001.*1[.,]000[.,]000[.,]000/)).toBeVisible();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 });

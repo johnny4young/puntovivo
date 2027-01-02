@@ -41,6 +41,7 @@ import { mapInternalKindToTipoDte } from '../packs/cl/mappings.js';
 import { describeFiscalProvider, getFiscalAdapter, isSupportedFiscalCountry } from '../registry.js';
 import {
   assertFiscalTaxHeaderParity,
+  findFiscalLineUnitDefect,
   getResolvedLineTaxComponents,
   sumTaxTotals,
   toAdapterLines,
@@ -243,6 +244,7 @@ export async function prepareSaleFiscalIntent(
   // throw: this runs while a sale is being completed, and a sale must not fail
   // because a fiscal document cannot be built.
   const unnamedLine = lines.find(line => line.productName === null);
+  const unitConversionDefect = findFiscalLineUnitDefect(lines);
   const adapterInput: FiscalAdapterInputTemplate = {
     tenantId,
     source,
@@ -281,11 +283,11 @@ export async function prepareSaleFiscalIntent(
     tipAmount: amounts.tipAmount ?? 0,
     serviceChargeAmount: amounts.serviceChargeAmount ?? 0,
     totalAmount: amounts.total,
-    // Safe here only because `unnamedLine` is resolved above and blocks the
-    // intent: toAdapterLines refuses a null name by throwing, and a missing
-    // snapshot deserves a durable blocked intent the operator can see, not an
-    // exception in the middle of completing a sale.
-    lines: unnamedLine === undefined ? toAdapterLines(lines) : [],
+    // Safe here only because `unnamedLine` and `unitConversionDefect` are
+    // resolved above and block the intent: toAdapterLines refuses a null name
+    // or underflowing fiscal conversion by throwing, and both deserve a
+    // durable blocked intent instead of aborting checkout, return, or void.
+    lines: unnamedLine === undefined && unitConversionDefect === null ? toAdapterLines(lines) : [],
     originalCufe:
       args.originalCufe && !args.originalCufe.startsWith('pending-')
         ? args.originalCufe
@@ -313,6 +315,12 @@ export async function prepareSaleFiscalIntent(
     lastError = blockedError('line_snapshot_unknown', {
       lineNumber: unnamedLine.lineNumber,
       productId: unnamedLine.productId,
+    });
+  } else if (unitConversionDefect !== null) {
+    status = 'blocked';
+    lastError = blockedError(unitConversionDefect.reason, {
+      errorCode: unitConversionDefect.errorCode,
+      ...unitConversionDefect.details,
     });
   } else {
     try {
@@ -930,6 +938,13 @@ function materializeClaimedIntent(
       };
       // Intents prepared before their origin existed, or re-armed by an operator,
       // must be refused here: past this point the consecutive is spent.
+      const unitDefect = findFiscalLineUnitDefect(payload.lines);
+      if (unitDefect) {
+        throw new FiscalIntentBlockedError(unitDefect.reason, {
+          errorCode: unitDefect.errorCode,
+          ...unitDefect.details,
+        });
+      }
       if (payload.countryCode === 'CO') {
         const discrepancy = resolveDianDiscrepancyResponse(adapterInput);
         if (!discrepancy.ok) {

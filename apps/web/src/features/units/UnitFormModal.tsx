@@ -129,6 +129,7 @@ export function UnitFormModal({
       <form
         ref={formRef}
         className="grid gap-4"
+        noValidate
         onSubmit={submitWithoutUnhandledRejection}
         hidden={isExitConfirmationOpen}
         aria-hidden={isExitConfirmationOpen}
@@ -139,7 +140,7 @@ export function UnitFormModal({
           </p>
         ) : null}
 
-        <UnitEssentialSection form={form} />
+        <UnitEssentialSection form={form} editingUnit={unit} />
 
         <AdvancedDisclosure
           icon={Settings2}

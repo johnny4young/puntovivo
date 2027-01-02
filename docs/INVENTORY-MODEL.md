@@ -94,6 +94,18 @@ Additive, zero-rewrite. Migration `0003_unit_dimension_standard_code`.
   replaces); `dimensionsAreCoherent()` flags nonsensical unit sets.
 - `units.create` backfills all three from the catalog when omitted, so a plain
   "KG" receives catalog-backed standard metadata. Explicit input always wins.
+- **Country-aware commercial pound & fiscal mass conversion** (migration
+  `0128_sale_item_unit_fiscal_factor`): in Colombia (and unconfigured `COP`
+  tenants), `LB`/`LIBRA` default to `reference_factor = 500` with
+  `standard_code = null` (`LBI` / `Libra inglesa` retains `453.59237 g` +
+  `LBR`). Because UN/ECE Rec 20 `LBR` strictly means `0.45359237 kg`,
+  null-coded custom mass units and non-avoirdupois `LBR` units freeze a
+  sale-time `unit_fiscal_factor` onto `sale_items` and `sale_return_items` and
+  emit `KGM` (`factor = grams / 1000` for `>= 100 g`, e.g., `0.5 KGM` per
+  500 g pound) or `GRM` (`factor = grams` for `< 100 g`), scaling fiscal
+  quantity and unit price inversely while keeping line totals, discounts, and
+  taxes verbatim. Existing rows with `unit_fiscal_factor IS NULL` always emit
+  unscaled (factor `1`) so historical credit notes stay immutable.
 
 ## Phase B — stock authority + packaging barcodes (SHIPPED)
 

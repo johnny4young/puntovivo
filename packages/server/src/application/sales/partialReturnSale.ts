@@ -153,6 +153,7 @@ function buildReturnFiscalLines(plan: ReturnPlan): ResolvedLine[] {
     taxComponents: line.taxComponents,
     lineTotal: line.total,
     unitStandardCode: line.unitStandardCode,
+    unitFiscalFactor: line.unitFiscalFactor,
   }));
 }
 
@@ -278,6 +279,7 @@ function persistReturnLines(
         unitPrice: line.unitPrice,
         unitEquivalence: line.unitEquivalence,
         unitStandardCode: line.unitStandardCode,
+        unitFiscalFactor: line.unitFiscalFactor,
         discountRate: line.discountRate,
         taxKind: line.taxKind,
         taxRate: line.taxRate,

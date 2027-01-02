@@ -34,6 +34,15 @@ export function roundQuantity(value: number, decimalPlaces = DEFAULT_QUANTITY_DE
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+/** Snap an exact fractional quantity to the nearest multiple of `step`. */
+export function snapQuantityToStep(exact: number, step: number): number {
+  if (!Number.isFinite(exact) || !Number.isFinite(step) || step <= 0) {
+    throw new RangeError('Quantity and step must be finite numbers with a positive step');
+  }
+
+  return roundQuantity(Math.round(exact / step) * step, step >= 1e-6 ? 6 : 9);
+}
+
 /** Locale-aware quantity formatting with a common three-decimal default. */
 export function formatQuantity(
   value: number,

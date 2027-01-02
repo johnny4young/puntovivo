@@ -125,6 +125,23 @@ export function formatTemplateDate(value: unknown, pattern: string | undefined):
   return applyDatePattern(date, pattern ?? 'yyyy-MM-dd');
 }
 
+const PHYSICAL_MEASURE_LABELS: Readonly<Record<string, string>> = {
+  KGM: 'kg',
+  GRM: 'g',
+  LBR: 'lb',
+  LTR: 'L',
+  MLT: 'ml',
+  MTR: 'm',
+};
+
+function formatPhysicalQty(qty: number, unitCode?: string | null): string {
+  const label = unitCode ? PHYSICAL_MEASURE_LABELS[unitCode.trim().toUpperCase()] : undefined;
+  if (!label) return formatNumber(qty);
+  if (!Number.isFinite(qty)) return `0 ${label}`;
+  const trimmed = qty.toFixed(6).replace(/\.?0+$/, '');
+  return `${trimmed === '-0' ? '0' : trimmed} ${label}`;
+}
+
 export function formatItemCell(
   column: string,
   item: RenderSaleItem,
@@ -134,7 +151,7 @@ export function formatItemCell(
     case 'name':
       return item.name;
     case 'qty':
-      return formatNumber(item.qty);
+      return formatPhysicalQty(item.qty, item.unitCode);
     case 'unitPrice':
       return formatReceiptAmount(item.unitPrice, locale);
     case 'taxPercent':

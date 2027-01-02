@@ -507,6 +507,7 @@ export async function addRestaurantRound(
             taxRate: row.taxRate,
             taxKind: row.taxKind,
             unitStandardCode: row.unitStandardCode,
+            unitFiscalFactor: row.unitFiscalFactor,
             taxAmount: row.taxAmount,
             costAtSale: row.costAtSale,
             total: row.total,

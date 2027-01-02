@@ -360,6 +360,7 @@ export async function runFreshSale(
     taxComponents: row.taxComponents,
     lineTotal: row.total,
     unitStandardCode: row.unitStandardCode,
+    unitFiscalFactor: row.unitFiscalFactor,
   }));
   const preparedFiscalIntent =
     input.status === 'completed'
@@ -845,6 +846,7 @@ export async function runFreshSale(
             taxRate: row.taxRate,
             taxKind: row.taxKind,
             unitStandardCode: row.unitStandardCode,
+            unitFiscalFactor: row.unitFiscalFactor,
             taxAmount: row.taxAmount,
             costAtSale: row.costAtSale,
             total: row.total,

@@ -1,4 +1,4 @@
-import { roundQuantity } from '@puntovivo/shared/unit-math';
+import { roundQuantity, snapQuantityToStep } from '@puntovivo/shared/unit-math';
 import {
   getSaleMinimumQuantity,
   getSaleQuantityStep,
@@ -65,7 +65,7 @@ export function fitSaleQuantity(
   product: Pick<SaleCartItem, 'sellByFraction' | 'fractionStep' | 'fractionMinimum'>
 ): { quantity: number } | { error: 'belowMinimum'; minimum: number } {
   const step = getSaleQuantityStep(product);
-  const quantity = roundQuantity(Math.round(exact / step) * step, 6);
+  const quantity = snapQuantityToStep(exact, step);
   const minimum = getSaleMinimumQuantity(product);
   return quantity >= minimum ? { quantity } : { error: 'belowMinimum', minimum };
 }

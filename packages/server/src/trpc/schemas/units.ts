@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod';
+import { REFERENCE_FACTOR_MAX, REFERENCE_FACTOR_MIN } from '@puntovivo/shared/units';
 import { paginationInput } from './common.js';
 import { unitDimensionEnum } from '../../db/schema/base.js';
 
@@ -15,7 +16,11 @@ import { unitDimensionEnum } from '../../db/schema/base.js';
 // create, the router backfills them from the standards catalog.
 const unitDimensionSchema = z.enum(unitDimensionEnum);
 const standardCodeSchema = z.string().trim().min(1).max(12);
-const referenceFactorSchema = z.number().positive().finite();
+const referenceFactorSchema = z
+  .number()
+  .finite()
+  .min(REFERENCE_FACTOR_MIN)
+  .max(REFERENCE_FACTOR_MAX);
 
 export const listUnitsInput = paginationInput.extend({
   search: z.string().optional(),

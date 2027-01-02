@@ -309,8 +309,11 @@ async function loadPrimaryFiscalSnapshot(
   const items = await db
     .select({
       id: fiscalDocumentItems.id,
+      lineNumber: fiscalDocumentItems.lineNumber,
+      productId: fiscalDocumentItems.productId,
       productName: fiscalDocumentItems.productName,
       productSku: fiscalDocumentItems.productSku,
+      unitMeasureCode: fiscalDocumentItems.unitMeasureCode,
       quantity: fiscalDocumentItems.quantity,
       unitPrice: fiscalDocumentItems.unitPrice,
       discountAmount: fiscalDocumentItems.discountAmount,
@@ -506,15 +509,25 @@ export async function resolveSaleReceiptTemplateContext(args: {
     : null;
   const tenderTotal = sale.payments.reduce((sum, payment) => sum + payment.amount, 0);
   const receiptItems = fiscalSnapshot
-    ? fiscalSnapshot.items.map(item => {
+    ? fiscalSnapshot.items.map((item, index) => {
+        const saleItem = sale.items[index];
         const grossAmount = item.quantity * item.unitPrice;
+        const discount =
+          item.discountAmount <= 0
+            ? 0
+            : saleItem && saleItem.productId === item.productId && saleItem.discount > 0
+              ? saleItem.discount
+              : grossAmount > 0
+                ? (item.discountAmount / grossAmount) * 100
+                : 0;
         return {
           name: item.productName,
           sku: item.productSku,
           qty: item.quantity,
+          unitCode: item.unitMeasureCode,
           unitPrice: item.unitPrice,
           taxPercent: item.taxRate,
-          discount: grossAmount > 0 ? (item.discountAmount / grossAmount) * 100 : 0,
+          discount,
           total: item.lineTotal,
         };
       })
