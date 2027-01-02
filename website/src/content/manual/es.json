@@ -848,6 +848,28 @@
           "source": "docs/LOGIN_GUIDE.md"
         },
         {
+          "id": "attendance-corrections",
+          "title": "Corregir turnos de asistencia sin sobrescribir la marcación original",
+          "where": "Equipo → Horarios y asistencia · gerente o administrador",
+          "intro": "Cuando una persona olvida marcar salida o requiere ajustar una pausa en un turno cerrado, la corrección crea una nueva versión auditable y conserva intacta la evidencia original de marcación.",
+          "steps": [
+            "Entre a Horarios y asistencia, ubique la semana del turno en Asistencia real y verifique que el turno ya esté cerrado.",
+            "Pulse Corregir asistencia en el turno del empleado. Las personas gerentes pueden corregir turnos de cajeros, consulta y otros gerentes, pero nunca su propio turno ni turnos de administradores.",
+            "Las personas administradoras pueden corregir turnos del equipo y de otros administradores. Si existe otro administrador activo en el negocio, debe solicitarle que corrija su propio turno; solo cuando es el único administrador activo se habilita la autocorrección con aviso explícito y marca especial en auditoría.",
+            "Ajuste las fechas y horas de inicio, finalización y pausas. La salida corregida no puede estar en el futuro ni cruzarse con otro turno efectivo o abierto del mismo empleado en cualquier sede del negocio.",
+            "Escriba una razón clara de al menos 10 caracteres explicando la evidencia revisada y pulse Guardar corrección. Si hay un error o un cruce de horario, el detalle se muestra directamente dentro de la ventana."
+          ],
+          "check": "La evidencia original de marcación nunca se edita ni se elimina. Los turnos activos deben cerrarse primero y cualquier corrección queda registrada con autor, fecha, versión y razón en el historial auditable.",
+          "related": [
+            {
+              "route": "/docs/administracion",
+              "hash": "users",
+              "label": "Crear usuarios y roles"
+            }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
           "id": "password-policy",
           "title": "Configurar la política de contraseñas del negocio",
           "where": "Configurar el negocio → Controles · administrador",

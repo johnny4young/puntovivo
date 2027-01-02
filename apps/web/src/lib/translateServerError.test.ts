@@ -775,4 +775,37 @@ describe('server error copy never reaches the operator with raw placeholders', (
     expect(result).not.toContain('{{');
     expect(result).toBe('Insufficient stock for product "Arepa" at the active site.');
   });
+
+  it.each([
+    'EMPLOYEE_SHIFT_CORRECTION_SELF_FORBIDDEN',
+    'EMPLOYEE_SHIFT_CORRECTION_FUTURE',
+    'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+  ] as const)(
+    'traduce en EN y ES el código de corrección de asistencia %s sin placeholders',
+    code => {
+      for (const [, bundle] of locales) {
+        const serverBundle = (bundle.server ?? {}) as Record<string, string>;
+        const copy = serverBundle[code];
+        expect(copy).toBeTruthy();
+        expect(copy).not.toContain('{{');
+        expect(
+          translateServerError(
+            {
+              data: {
+                errorCode: code,
+                errorDetails: {
+                  conflictingShiftId: 'shift-1',
+                  conflictingClockedInAt: '2026-07-14T13:00:00.000Z',
+                  conflictingClockedOutAt: '2026-07-14T17:00:00.000Z',
+                },
+              },
+              message: 'Internal English message',
+            },
+            makeFakeT({ [`errors:server.${code}`]: copy! }),
+            fallback
+          )
+        ).toBe(copy);
+      }
+    }
+  );
 });

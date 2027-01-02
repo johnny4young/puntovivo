@@ -311,7 +311,10 @@
       "save": "Guardar corrección",
       "saving": "Guardando…",
       "saved": "Asistencia corregida",
-      "saveError": "No se pudo corregir la asistencia."
+      "saveError": "No se pudo corregir la asistencia.",
+      "selfForbiddenNotice": "Otra persona autorizada debe corregir su propio turno.",
+      "soleAdminSelfNotice": "Es la única persona administradora activa; esta autocorrección quedará registrada en la auditoría con su razón.",
+      "conflictWindow": "Turno en conflicto: {{start}} – {{end}}."
     }
   }
 }

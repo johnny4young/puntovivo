@@ -14,7 +14,9 @@ const mocks = vi.hoisted(() => ({
   buildWorkbook: vi.fn(async () => new Uint8Array([1, 2, 3])),
   downloadFile: vi.fn(),
   toastSuccess: vi.fn(),
-  correctionMutation: { isPending: false },
+  toastError: vi.fn(),
+  correctionReset: vi.fn(),
+  correctionMutation: { isPending: false, error: null as unknown },
   historyQuery: {
     data: [] as Array<{
       id: string;
@@ -109,6 +111,8 @@ const mocks = vi.hoisted(() => ({
               createdByName: string;
               createdAt: string;
             };
+            canCorrect: boolean;
+            soleAdminSelfCorrection: boolean;
           }>;
         },
     isPending: false,
@@ -168,11 +172,13 @@ vi.mock('@/lib/useCriticalMutation', () => ({
   useCriticalMutation: () => ({
     mutate: mocks.correctionMutate,
     isPending: mocks.correctionMutation.isPending,
+    error: mocks.correctionMutation.error,
+    reset: mocks.correctionReset,
   }),
 }));
 
 vi.mock('@/components/feedback/ToastProvider', () => ({
-  useToast: () => ({ success: mocks.toastSuccess, error: vi.fn() }),
+  useToast: () => ({ success: mocks.toastSuccess, error: mocks.toastError }),
 }));
 
 import { TeamAttendancePanel } from './TeamAttendancePanel';
@@ -247,6 +253,8 @@ function attendanceResult(): NonNullable<typeof mocks.query.data> {
           ],
         },
         correction: null,
+        canCorrect: true,
+        soleAdminSelfCorrection: false,
       },
     ],
   };
@@ -261,6 +269,10 @@ beforeEach(() => {
   mocks.buildWorkbook.mockClear();
   mocks.downloadFile.mockReset();
   mocks.toastSuccess.mockReset();
+  mocks.toastError.mockReset();
+  mocks.correctionReset.mockReset();
+  mocks.correctionMutation.isPending = false;
+  mocks.correctionMutation.error = null;
   mocks.input = null;
   mocks.exportInput = null;
   mocks.historyInput = null;
@@ -486,5 +498,125 @@ describe('TeamAttendancePanel', () => {
       'accounting-attendance-handoff-2026-07-13-2026-07-20.xlsx'
     );
     expect(mocks.exportRefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('deshabilita la corrección propia con aviso en turnos cerrados y omite el aviso en turnos activos', () => {
+    const data = attendanceResult();
+    const closedOwn = {
+      ...data.rows[0]!,
+      id: 'shift-closed-own',
+      canCorrect: false,
+      soleAdminSelfCorrection: false,
+    };
+    const activeOwn = {
+      ...data.rows[0]!,
+      id: 'shift-active-own',
+      clockedOutAt: null,
+      status: 'active' as const,
+      canCorrect: false,
+      soleAdminSelfCorrection: false,
+    };
+    data.rows = [closedOwn, activeOwn];
+    mocks.query.data = data;
+
+    render(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
+
+    const closedCard = screen.getByTestId('attendance-shift-shift-closed-own');
+    const button = within(closedCard).getByRole('button', { name: 'Correct attendance' });
+    expect(button).toBeDisabled();
+    const describedById = button.getAttribute('aria-describedby');
+    expect(describedById).toBeTruthy();
+    const notice = document.getElementById(describedById!);
+    expect(notice).toHaveTextContent('Another authorized person must correct your own shift.');
+
+    const activeCard = screen.getByTestId('attendance-shift-shift-active-own');
+    expect(within(activeCard).queryByRole('button', { name: 'Correct attendance' })).toBeNull();
+    expect(activeCard).not.toHaveTextContent(
+      'Another authorized person must correct your own shift.'
+    );
+  });
+
+  it('muestra aviso de único administrador, límites max en fechas, noValidate e ignora Escape al guardar', async () => {
+    const user = userEvent.setup();
+    const data = attendanceResult();
+    data.rows[0]!.canCorrect = true;
+    data.rows[0]!.soleAdminSelfCorrection = true;
+    mocks.query.data = data;
+
+    const { rerender } = render(
+      <TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Correct attendance' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent('You are the only active administrator');
+    const form = dialog.querySelector('form');
+    expect(form).toHaveAttribute('novalidate');
+    for (const label of ['Start date', 'End date', 'Break start date', 'Break end date']) {
+      expect(within(dialog).getByLabelText(label)).toHaveAttribute('max');
+    }
+
+    // While saving, Escape must not dismiss the modal so a subsequent error renders inline.
+    mocks.correctionMutation.isPending = true;
+    rerender(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    mocks.correctionMutation.isPending = false;
+    mocks.correctionMutation.error = {
+      data: {
+        code: 'BAD_REQUEST',
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_FUTURE',
+      },
+    };
+    rerender(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent(
+      'An attendance correction cannot end at a future date or time.'
+    );
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('muestra el detalle local del traslape con redondeo sub-minuto y respaldo En curso sin toast duplicado', async () => {
+    const user = userEvent.setup();
+    mocks.correctionMutation.error = {
+      data: {
+        code: 'CONFLICT',
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+        errorDetails: {
+          conflictingShiftId: 'shift-other',
+          conflictingClockedInAt: '2026-07-14T13:00:00.000Z',
+          conflictingClockedOutAt: '2026-07-14T17:00:32.000Z',
+        },
+      },
+    };
+
+    const { rerender } = render(
+      <TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />
+    );
+    await user.click(screen.getByRole('button', { name: 'Correct attendance' }));
+    const dialog = screen.getByRole('dialog');
+    const alert = within(dialog).getByRole('alert');
+    expect(alert).toHaveTextContent(
+      'The corrected schedule overlaps another attendance shift for the same employee.'
+    );
+    expect(alert).toHaveTextContent(/Conflicting shift:.*8:00 AM.*12:01 PM/);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+
+    // Active conflicting shift (conflictingClockedOutAt === null) renders the localized inProgress label.
+    mocks.correctionMutation.error = {
+      data: {
+        code: 'CONFLICT',
+        errorCode: 'EMPLOYEE_SHIFT_CORRECTION_OVERLAP',
+        errorDetails: {
+          conflictingShiftId: 'shift-active',
+          conflictingClockedInAt: '2026-07-14T13:00:00.000Z',
+          conflictingClockedOutAt: null,
+        },
+      },
+    };
+    rerender(<TeamAttendancePanel fromDate="2026-07-13" toDate="2026-07-20" siteId="" enabled />);
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent(
+      /Conflicting shift:.*8:00 AM.*In progress/
+    );
   });
 });

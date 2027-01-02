@@ -832,6 +832,28 @@
           "source": "docs/LOGIN_GUIDE.md"
         },
         {
+          "id": "attendance-corrections",
+          "title": "Correct attendance shifts without overwriting original clock evidence",
+          "where": "Team → Schedule and attendance · manager or admin",
+          "intro": "When a worker forgets to clock out on time or a break needs an adjustment on a closed shift, an attendance correction appends a new auditable version while keeping the original clock evidence untouched.",
+          "steps": [
+            "Open Schedule and attendance, navigate to the shift's week under Actual attendance, and verify that the shift is already closed.",
+            "Select Correct attendance on the employee's shift. Managers can correct shifts for cashiers, viewers, and other managers, but never their own shifts or administrator shifts.",
+            "Administrators can correct team shifts and other administrators' shifts. When another active administrator exists in the business, ask them to correct your own shift; only the sole active administrator can self-correct, with an explicit warning and dedicated audit flag.",
+            "Adjust the effective start, end, and break dates and times. A corrected shift cannot end in the future or overlap another effective or open shift for the same employee across any site in the business.",
+            "Enter a clear reason of at least 10 characters explaining the reviewed evidence and select Save correction. Any validation or overlap detail appears inline inside the modal."
+          ],
+          "check": "Original clock punches are never overwritten or deleted. Active shifts must be clocked out first, and every correction is recorded with its author, timestamp, version, and reason in the audit history.",
+          "related": [
+            {
+              "route": "/docs/administracion",
+              "hash": "users",
+              "label": "Create users and roles"
+            }
+          ],
+          "source": "docs/PROJECT-STATUS.md"
+        },
+        {
           "id": "password-policy",
           "title": "Configure your business password policy",
           "where": "Manage business → Controls · admin",

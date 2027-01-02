@@ -14,7 +14,7 @@ import {
   openUserMenu,
 } from './support/app';
 
-function currentBogotaWeekDates() {
+function previousBogotaWeekDates() {
   const currentDate = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Bogota',
     year: 'numeric',
@@ -22,13 +22,19 @@ function currentBogotaWeekDates() {
     day: '2-digit',
   }).format(new Date());
   const monday = new Date(`${currentDate}T00:00:00.000Z`);
-  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+  monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7) - 7);
 
   return Array.from({ length: 5 }, (_, offset) => {
     const date = new Date(monday);
     date.setUTCDate(monday.getUTCDate() + offset);
     return date.toISOString().slice(0, 10);
   });
+}
+
+async function selectPreviousScheduleWeek(page: Page) {
+  await page
+    .getByRole('button', { name: /^(?:Previous week|Semana anterior)$/, exact: true })
+    .click();
 }
 
 function seedOvertimeScenario() {
@@ -48,7 +54,7 @@ function seedOvertimeScenario() {
   const cashierId = id('cashier');
   const fridayShiftId = id('friday');
   const email = `e2e.overtime.${suffix}@local.test`;
-  const [monday, tuesday, wednesday, thursday, friday] = currentBogotaWeekDates();
+  const [monday, tuesday, wednesday, thursday, friday] = previousBogotaWeekDates();
   const weekEndDate = new Date(`${monday}T00:00:00.000Z`);
   weekEndDate.setUTCDate(weekEndDate.getUTCDate() + 7);
   const weekEnd = weekEndDate.toISOString().slice(0, 10);
@@ -233,6 +239,7 @@ test.describe('employee attendance evidence across shift states', () => {
     await dialog.getByRole('button', { name: 'Create User', exact: true }).click();
     await expect(dialog).toBeHidden();
     await page.goto('/schedule');
+    await selectPreviousScheduleWeek(page);
     const attendance = page.getByTestId('team-attendance-panel');
     const friday = attendance.getByTestId(`attendance-shift-${scenario.fridayShiftId}`);
     await expect(friday).toContainText('Camila Horas');
@@ -246,6 +253,7 @@ test.describe('employee attendance evidence across shift states', () => {
     await login(page, { email: managerEmail, password: E2E_PASSWORD, defaultPath: '/dashboard' });
     await ensureLanguage(page, 'en');
     await page.goto('/schedule');
+    await selectPreviousScheduleWeek(page);
     await expect(friday).toContainText('Camila Horas');
     await expect(attendance.locator('[data-testid^="attendance-shift-"]')).toHaveCount(5);
     const downloadPromise = page.waitForEvent('download');
@@ -255,6 +263,7 @@ test.describe('employee attendance evidence across shift states', () => {
     expect((await readFile(csvPath!, 'utf8')).match(/"Camila Horas"/g)).toHaveLength(5);
     await ensureLanguage(page, 'es');
     await page.reload();
+    await selectPreviousScheduleWeek(page);
     await expect(friday).toContainText('Camila Horas');
     await expect(
       attendance.getByRole('heading', { name: 'Asistencia real', exact: true })
@@ -385,6 +394,7 @@ test.describe('employee attendance evidence across shift states', () => {
     await login(page, scenario.admin);
     await ensureLanguage(page, 'en');
     await page.goto('/schedule');
+    await selectPreviousScheduleWeek(page);
 
     const attendance = page.getByTestId('team-attendance-panel');
     await expect(attendance.getByRole('heading', { name: 'Actual attendance' })).toBeVisible();
