@@ -997,39 +997,35 @@ fn localize_render_fiscal(doc: &Value, lang: &str) -> Value {
     })
 }
 
-fn summarize_sale_tax_breakdown(sale: &SaleRecord) -> (Option<f64>, Option<f64>) {
-    let mut iva = 0.0;
-    let mut has_iva = false;
-    let mut inc = 0.0;
-    let mut has_inc = false;
-    for item in &sale.items {
-        if !item.tax_components.is_empty() {
-            for comp in &item.tax_components {
-                if comp.tax_kind == "inc" {
-                    inc = round_money(inc + comp.tax_amount);
-                    if comp.tax_amount > 0.0 {
-                        has_inc = true;
-                    }
-                } else {
-                    iva = round_money(iva + comp.tax_amount);
-                    if comp.tax_amount > 0.0 {
-                        has_iva = true;
-                    }
-                }
-            }
-        } else if item.tax_kind == "inc" {
-            inc = round_money(inc + item.tax_amount);
-            if item.tax_amount > 0.0 {
-                has_inc = true;
-            }
+/// `(tax_kind, tax_amount)` of every printed line to `(iva, inc)`; a kind without tax is `None`.
+fn summarize_tax_breakdown<'a>(
+    taxes: impl Iterator<Item = (&'a str, f64)>,
+) -> (Option<f64>, Option<f64>) {
+    let (mut iva, mut has_iva, mut inc, mut has_inc) = (0.0, false, 0.0, false);
+    for (kind, amount) in taxes {
+        let (sum, taxed) = if kind == "inc" {
+            (&mut inc, &mut has_inc)
         } else {
-            iva = round_money(iva + item.tax_amount);
-            if item.tax_amount > 0.0 {
-                has_iva = true;
-            }
-        }
+            (&mut iva, &mut has_iva)
+        };
+        *sum = round_money(*sum + amount);
+        *taxed |= amount > 0.0;
     }
     (has_iva.then_some(iva), has_inc.then_some(inc))
+}
+
+fn summarize_sale_tax_breakdown(sale: &SaleRecord) -> (Option<f64>, Option<f64>) {
+    summarize_tax_breakdown(sale.items.iter().flat_map(|item| {
+        let own = item
+            .tax_components
+            .is_empty()
+            .then_some((item.tax_kind.as_str(), item.tax_amount));
+        let components = item
+            .tax_components
+            .iter()
+            .map(|c| (c.tax_kind.as_str(), c.tax_amount));
+        components.chain(own)
+    }))
 }
 
 struct PrimaryFiscalHeader {
@@ -1203,29 +1199,6 @@ fn load_primary_fiscal_snapshot(
         .collect();
 
     Ok(Some(PrimaryFiscalSnapshot { header, items }))
-}
-
-fn summarize_fiscal_tax_breakdown(items: &[PrimaryFiscalItem]) -> (Option<f64>, Option<f64>) {
-    let mut iva = 0.0;
-    let mut has_iva = false;
-    let mut inc = 0.0;
-    let mut has_inc = false;
-    for item in items {
-        for comp in &item.tax_components {
-            if comp.tax_kind == "inc" {
-                inc = round_money(inc + comp.tax_amount);
-                if comp.tax_amount > 0.0 {
-                    has_inc = true;
-                }
-            } else {
-                iva = round_money(iva + comp.tax_amount);
-                if comp.tax_amount > 0.0 {
-                    has_iva = true;
-                }
-            }
-        }
-    }
-    (has_iva.then_some(iva), has_inc.then_some(inc))
 }
 
 pub fn build_legacy_sale_receipt_document(
@@ -1775,7 +1748,12 @@ pub fn resolve_sale_receipt_template_context(
 
     let receipt_header = fiscal_snapshot.as_ref().map(|fs| &fs.header);
     let (iva, inc) = match fiscal_snapshot {
-        Some(ref fs) => summarize_fiscal_tax_breakdown(&fs.items),
+        Some(ref fs) => summarize_tax_breakdown(
+            fs.items
+                .iter()
+                .flat_map(|item| &item.tax_components)
+                .map(|c| (c.tax_kind.as_str(), c.tax_amount)),
+        ),
         None => summarize_sale_tax_breakdown(sale),
     };
     let has_identity = sale.receipt_identity_snapshot_version.unwrap_or(0) >= 1;

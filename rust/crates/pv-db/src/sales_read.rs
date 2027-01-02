@@ -477,21 +477,6 @@ fn percent_encode_uri_component(input: &str) -> String {
     out
 }
 
-fn encode_url_search_param(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte == b' ' {
-            out.push('+');
-        } else if byte.is_ascii_alphanumeric() || matches!(byte, b'*' | b'-' | b'.' | b'_') {
-            out.push(byte as char);
-        } else {
-            out.push('%');
-            out.push_str(&format!("{byte:02X}"));
-        }
-    }
-    out
-}
-
 fn extract_sello_digital(provider_response: Option<&Value>) -> Option<&str> {
     let obj = provider_response?.as_object()?;
     let sello = obj
@@ -533,21 +518,20 @@ fn build_fiscal_qr_payload(
             let tt_raw = format!("{:.6}", doc.total_amount);
             let (tt_int, tt_dec) = tt_raw.split_once('.').unwrap_or((&tt_raw, "000000"));
             let tt = format!("{tt_int:0>10}.{tt_dec}");
-            let mut qs = format!(
-                "id={}&re={}&rr={}&tt={}",
-                encode_url_search_param(&doc.cufe),
-                encode_url_search_param(issuer_tax_id),
-                encode_url_search_param(&doc.buyer_tax_id),
-                encode_url_search_param(&tt),
-            );
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            query
+                .append_pair("id", &doc.cufe)
+                .append_pair("re", issuer_tax_id)
+                .append_pair("rr", &doc.buyer_tax_id)
+                .append_pair("tt", &tt);
             if let Some(sello) = extract_sello_digital(doc.provider_response.as_ref()) {
                 let chars: Vec<char> = sello.chars().collect();
                 if chars.len() >= 8 {
                     let tail: String = chars[chars.len() - 8..].iter().collect();
-                    qs.push_str("&fe=");
-                    qs.push_str(&encode_url_search_param(&tail));
+                    query.append_pair("fe", &tail);
                 }
             }
+            let qs = query.finish();
             Some(format!(
                 "https://verificacfdi.facturaelectronica.sat.gob.mx/?{qs}"
             ))

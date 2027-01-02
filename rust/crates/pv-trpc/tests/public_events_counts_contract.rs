@@ -6,25 +6,24 @@
 
 #[path = "../../pv-db/tests/common/mod.rs"]
 mod common;
+mod support;
 
-use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Request, Response, StatusCode, header};
+use axum::http::{Request, StatusCode, header};
 use common::seeded_shop;
-use http_body_util::BodyExt;
-use pv_trpc::{AppState, ServerConfig, build_router, edge, security};
+use pv_trpc::{AppState, ServerConfig, build_router, security};
 use rusqlite::{Connection, backup::Backup, params};
 use serde_json::{Value, json};
+use support::{
+    AuthSession, LOCAL, PASSWORD, body_json, call_query, login_with_device, server_config,
+};
 use tempfile::TempDir;
 use tower::ServiceExt;
-
-const PASSWORD: &str = "CashierPass1!";
-const LOCAL: &str = "127.0.0.1:5000";
 
 struct Shop {
     _dir: TempDir,
@@ -56,30 +55,7 @@ impl Shop {
         let path = dir.path().join("shop.db");
         let mut file = Connection::open(&path).unwrap();
         Backup::new(&conn, &mut file).unwrap().step(-1).unwrap();
-        let config = ServerConfig {
-            bind_addr: "127.0.0.1:0".parse().unwrap(),
-            db_path: path.to_string_lossy().into_owned(),
-            encryption_key: None,
-            is_development: true,
-            busy_timeout_ms: 5_000,
-            db_pool_size: 1,
-            db_cache_size_kb: pv_db::DEFAULT_SQLITE_CACHE_KB,
-            db_mmap_size_bytes: pv_db::DEFAULT_SQLITE_MMAP_BYTES,
-            jwt_secret: "test-jwt-secret-32-bytes-minimum!".to_string(),
-            authority_mode: "device_local".to_string(),
-            app_version: "test".to_string(),
-            upstream_fastify_url: None,
-            cors_origins: vec![],
-            force_secure_cookies: false,
-            disabled_procedures: HashSet::new(),
-            internal_publish_token: None,
-            audit_anchor_key: None,
-            external_order_key: None,
-            audit_state: None,
-            exclusive_database: false,
-            static_web_dir: None,
-            global_rate_limit_max: edge::DEFAULT_GLOBAL_RATE_LIMIT,
-        };
+        let config = server_config(&path);
         Self { _dir: dir, config }
     }
 
@@ -92,79 +68,8 @@ impl Shop {
     }
 }
 
-struct AuthSession {
-    token: String,
-    cookie: String,
-    csrf: String,
-    device_id: String,
-}
-
 fn uuid_for(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
-}
-
-async fn body_json(resp: Response<Body>) -> Value {
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn extract_cookies(resp: &Response<Body>) -> (String, String) {
-    let mut pairs = Vec::new();
-    let mut csrf = String::new();
-    for val in resp.headers().get_all(header::SET_COOKIE) {
-        if let Ok(s) = val.to_str()
-            && let Some(first) = s.split(';').next()
-        {
-            pairs.push(first.to_string());
-            if let Some(rest) = first.strip_prefix("puntovivo_csrf=") {
-                csrf = rest.to_string();
-            }
-        }
-    }
-    (pairs.join("; "), csrf)
-}
-
-async fn login_with_device(app: &Router, email: &str, device_name: &str) -> AuthSession {
-    let login_req = Request::post("/api/trpc/auth.login")
-        .header(header::CONTENT_TYPE, "application/json")
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(
-            json!({ "email": email, "password": PASSWORD }).to_string(),
-        ))
-        .unwrap();
-    let login_resp = app.clone().oneshot(login_req).await.unwrap();
-    assert_eq!(login_resp.status(), StatusCode::OK);
-    let (cookie, csrf) = extract_cookies(&login_resp);
-    let login_json = body_json(login_resp).await;
-    let token = login_json["result"]["data"]["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let reg_req = Request::post("/api/trpc/auth.registerDevice")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::COOKIE, &cookie)
-        .header("x-csrf-token", &csrf)
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::from(
-            json!({ "kind": "web", "name": device_name }).to_string(),
-        ))
-        .unwrap();
-    let reg_resp = app.clone().oneshot(reg_req).await.unwrap();
-    assert_eq!(reg_resp.status(), StatusCode::OK);
-    let reg_json = body_json(reg_resp).await;
-    let device_id = reg_json["result"]["data"]["deviceId"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    AuthSession {
-        token,
-        cookie,
-        csrf,
-        device_id,
-    }
 }
 
 async fn call_mutation(
@@ -194,32 +99,6 @@ async fn call_mutation(
         builder = builder.header("x-puntovivo-envelope", env.to_string());
     }
     let req = builder.body(Body::from(input.to_string())).unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    (status, body_json(resp).await)
-}
-
-async fn call_query(
-    app: &Router,
-    session: &AuthSession,
-    procedure: &str,
-    input: Option<&Value>,
-) -> (StatusCode, Value) {
-    let uri = match input {
-        Some(v) => {
-            let encoded: String =
-                url::form_urlencoded::byte_serialize(v.to_string().as_bytes()).collect();
-            format!("/api/trpc/{procedure}?input={encoded}")
-        }
-        None => format!("/api/trpc/{procedure}"),
-    };
-    let req = Request::get(uri)
-        .header(header::AUTHORIZATION, format!("Bearer {}", session.token))
-        .header(header::COOKIE, &session.cookie)
-        .header("x-device-id", &session.device_id)
-        .extension(ConnectInfo(LOCAL.parse::<SocketAddr>().unwrap()))
-        .body(Body::empty())
-        .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     (status, body_json(resp).await)
@@ -285,7 +164,7 @@ VALUES ('bal-agg', 't', 's', 'p-agg', 10);
 async fn inventory_adjust_stock_enqueues_public_event_natively_and_deduplicates_replay() {
     let shop = Shop::new(EVENTS_ON_WITH_SUB_SQL);
     let app = shop.router();
-    let admin = login_with_device(&app, "m@t.co", "Admin POS").await;
+    let admin = login_with_device(&app, "m@t.co").await;
 
     let op_id = uuid_for(101);
     let input = json!({
@@ -384,7 +263,7 @@ async fn inventory_adjust_stock_skips_outbox_when_events_api_is_disabled() {
          VALUES ('bal-agg', 't', 's', 'p-agg', 10);",
     );
     let app = shop.router();
-    let admin = login_with_device(&app, "m@t.co", "Admin POS").await;
+    let admin = login_with_device(&app, "m@t.co").await;
 
     let op_id = uuid_for(102);
     let (st, body) = call_mutation(
@@ -406,7 +285,7 @@ async fn inventory_adjust_stock_skips_outbox_when_events_api_is_disabled() {
 async fn cash_session_close_enqueues_public_event_natively() {
     let shop = Shop::new(EVENTS_ON_WITH_SUB_SQL);
     let app = shop.router();
-    let cashier = login_with_device(&app, "u@t.co", "Cashier POS").await;
+    let cashier = login_with_device(&app, "u@t.co").await;
 
     let op_id = uuid_for(201);
     let (st, body) = call_mutation(
@@ -469,8 +348,8 @@ async fn cash_session_close_enqueues_public_event_natively() {
 async fn cash_session_handoff_start_enqueues_closed_event_and_receive_runs_natively() {
     let shop = Shop::new(EVENTS_ON_WITH_SUB_SQL);
     let app = shop.router();
-    let cashier1 = login_with_device(&app, "u@t.co", "Register 1").await;
-    let cashier2 = login_with_device(&app, "c2@t.co", "Register 2").await;
+    let cashier1 = login_with_device(&app, "u@t.co").await;
+    let cashier2 = login_with_device(&app, "c2@t.co").await;
 
     let start_op = uuid_for(301);
     let (st_start, start_body) = call_mutation(
@@ -573,7 +452,7 @@ async fn approve_count_session_appends_fne_ledger_natively_for_controlled_pharma
            ('bal-otc',  't', 's', 'med-otc',  8);",
     );
     let app = shop.router();
-    let admin = login_with_device(&app, "m@t.co", "Pharmacy POS").await;
+    let admin = login_with_device(&app, "m@t.co").await;
 
     // Count 1: without active FNE authorization, opposite discrepancies across two lots
     // (CTRL-L1: 10 -> 8 [-2], CTRL-L2: 5 -> 7 [+2]) plus an OTC lot change (OTC-L1: 8 -> 6).
@@ -866,7 +745,7 @@ async fn cash_session_start_handoff_runs_natively_when_push_subscriber_exists() 
     );
     let shop = Shop::new(&sql);
     let app = shop.router();
-    let cashier1 = login_with_device(&app, "u@t.co", "Register 1").await;
+    let cashier1 = login_with_device(&app, "u@t.co").await;
 
     let (st_start, start_body) = call_mutation(
         &app,
@@ -908,7 +787,7 @@ async fn approve_controlled_count_returns_412_on_tampered_pharmacist_credential(
          VALUES ('bal-412', 't', 's', 'med-ctrl-412', 10);",
     );
     let app = shop.router();
-    let admin = login_with_device(&app, "m@t.co", "Pharmacy POS").await;
+    let admin = login_with_device(&app, "m@t.co").await;
 
     for (n, path, input) in [
         (

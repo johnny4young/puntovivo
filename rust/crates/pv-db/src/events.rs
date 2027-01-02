@@ -945,24 +945,6 @@ pub struct EnqueueWebhookResult {
     pub deduped: bool,
 }
 
-fn is_webhook_outbox_unique_conflict(err: &rusqlite::Error) -> bool {
-    if let rusqlite::Error::SqliteFailure(inner, msg) = err {
-        if inner.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE {
-            return msg
-                .as_deref()
-                .is_none_or(|m| m.to_ascii_lowercase().contains("webhook_outbox"));
-        }
-        if inner.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT {
-            return msg.as_deref().is_some_and(|m| {
-                let lower = m.to_ascii_lowercase();
-                lower.contains("unique constraint failed") && lower.contains("webhook_outbox")
-            });
-        }
-    }
-    let lower = err.to_string().to_ascii_lowercase();
-    lower.contains("unique constraint failed") && lower.contains("webhook_outbox")
-}
-
 /// Enqueues a public event row into `webhook_outbox` inside the caller's transaction,
 /// matching `services/events/enqueue-webhook.ts`. Duplicate `(tenant_id, event_type,
 /// idempotency_key)` tuples return the existing row id with `deduped = true`.
@@ -979,7 +961,7 @@ pub fn enqueue_webhook_in_tx(
     let payload_json = serde_json::to_string(&normalize_js_json(args.payload))
         .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
 
-    let insert_res = tx.execute(
+    let inserted = tx.execute(
         "INSERT INTO webhook_outbox (
             id, tenant_id, event_type, event_version, operation_event_id,
             payload, payload_version, status, attempts, next_retry_at,
@@ -990,7 +972,9 @@ pub fn enqueue_webhook_in_tx(
             ?6, 1, 'queued', 0, NULL,
             NULL, 0, NULL, NULL, ?7,
             ?8, ?8
-         )",
+         )
+         ON CONFLICT(tenant_id, event_type, idempotency_key)
+            WHERE idempotency_key IS NOT NULL DO NOTHING",
         params![
             id,
             args.tenant_id,
@@ -1001,31 +985,21 @@ pub fn enqueue_webhook_in_tx(
             normalized_key,
             now,
         ],
-    );
-
-    match insert_res {
-        Ok(_) => Ok(EnqueueWebhookResult { id, deduped: false }),
-        Err(err) => {
-            if let Some(key) = normalized_key
-                && is_webhook_outbox_unique_conflict(&err)
-                && let Some(existing) = tx
-                    .query_row(
-                        "SELECT id FROM webhook_outbox
-                         WHERE tenant_id = ?1 AND event_type = ?2 AND idempotency_key = ?3
-                         LIMIT 1",
-                        params![args.tenant_id, args.event_type, key],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()?
-            {
-                return Ok(EnqueueWebhookResult {
-                    id: existing,
-                    deduped: true,
-                });
-            }
-            Err(DbError::from(err))
-        }
+    )?;
+    if inserted == 1 {
+        return Ok(EnqueueWebhookResult { id, deduped: false });
     }
+
+    let existing = tx.query_row(
+        "SELECT id FROM webhook_outbox
+         WHERE tenant_id = ?1 AND event_type = ?2 AND idempotency_key = ?3",
+        params![args.tenant_id, args.event_type, normalized_key],
+        |r| r.get(0),
+    )?;
+    Ok(EnqueueWebhookResult {
+        id: existing,
+        deduped: true,
+    })
 }
 
 /// Enqueues a public event into `webhook_outbox` inside the caller's transaction
@@ -1188,86 +1162,5 @@ mod tests {
         assert_eq!(parsed["quantityAfter"], json!(15));
         assert_eq!(parsed["delta"], json!(5));
         assert!(parsed["locationId"].is_null());
-    }
-
-    #[test]
-    fn enqueue_webhook_does_not_misclassify_non_unique_constraint_as_deduped() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE tenants (id TEXT PRIMARY KEY, settings TEXT NOT NULL);
-             CREATE TABLE webhook_outbox (
-                 id TEXT PRIMARY KEY,
-                 tenant_id TEXT NOT NULL,
-                 event_type TEXT NOT NULL,
-                 event_version INTEGER NOT NULL DEFAULT 1,
-                 operation_event_id TEXT,
-                 payload TEXT NOT NULL,
-                 payload_version INTEGER NOT NULL DEFAULT 1,
-                 status TEXT NOT NULL DEFAULT 'queued',
-                 attempts INTEGER NOT NULL DEFAULT 0,
-                 next_retry_at TEXT,
-                 last_error TEXT,
-                 priority INTEGER NOT NULL DEFAULT 0,
-                 claim_token TEXT,
-                 locked_at TEXT,
-                 idempotency_key TEXT,
-                 created_at TEXT NOT NULL,
-                 updated_at TEXT NOT NULL
-             );
-             CREATE UNIQUE INDEX idx_webhook_outbox_tenant_event_idem
-                 ON webhook_outbox (tenant_id, event_type, idempotency_key)
-                 WHERE idempotency_key IS NOT NULL;
-             INSERT INTO tenants (id, settings)
-                 VALUES ('t1', '{\"modules\":{\"events-api\":true}}');",
-        )
-        .unwrap();
-
-        let payload = json!({ "productId": "p1" });
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        let first = enqueue_webhook_in_tx(
-            &tx,
-            &PublishPublicEventArgs {
-                tenant_id: "t1",
-                event_type: "inventory.adjusted",
-                operation_event_id: Some("op-ev-1"),
-                payload: &payload,
-                idempotency_key: Some("op-1"),
-                now_iso: Some("2026-01-01T00:00:00.000Z"),
-            },
-        )
-        .unwrap();
-        assert!(!first.deduped);
-        tx.commit().unwrap();
-
-        // Simulate a non-UNIQUE constraint violation whose error message mentions `webhook_outbox`.
-        conn.execute_batch(
-            "CREATE TRIGGER reject_webhook_outbox_insert
-             BEFORE INSERT ON webhook_outbox
-             BEGIN
-                 SELECT RAISE(ABORT, 'CHECK constraint failed: webhook_outbox');
-             END;",
-        )
-        .unwrap();
-
-        let tx2 = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        let res = enqueue_webhook_in_tx(
-            &tx2,
-            &PublishPublicEventArgs {
-                tenant_id: "t1",
-                event_type: "inventory.adjusted",
-                operation_event_id: Some("op-ev-2"),
-                payload: &payload,
-                idempotency_key: Some("op-1"),
-                now_iso: Some("2026-01-01T00:00:01.000Z"),
-            },
-        );
-        assert!(
-            res.is_err(),
-            "non-UNIQUE constraint violation must not be misclassified as deduped: {res:?}"
-        );
     }
 }

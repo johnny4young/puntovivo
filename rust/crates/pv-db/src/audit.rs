@@ -2137,18 +2137,27 @@ mod tests {
     }
 
     #[test]
-    fn canonical_enum_lists_are_unique_and_cover_mixed_case_and_legacy_values() {
-        let actions: HashSet<&str> = AUDIT_LOG_ACTIONS.iter().copied().collect();
-        assert_eq!(actions.len(), AUDIT_LOG_ACTIONS.len());
-        assert!(actions.contains("sale.changeTable"));
-        assert!(actions.contains("sale.splitDraft"));
-        assert!(actions.contains("data_retention.sweep.run"));
-
-        let resources: HashSet<&str> = AUDIT_LOG_RESOURCE_TYPES.iter().copied().collect();
-        assert_eq!(resources.len(), AUDIT_LOG_RESOURCE_TYPES.len());
-        assert!(resources.contains("cashier"));
-        assert!(resources.contains("pharmacy_customer_allergy"));
-        assert!(resources.contains("promotion"));
+    fn canonical_enum_lists_match_the_typescript_schema() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/server/src/db/schema/base.ts");
+        let source = std::fs::read_to_string(path).unwrap();
+        for (name, ours) in [
+            ("auditLogActionEnum", AUDIT_LOG_ACTIONS),
+            ("auditLogResourceTypeEnum", AUDIT_LOG_RESOURCE_TYPES),
+        ] {
+            let (_, body) = source
+                .split_once(&format!("export const {name} = ["))
+                .unwrap();
+            let (body, _) = body.split_once("] as const").unwrap();
+            let mut theirs: Vec<&str> = body
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix('\'')?.split('\'').next())
+                .collect();
+            let mut ours = ours.to_vec();
+            theirs.sort_unstable();
+            ours.sort_unstable();
+            assert_eq!(ours, theirs, "{name}");
+        }
     }
 
     #[test]
